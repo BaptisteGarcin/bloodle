@@ -2,6 +2,8 @@
 namespace bloodle
 
 struct Cli {
+    /// From the command line; empty when not given.
+    parallel: str = "",
     dir: str = "",
     tasks: Vec<str> = [],
     skip: Vec<str> = [],
@@ -44,7 +46,9 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             "--args" => c.options.run_args = words(value),
             "-p" | "--project-dir" => c.dir = value,
             "-x" | "--exclude-task" => c.skip.push(value),
-            "--console" | "--parallel" | "--no-parallel" | "--daemon" | "--no-daemon" | "--build-cache" | "--no-build-cache" | "--configuration-cache" | "--no-configuration-cache" | "-s" | "--stacktrace" | "--no-watch-fs" | "--watch-fs" => {},
+            "--parallel" => c.parallel = "true",
+            "--no-parallel" => c.parallel = "false",
+            "--console" | "--daemon" | "--no-daemon" | "--build-cache" | "--no-build-cache" | "--configuration-cache" | "--no-configuration-cache" | "-s" | "--stacktrace" | "--no-watch-fs" | "--watch-fs" => {},
             "-q" | "--quiet" => c.options.quiet = true,
             "--continue" => c.options.keep_going = true,
             "--rerun-tasks" => c.options.rerun = true,
@@ -207,12 +211,30 @@ fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported need
     } catch { Unsupported { what } => Imported.Refused { what }, _ => ? }
 }
 
-fn to_gradle(args: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+fn bloodle_home() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("BLOODLE_HOME") ?? "${std.sys.Env.var_non_empty("HOME") ?? "/tmp"}/.bloodle"
+}
+
+/// Gradle's rule for running modules at the same time: the command line, then the user's settings, then the project's.
+fn is_parallel(c: Cli, root: str, gradle_home: str) -> bool needs { std.sys.Fs } {
+    if c.parallel != "" { return c.parallel == "true" }
+    for file in ["$gradle_home/gradle.properties", "$root/gradle.properties"] {
+        let text = std.sys.Fs.read_text(file) catch { _ => "" }
+        for line in text.lines() {
+            let eq = line.find("=") ?? 0
+            if eq > 0 && line[0..eq].trim() == "org.gradle.parallel" { return line[eq + 1..].trim() == "true" }
+        }
+    }
+    false
+}
+
+fn to_gradle(args: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !allowed {
         std.sys.Stdio.eprintln("bloodle: not supported: $why")
         return 2
     }
     std.sys.Stdio.eprintln("bloodle: using Gradle ($why)")
+    wait_for_closing(bloodle_home())?
     let argv: Vec<std.bytes.Bytes> = [text_bytes(gradle_program(root)?)]
     for a in args { argv.push(text_bytes(a)) }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
@@ -341,7 +363,7 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     let began = std.sys.Clock.now()
     let allowed = !args.contains("--no-fallback")
     let user = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
-    let home = std.sys.Env.var_non_empty("BLOODLE_HOME") ?? "$user/.bloodle"
+    let home = bloodle_home()
     let gradle_home = std.sys.Env.var_non_empty("GRADLE_USER_HOME") ?? "$user/.gradle"
     let start = std.sys.Fs.resolve(".")?
     let root = find_root(start)?
@@ -351,6 +373,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         start = std.sys.Fs.resolve(c.dir)?
         root = find_root(start)?
     }
+    c.options.parallel = is_parallel(c, root, gradle_home)
+    c.options.build = "$began"
     let me = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
     let lib = std.sys.Env.var_non_empty("BLOODLE_LIB") ?? "${std.path.parent(std.path.parent(me) ?? "/") ?? "/"}/lib"
     // Everything is understood and resolved before the first task runs: a build never switches halfway.
@@ -417,6 +441,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     }
     for t in ready.1 {
         if t.job == Job.Run || t.job == Job.BootRun {
+            // The application may want a port the tests just used.
+            wait_for_closing(home)?
             let code = run_app(ready.0, t.module, t.job == Job.BootRun, tools, c.options)?
             if code != 0 { std.sys.Stdio.eprintln("\nBUILD FAILED: the application exited with $code"); return 1 }
         }

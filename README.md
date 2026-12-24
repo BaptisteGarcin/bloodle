@@ -7,6 +7,28 @@ A build tool that takes Gradle's command line and build files. The engine is wri
     ./install.sh    # links ~/.local/bin/bloodle
     bloodle build
 
+## Timings
+
+Medians against a warm Gradle daemon, on an Apple M1 Pro with JDK 21. Small test projects: yours will differ.
+
+| | Gradle | bloodle |
+|---|---|---|
+| Nothing to do | 0.6 s | 0.02 s |
+| One Kotlin line, classes | 0.9 s | 0.2 s |
+| One Kotlin line, build and tests | 2.6 s | 0.7 s |
+| One Java line, classes | 0.8 s | 0.1 s |
+| Spring Boot 3.4, one line, one `@SpringBootTest` context | 6.5 s | 1.7 s |
+| Spring Boot 3.4, one line, 8 different contexts | 22.5 s | 3.2 s |
+| Spring Boot 4.2, one line, one context | 7.6 s | 1.8 s |
+| Spring Boot 4.2, one line, 8 different contexts | 23.3 s | 3.6 s |
+| `clean build`, same sources (300 Kotlin files) | 8.0 s | 0.7 s |
+| the same, everything recompiled, warm | 8.2-9.0 s | 6.0-7.6 s |
+| the same, everything recompiled, nothing running yet | 29 s | 18 s |
+
+The Spring tests start a web server, JPA and H2. With 8 contexts, tests run again at once first wait for the previous test
+JVM to close down: 16.5 s instead of 3.2 s. bloodle does not speed up what the tests themselves wait for, such as
+containers or remote calls.
+
 ## What runs natively, and what goes to Gradle
 
 bloodle reads the whole build before running anything. If it meets something it does not fully understand, it says so on
@@ -41,8 +63,8 @@ on changes, and at least once a day.
 - What Gradle compiled in that first build is taken over, unless a source changed while Gradle was running. The first edit
   of each module afterwards still compiles that module in full.
 
-Always Gradle, whole build: kapt, KSP 1, Android modules, Kotlin Multiplatform, Java above 21, and tasks that fail when run apart. In
-an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
+Always Gradle, whole build: kapt, KSP 1, Android modules, Kotlin Multiplatform, Java above 21, and tasks that fail when run
+apart. In an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
 
 ## Spring Boot
 
@@ -52,12 +74,27 @@ static initializer runs. It is thrown away if the classpath, arguments or enviro
 module, for at most 4 modules; an edit made within a second or two of the last build gains nothing. `bootRun` uses a JVM
 class archive written in the background after the first start.
 
+bloodle also returns as soon as the last test is done. The test JVM then runs its exit hooks on its own: since Spring
+Boot 3.4 (4 included) each web server started by a test takes about 2 s to stop, one after the other. The next tests,
+`clean`, `bootRun` or Gradle started by bloodle wait for it to end, for up to 30 s. A JVM with an agent (coverage) is waited for.
+
+Modules are tested one at a time unless `org.gradle.parallel` or `--parallel` says otherwise, as in Gradle.
+
+## Clean builds
+
+`clean build` brings a module's compiled classes back when its sources, options and classpath are the ones of its last
+*full* compile (`FROM-CACHE`). Results of incremental compiles are never brought back, so `clean` still starts afresh after
+edits; `--rerun-tasks` always recompiles. Tests always run again. The first compile of a session is slow, as the Kotlin
+compiler has to warm up; the worker then stays for 3 hours.
+
 ## Known differences
 
-- Start scripts are shorter than Gradle's. No HTML test report is written, only the XML files.
+- Start scripts are shorter than Gradle's. No HTML test report is written, only the XML files,
+  without what the tests printed.
 - After a failed test, modules already running finish. Gradle would skip some of them.
 - Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between
   modules can change it.
+- A `./gradlew` started by hand right after bloodle does not wait for test JVMs that are still closing down.
 - `--stop` stops bloodle's workers, not Gradle's daemons.
 - Only macOS has been tested. Blood itself is a pre-alpha language.
 
@@ -65,11 +102,24 @@ class archive written in the background after the first start.
 
 `--no-fallback` · `--classpaths` prints each module's resolved jars.
 
-State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 30 idle minutes.
+State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 3 idle hours.
 
 ## Checks
 
-Each one compares with a real Gradle and takes a scratch directory: `checks/scenarios.py DIR 1|2`, `checks/resolution.py DIR`,
-`checks/spring.py DIR`, `checks/spring_edits.py DIR`, `checks/refusals.py DIR`, `checks/bench.py DIR`. After `spring.py`:
-`checks/imported.py DIR` (`buildSrc`, loops, custom tasks), `checks/processors.py DIR` (KSP, kapt, in-house plugin),
-`checks/android.py DIR`. `checks/adoption.py DIR` edits sources while Gradle is running. `checks/isolation.py DIR` checks that the JVM started ahead of time cannot be noticed.
+Each script compares with a real Gradle, unless noted, and takes a scratch directory.
+
+| Script | What it covers |
+|---|---|
+| `checks/scenarios.py DIR 1` and `2` | edits in a multi-module Kotlin and Java project |
+| `checks/resolution.py DIR` | dependency resolution |
+| `checks/refusals.py DIR` | builds that must be handed to Gradle |
+| `checks/spring.py DIR` | Spring Boot 3 and 4 outputs; run it before the scripts marked * |
+| `checks/spring_edits.py DIR` * | edits in a Spring project, then `bootRun` |
+| `checks/imported.py DIR` * | `buildSrc`, loops, custom tasks |
+| `checks/processors.py DIR` * | KSP, kapt, an in-house plugin |
+| `checks/android.py DIR` * | an Android app beside a plain module; needs `ANDROID_HOME` |
+| `checks/adoption.py DIR` * | sources edited while Gradle is running |
+| `checks/clean.py DIR` * | `clean` in every order |
+| `checks/closing.py DIR` | test JVMs that close down late (bloodle alone) |
+| `checks/isolation.py DIR` | the JVM started ahead of time cannot be noticed (bloodle alone) |
+| `checks/bench.py DIR` | the timings without Spring |

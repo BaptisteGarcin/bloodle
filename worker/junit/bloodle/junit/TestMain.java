@@ -22,6 +22,9 @@ public final class TestMain implements TestExecutionListener {
     private int failures;
 
     public static void main(String[] args) throws Exception {
+        // Tests may replace it.
+        PrintStream out = System.out;
+        String token = "";
         prepare(Path.of(args[0]));
         Path reports = null;
         Set<Path> roots = new LinkedHashSet<>();
@@ -33,6 +36,7 @@ public final class TestMain implements TestExecutionListener {
             if (line.equals("go")) break;
             String value = line.substring(line.indexOf('\t') + 1);
             if (line.startsWith("reports\t")) reports = Path.of(value);
+            else if (line.startsWith("token\t")) token = value;
             else if (line.startsWith("root\t")) roots.add(Path.of(value));
             else filters.add(value);
         }
@@ -53,8 +57,11 @@ public final class TestMain implements TestExecutionListener {
         long count = plan.countTestIdentifiers(TestIdentifier::isTest);
         launcher.execute(plan, main);
         main.write(reports);
-        if (!filters.isEmpty() && count == 0 && main.suites.isEmpty()) System.exit(3);
-        System.exit(main.failures > 0 ? 1 : 0);
+        int code = !filters.isEmpty() && count == 0 && main.suites.isEmpty() ? 3 : main.failures > 0 ? 1 : 0;
+        // The result is final here. Exit hooks can take long: Spring Boot stops each test's web server in turn, 2 s each.
+        System.out.flush();
+        if (!token.isEmpty()) { out.println(token + code); out.flush(); }
+        System.exit(code);
     }
 
     /** Loads and verifies, without initializing, the library classes of the last run, until there is work to do. */

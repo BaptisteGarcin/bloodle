@@ -26,7 +26,48 @@ final class Tests {
     private static final Map<String, Plan> WANTED = new LinkedHashMap<>();
     private static Path home;
 
-    static void home(Path dir) { home = dir; }
+    /** Test JVMs whose results are in and which are still closing down, with the build they belong to. */
+    private static final Map<Process, String> CLOSING = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void home(Path dir) {
+        home = dir;
+        // Left by a worker that is gone.
+        try { JavaCompiler.deleteTree(dir.resolve("closing")); } catch (IOException e) { /* they expire */ }
+    }
+
+    /** Waits until no JVM of another test task holds a port or a database any more. */
+    private static void settle(String build) throws InterruptedException {
+        long until = System.nanoTime() + 30_000_000_000L;
+        for (var e : CLOSING.entrySet())
+            if (!e.getValue().equals(build)) e.getKey().waitFor(Math.max(0, until - System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
+    }
+
+    /** Lets a JVM finish its exit hooks. The engine sees the file and holds back what must come after them. */
+    private static void close(Process p, String build, BufferedReader rest) throws IOException {
+        Path mark = home.resolve("closing").resolve(Long.toString(p.pid()));
+        Files.createDirectories(mark.getParent());
+        Files.writeString(mark, "");
+        CLOSING.put(p, build);
+        Thread t = new Thread(() -> {
+            try (rest) {
+                while (rest.readLine() != null) { /* nobody is listening any more */ }
+                p.waitFor();
+            } catch (IOException | InterruptedException e) {
+                // Gone all the same.
+            } finally {
+                CLOSING.remove(p);
+                try { Files.deleteIfExists(mark); } catch (IOException e) { /* expires */ }
+            }
+        }, "closing");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** An agent may write its report on exit, for a later task to read. */
+    private static boolean watched(Plan plan) {
+        return plan.command.stream().anyMatch(a -> a.startsWith("-agent") || a.startsWith("-javaagent") || a.startsWith("-Xrun") || a.startsWith("-Xdebug") || a.startsWith("@"))
+            || plan.env.containsKey("JAVA_TOOL_OPTIONS") || plan.env.containsKey("JDK_JAVA_OPTIONS");
+    }
 
     private static int limit() {
         long bytes = ((com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean()).getTotalMemorySize();
@@ -44,6 +85,8 @@ final class Tests {
         String pace = known.isEmpty() ? "full" : known.get(0);
         Plan plan = plan(req, classpath, notes, pace);
 
+        String build = req.get("build", "");
+        settle(build);
         Process p = take(plan, classpath, known);
         Path loaded = null;
         if (p == null) {
@@ -55,7 +98,9 @@ final class Tests {
             p = start(plan, cmd);
         }
         long from = System.nanoTime();
+        String token = "bloodle-" + UUID.randomUUID() + ":";
         try (Writer w = new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8)) {
+            if (!watched(plan)) w.write("token\t" + token + "\n");
             w.write("reports\t" + reports + "\n");
             for (String r : req.all("root")) w.write("root\t" + r + "\n");
             for (String f : req.all("filter")) w.write("filter\t" + f + "\n");
@@ -63,10 +108,16 @@ final class Tests {
         } catch (IOException gone) {
             // The JVM died at once; its output says why.
         }
-        try (BufferedReader r = p.inputReader(StandardCharsets.UTF_8)) {
-            for (String line; (line = r.readLine()) != null; ) log.accept(line.isEmpty() ? " " : line);
+        Integer done = null;
+        BufferedReader said = p.inputReader(StandardCharsets.UTF_8);
+        for (String line; done == null && (line = said.readLine()) != null; ) {
+            int at = line.indexOf(token);
+            if (at >= 0) done = Integer.valueOf(line.substring(at + token.length()));
+            String text = at < 0 ? line : line.substring(0, at);
+            if (at != 0) log.accept(text.isEmpty() ? " " : text);
         }
-        int code = p.waitFor();
+        if (done == null) said.close(); else close(p, build, said);
+        int code = done == null ? p.waitFor() : done;
         double seconds = (System.nanoTime() - from) / 1e9;
         // A suite that got long without the optimizing compiler keeps it from then on.
         String next = pace.equals("slow") || (pace.equals("quick") && seconds > LONG) ? "slow" : seconds > LONG ? "full" : "quick";

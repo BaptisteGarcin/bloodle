@@ -57,14 +57,16 @@ fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net,
 
 fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("${t.jdk}/bin/java")
-    for a in ["-Xmx2g", "-XX:+UseParallelGC", "-XX:TieredStopAtLevel=4", "-Dfile.encoding=UTF-8", "-cp"] { cmd.args.push(a.clone()) }
+    // On a GraalVM, the classic compiler warms the Kotlin compiler up a third faster than Graal.
+    for a in ["-Xmx2g", "-XX:+UseParallelGC", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:-UseJVMCICompiler", "-Dfile.encoding=UTF-8", "-cp"] { cmd.args.push(a.clone()) }
     // Not in the project: it may be deleted while the worker lives.
     cmd.cwd = t.home.clone()
     cmd.args.push("${t.lib}/worker.jar")
     cmd.args.push("bloodle.Worker")
     cmd.args.push(socket.clone())
     cmd.args.push("${t.lib}/driver.jar")
-    cmd.args.push("1800")
+    // As long as Gradle's daemon: a cold Kotlin compiler is three times slower.
+    cmd.args.push("10800")
     let log: std.sys.Stream = .File { path: "$socket.log" }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: log, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }
     let child = std.sys.spawn_io(cmd, options)?
