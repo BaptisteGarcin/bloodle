@@ -1,0 +1,82 @@
+# Every comparison with Gradle, each on a machine of its own. `check` is the shorter one that all systems run.
+name: all
+on:
+  push:
+    branches: [main]
+    paths: [engine/**, worker/**, gradle-side/**, checks/**, fixtures/**, .github/workflows/all.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: all-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_TARGET: x86_64-unknown-linux-musl
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: 21
+      - run: sudo apt-get update -q && sudo apt-get install -qy clang lld gcc git musl-dev
+      - run: sh ci/blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: |
+          export BLOOD_CC="$PWD/ci/musl-cc.sh"
+          (cd engine && blood pkg fetch)
+          ./build.sh
+          tar -cf dist.tar dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist.tar
+          retention-days: 1
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { check: house_rules, java: 22 }
+          - { check: house_rules, java: 25 }
+          - { check: jdks }
+          - { check: kapt }
+          - { check: lint }
+          - { check: sets }
+          - { check: spring_edits }
+          - { check: processors }
+          - { check: first }
+          - { check: imported }
+          - { check: adoption }
+          - { check: resolution }
+          - { check: android }
+    name: ${{ matrix.check }} ${{ matrix.java }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          # The last one is the default.
+          java-version: |
+            25
+            22
+            21
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+      - name: ${{ matrix.check }}
+        env:
+          JAVA_LEVEL: ${{ matrix.java }}
+        run: |
+          tar -xf dist.tar; W="$RUNNER_TEMP/w"; mkdir -p "$W"
+          [ -n "$JAVA_LEVEL" ] || unset JAVA_LEVEL
+          export JDK_NEW="$JAVA_HOME_25_X64" JDK_OTHER=22
+          # Projects the others start from; it also fills Gradle's cache.
+          sh ci/check.sh spring "$W" java3 multi
+          sh ci/check.sh ${{ matrix.check }} "$W"
