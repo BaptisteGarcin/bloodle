@@ -2,7 +2,7 @@
 import glob,os,re,shutil,subprocess,sys,time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 F={'settings.gradle.kts':'rootProject.name = "l"\n','gradle.properties':'org.gradle.jvmargs=-Xmx1g\n','detekt.yml':'''build:
   maxIssues: 1
 complexity:
@@ -60,7 +60,7 @@ def step(label,args=('build','--continue'),code=0,alone=True,change=None,says=''
     global OK
     if change: change()
     time.sleep(1.1); E=dict(os.environ,BLOODLE_HOME=S+'/home'); bad=[]
-    def go(w): t=time.time(); r=subprocess.run([D[w]+'/gradlew','--console=plain',*args] if w=='g' else [X.B,*args],cwd=D[w],env=E,capture_output=True,text=True,timeout=200); return r,time.time()-t
+    def go(w): t=time.time(); r=subprocess.run([host.gradlew(D[w]),'--console=plain',*args] if w=='g' else [X.B,*args],cwd=D[w],env=E,capture_output=True,text=True,timeout=200); return r,time.time()-t
     before=marks(); got={w:go(w) for w in D}
     for w,(r,_) in got.items():
         if r.returncode!=code: bad.append(f'\n{w}: exit {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')

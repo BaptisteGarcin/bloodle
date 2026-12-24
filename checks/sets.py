@@ -3,7 +3,7 @@
 # Usage: python3 checks/sets.py WORKDIR, after checks/spring.py WORKDIR java3
 import glob,os,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 import xml.etree.ElementTree as T
 ROOT='''plugins { kotlin("jvm") version "2.1.0" apply false; kotlin("plugin.spring") version "2.1.0" apply false; id("org.springframework.boot") version "3.4.1" apply false }
 allprojects { repositories { mavenCentral() } }
@@ -86,7 +86,7 @@ def step(label,args=('build',),code=0,alone=True,says='',never=()):
     time.sleep(1.1); bad=[]
     def go(w):
         E=dict(os.environ,BLOODLE_HOME=S+'/home',GRADLE_OPTS=f'-Dorg.gradle.daemon.registry.base={S}/sets-daemons')
-        t=time.perf_counter(); r=subprocess.run([D[w]+'/gradlew','--console=plain',*args] if w=='g' else [X.B,*args],cwd=D[w],env=E,capture_output=True,text=True,timeout=240); return r,time.perf_counter()-t
+        t=time.perf_counter(); r=subprocess.run([host.gradlew(D[w]),'--console=plain',*args] if w=='g' else [X.B,*args],cwd=D[w],env=E,capture_output=True,text=True,timeout=240); return r,time.perf_counter()-t
     # One after the other: these times count.
     got={w:go(w) for w in D}
     for w,(r,_) in got.items():
@@ -134,5 +134,5 @@ def main():
     step('and passes')
 if __name__=='__main__':
     try: main()
-    finally: subprocess.run([D['g']+'/gradlew','--stop'],cwd=D['g'],env=dict(os.environ,GRADLE_OPTS=f'-Dorg.gradle.daemon.registry.base={S}/sets-daemons'),capture_output=True,timeout=60)
+    finally: subprocess.run([host.gradlew(D['g']),'--stop'],cwd=D['g'],env=dict(os.environ,GRADLE_OPTS=f'-Dorg.gradle.daemon.registry.base={S}/sets-daemons'),capture_output=True,timeout=60)
     sys.exit(0 if OK else 1)

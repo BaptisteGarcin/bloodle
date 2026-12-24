@@ -5,7 +5,7 @@
 import glob,os,re,shutil,signal,subprocess,sys,time,urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 S=X.S; LEVEL=os.environ.get('JAVA_LEVEL','22'); GRADLE=os.environ.get('GRADLE_VERSION','8.14.3' if int(LEVEL)<25 else '9.1.0'); ALONE=bool(os.environ.get('GRADLE_ONLY'))
 MARK=f'-Dhouse.rules={os.getpid()}'; DIRS={'g':S+'/hr-g','b':S+'/hr-b'}; PORTS={'g':'18481','b':'18482'}; TOOLS='g' if ALONE else 'gb'
 F={'settings.gradle.kts':'rootProject.name = "house"\ninclude("processor", "core", "app")\n',
@@ -175,7 +175,7 @@ def java_home():
         if h and os.path.exists(h+'/release') and re.search(rf'JAVA_VERSION="{LEVEL}\b',open(h+'/release').read()): return h
     sys.exit(f'no JDK {LEVEL} found')
 JDK=java_home()
-def command(w,args): return ([WRAPPER+'/gradlew','--console=plain'] if w=='g' else [X.B])+args
+def command(w,args): return ([host.gradlew(WRAPPER),'--console=plain'] if w=='g' else [X.B])+args
 def env(w): return dict(os.environ,JAVA_HOME=JDK,BLOODLE_HOME=S+'/home',SERVER_PORT=PORTS[w])
 def run(w,args): return subprocess.run(command(w,args),cwd=DIRS[w],env=env(w),capture_output=True,text=True)
 def both(f): return dict(zip(TOOLS,ThreadPoolExecutor(2).map(f,TOOLS)))
@@ -226,9 +226,9 @@ def boot(w):
     log=open(f'{S}/hr-{w}.log','w+'); p=subprocess.Popen(command(w,['bootRun']),cwd=DIRS[w],env=env(w),stdout=log,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,start_new_session=True)
     try: return get(w,p),open(log.name).read()
     finally:
-        if p.poll() is None: os.killpg(p.pid,signal.SIGINT)
+        if p.poll() is None: host.stop(p) if host.WINDOWS else os.killpg(p.pid,signal.SIGINT)
         try: p.wait(20)
-        except subprocess.TimeoutExpired: os.killpg(p.pid,signal.SIGKILL)
+        except subprocess.TimeoutExpired: host.stop(p) if host.WINDOWS else os.killpg(p.pid,signal.SIGKILL)
         # The port is free again once the application is gone.
         for _ in range(50):
             try: urllib.request.urlopen(f'http://localhost:{PORTS[w]}/room',timeout=1); time.sleep(.2)

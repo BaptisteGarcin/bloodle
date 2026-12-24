@@ -2,7 +2,7 @@
 # Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
 import os,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 def files(plugin,dep,kotlin='2.1.0'):
     return {'settings.gradle.kts':'rootProject.name = "p"\n','build.gradle.kts':'plugins {\n  kotlin("jvm") version "'+kotlin+'"\n  '+plugin+'\n}\nrepositories { mavenCentral() }\nkotlin { jvmToolchain(21) }\ndependencies {\n'+dep+'\n  testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")\n}\ntasks.test { useJUnitPlatform() }\n'}
 C={'ksp':(dict(files('id("com.google.devtools.ksp") version "2.1.21-2.0.1"','  implementation("com.squareup.moshi:moshi-kotlin:1.15.2")\n  ksp("com.squareup.moshi:moshi-kotlin-codegen:1.15.2")',kotlin='2.1.21'),**{
@@ -24,7 +24,7 @@ def one(name):
     def step(label,edit=None,alone=True):
         if edit:
             for d in g,b: p=d+'/'+(edit[2] if len(edit)>2 else 'src/main/kotlin/A.kt'); t=open(p).read(); assert edit[0] in t; open(p,'w').write(t.replace(*edit[:2]))
-        time.sleep(2); t=time.time(); G=subprocess.run([g+'/gradlew','--console=plain','build'],cwd=g,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,'build'],cwd=b,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True); t2=time.time(); bad=[]
+        time.sleep(2); t=time.time(); G=subprocess.run([host.gradlew(g),'--console=plain','build'],cwd=g,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,'build'],cwd=b,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True); t2=time.time(); bad=[]
         if G.returncode or L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-300:]} {(L.stdout+L.stderr)[-1200:]}')
         if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append('ran '+('in Gradle' if alone else 'alone')+L.stderr[:300])
         p,q=X.tree(g),X.tree(b); bad+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]+X.jars(g,b)

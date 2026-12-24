@@ -9,7 +9,7 @@ From the sources, on macOS (Apple silicon) or Linux:
     ./install.sh    # links ~/.local/bin/bloodle
     bloodle build
 
-On Windows 10 or 11 (x86-64), written but **not yet tried on a real machine**:
+On Windows (x86-64):
 
     sh build.sh     # in Git Bash; also needs Clang 16+, lld-link and Visual Studio's C++ tools
     powershell -ExecutionPolicy Bypass -File install.ps1
@@ -149,9 +149,9 @@ compiler has to warm up; the worker then stays for 3 hours.
 - A `./gradlew` started by hand right after bloodle does not wait for test JVMs that are still closing down.
 - `--stop` stops bloodle's workers, not Gradle's daemons. A Gradle daemon that bloodle had to start leaves after 10 idle
   minutes instead of 3 hours.
-- Tested on macOS and, less thoroughly, on Linux arm64 in a container: plain Java and Kotlin, not Spring. Linux x86_64 is
-  built the same way but has not been tried yet. Windows compiles, but has never run: only the `windows` job in
-  `.github/workflows/check.yml` will tell. Blood itself is a pre-alpha language.
+- Tested on macOS (Apple silicon), Linux (x86-64; ARM with fewer checks) and Windows Server 2025 (x86-64), on GitHub's
+  machines at every push. On Windows: plain Java and Kotlin, Spring Boot, `clean` and `doFirst` so far; the timings and
+  memory above were not measured there. A test JVM kept ready may hold a module's folder open for up to 10 minutes on Windows. Blood itself is a pre-alpha language.
 
 ## Extra options
 

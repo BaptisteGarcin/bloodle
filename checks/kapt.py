@@ -4,7 +4,7 @@
 # Usage: python3 checks/kapt.py WORKDIR [CASE...], after checks/spring.py WORKDIR java3
 import glob,os,re,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
-only=sys.argv[2:]; sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+only=sys.argv[2:]; sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 def build(kotlin,deps,extra='',plugins='',jdk='21',options='arg("mapstruct.suppressGeneratorTimestamp", "true")'):
     return 'plugins {\n  kotlin("jvm") version "'+kotlin+'"\n  kotlin("kapt") version "'+kotlin+'"\n'+plugins+'}\nrepositories { mavenCentral() }\nkotlin { jvmToolchain('+jdk+') }\nkapt { correctErrorTypes = true; arguments { '+options+' } }\ndependencies {\n'+deps+'\n  testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")\n  testRuntimeOnly("org.junit.platform:junit-platform-launcher")\n}\n'+extra+'tasks.test { useJUnitPlatform() }\n'
 MAP='  implementation("org.mapstruct:mapstruct:1.6.3")\n  kapt("org.mapstruct:mapstruct-processor:1.6.3")\n'
@@ -42,7 +42,7 @@ def one(name):
             for o,n in pairs: assert o in t,(p,o); t=t.replace(o,n)
             open(f'{d}/{p}','w').write(t)
     def step(label,args=('build',),alone=True,code=0,kapt=None,says=''):
-        time.sleep(1.5); t=time.time(); G=subprocess.run([g+'/gradlew','--console=plain',*args],cwd=g,env=E,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,*args],cwd=b,env=E,capture_output=True,text=True); t2=time.time(); bad=[]
+        time.sleep(1.5); t=time.time(); G=subprocess.run([host.gradlew(g),'--console=plain',*args],cwd=g,env=E,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,*args],cwd=b,env=E,capture_output=True,text=True); t2=time.time(); bad=[]
         for w,r in ('gradle',G),('bloodle',L):
             if r.returncode!=code: bad.append(f'\n{w}: exit {r.returncode}: {(r.stdout+r.stderr)[-500:]}')
             if says not in r.stdout+r.stderr: bad.append(f'{w} does not say {says}')

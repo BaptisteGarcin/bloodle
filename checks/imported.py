@@ -1,7 +1,7 @@
 # Builds bloodle reads through Gradle once: loops, custom tasks, buildSrc and in-house plugins. Usage: python3 checks/imported.py WORKDIR
 # Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
 import os,sys
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 F=dict(X.CASES['multi'][0])
 F.update({'buildSrc/build.gradle.kts':'plugins { `kotlin-dsl` }\nrepositories { mavenCentral(); gradlePluginPortal() }\ndependencies { implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0") }\n',
 'buildSrc/src/main/kotlin/house.conventions.gradle.kts':'plugins { id("org.jetbrains.kotlin.jvm") }\nkotlin { jvmToolchain(21); compilerOptions { freeCompilerArgs.add("-Xjsr305=strict") } }\ntasks.withType<Test>().configureEach { useJUnitPlatform(); systemProperty("mode", "check") }\n',
@@ -40,7 +40,7 @@ def main():
             f,o,n=edit
             for d in g,b:
                 p=f'{d}/{f}'; t=open(p).read() if os.path.exists(p) else ''; assert o in t; open(p,'w').write(t.replace(o,n) if o else n)
-        time.sleep(2); t=time.time(); G=subprocess.run([g+'/gradlew','--console=plain',*args],cwd=g,capture_output=True,text=True); t1=time.time()
+        time.sleep(2); t=time.time(); G=subprocess.run([host.gradlew(g),'--console=plain',*args],cwd=g,capture_output=True,text=True); t1=time.time()
         L=subprocess.run([X.B,*args],cwd=b,env=E,capture_output=True,text=True); t2=time.time(); bad=[]
         if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append(L.stderr[:300])
         if G.returncode!=L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-60:]} {(L.stdout+L.stderr)[-900:]}')

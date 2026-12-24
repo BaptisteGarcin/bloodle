@@ -1,7 +1,7 @@
 # After Gradle ran a build, bloodle takes its outputs over. Edits made around that moment must never be lost.
 # Usage: python3 checks/adoption.py WORKDIR, after checks/spring.py WORKDIR java3
 import glob,os,shutil,subprocess,sys,time
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 import imported as I
 S=X.S; g,b=S+'/ad-g',S+'/ad-b'; E=dict(os.environ,BLOODLE_HOME=S+'/home')
 for d in g,b: X.put(d,I.F); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
@@ -10,7 +10,7 @@ def add(d,f,text): open(f'{d}/{f}','a').write(text)
 def both(f,text): add(g,f,text); add(b,f,text)
 def bloodle(): return subprocess.run([X.B,'build'],cwd=b,env=E,capture_output=True,text=True)
 def compare(name,through=False):
-    L=bloodle(); G=subprocess.run([g+'/gradlew','--console=plain','build'],cwd=g,capture_output=True,text=True); bad=[]
+    L=bloodle(); G=subprocess.run([host.gradlew(g),'--console=plain','build'],cwd=g,capture_output=True,text=True); bad=[]
     if ('using Gradle' in L.stderr)!=through: bad.append(L.stderr[:200] or 'not in Gradle')
     if G.returncode!=L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(L.stdout+L.stderr)[-500:]}')
     p,q=X.tree(g),X.tree(b); bad+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]+X.jars(g,b)

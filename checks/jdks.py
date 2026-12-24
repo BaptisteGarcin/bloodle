@@ -2,7 +2,7 @@
 # Run checks/spring.py WORKDIR java3 first. JDK_NEW is any JDK above 21; Gradle finds it through JAVA_HOME-like settings given here.
 import os,re,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 NEW=os.environ['JDK_NEW']; V=re.search(r'JAVA_VERSION="(\d+)',open(NEW+'/release').read())[1]
 def script(body,java): return f'plugins {{ {body} }}\nrepositories {{ mavenCentral() }}\n{java}\ndependencies {{ testImplementation("org.junit.jupiter:junit-jupiter:5.11.3"); testRuntimeOnly("org.junit.platform:junit-platform-launcher") }}\ntasks.test {{ useJUnitPlatform() }}\n'
 TEST='import org.junit.jupiter.api.*;\nclass T { @Test void t() { Assertions.assertEquals("%s", A.name(new A.P(1, 2))); Assertions.assertEquals(%s, Runtime.version().feature()); } }\n'
@@ -20,7 +20,7 @@ def one(name):
         if edit:
             for d in g,b: p=d+'/'+f; t=open(p).read(); assert edit[0] in t; open(p,'w').write(t.replace(*edit,1))
         time.sleep(1.2); E=dict(os.environ,JDK_NEW=NEW); I=['-Porg.gradle.java.installations.fromEnv=JDK_NEW','-Porg.gradle.java.installations.auto-download=false']
-        t=time.time(); G=subprocess.run([g+'/gradlew','--console=plain',*I,*args],cwd=g,env=E,capture_output=True,text=True); t1=time.time()
+        t=time.time(); G=subprocess.run([host.gradlew(g),'--console=plain',*I,*args],cwd=g,env=E,capture_output=True,text=True); t1=time.time()
         L=subprocess.run([X.B,*I,*args],cwd=b,env=dict(E,BLOODLE_HOME=S+'/home',JDK_NEW_HOME=NEW,JAVA_HOME_NEW=NEW),capture_output=True,text=True); t2=time.time(); bad=[]
         if G.returncode or L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-500:]} {(L.stdout+L.stderr)[-900:]}')
         if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append('ran '+('in Gradle ' if alone else 'alone ')+L.stderr[:300])
