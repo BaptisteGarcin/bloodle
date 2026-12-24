@@ -108,8 +108,8 @@ on changes, and at least once a day.
   finds nothing, the task is done. If it finds anything, the real task runs in Gradle and has the last word. Sonar stays
   with Gradle.
 - detekt 1.23 (`io.gitlab.arturbosch.detekt`), with or without types, and `jacocoTestCoverageVerification`: the project's own detekt
-  and JaCoCo run in bloodle with the task's settings. bloodle reports detekt's findings itself; the reports say the same as
-  Gradle's, with the files in alphabetical order. A missed coverage limit goes to the real task in Gradle, which has the last word.
+  and JaCoCo run in bloodle with the task's settings. bloodle reports findings and missed limits itself; detekt's reports
+  say the same as Gradle's, with the files in alphabetical order.
 - A task bloodle does not know (a custom task, a `Zip`, expanded resources) runs in Gradle on its own, and only when its
   declared inputs or outputs changed. It goes straight to the project's Gradle daemon, over a connection kept open, while
   bloodle carries on with the rest. What it prints appears when it ends.
@@ -145,8 +145,7 @@ compiler has to warm up; the worker then stays for 3 hours.
 
 - Start scripts are shorter than Gradle's. The HTML test report is one plain page of bloodle's own; the XML files
   hold what tests print, by class.
-- Slower than Gradle: a build in which ktlint finds a fault or a coverage limit is missed, as Gradle then runs the task again
-  (3.7 s instead of 2.6 s in one run on GitHub's Windows machine), and the first edit after a build that ran in Gradle (16 s instead of 15 s on
+- Slower than Gradle: a build in which ktlint finds a fault, as Gradle then runs the task again, and the first edit after a build that ran in Gradle (16 s instead of 15 s on
   its Linux one, with KSP, ktlint, JaCoCo and Spring Boot).
 - After a failed test, modules already running finish. Gradle would skip some of them.
 - Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between

@@ -20,7 +20,7 @@ final class Coverage {
         List<Tree> classes = new ArrayList<>();
         List<File> sources = new ArrayList<>();
         List<Object> rules = new ArrayList<>();
-        boolean[] broken = {false};
+        List<String> broken = new ArrayList<>();
         Path done = null;
         try {
             for (String s : req.all("set")) {
@@ -57,7 +57,11 @@ final class Coverage {
                 Object checker = tool.loadClass(REPORT + "check.RulesChecker").getConstructor().newInstance();
                 checker.getClass().getMethod("setRules", List.class).invoke(checker, rules);
                 Class<?> output = tool.loadClass(REPORT + "check.IViolationsOutput");
-                Object heard = Proxy.newProxyInstance(tool, new Class<?>[] {output}, (proxy, m, args) -> { broken[0] = true; return null; });
+                Object heard = Proxy.newProxyInstance(tool, new Class<?>[] {output}, (proxy, m, args) -> {
+                    // Object's own methods come this way too.
+                    if (m.getName().equals("onViolation")) broken.add((String) args[args.length - 1]);
+                    return null;
+                });
                 visitors.add(checker.getClass().getMethod("createVisitor", output).invoke(checker, heard));
             }
             Object executions = data.getClass().getMethod("getExecutionDataStore").invoke(data);
@@ -87,8 +91,11 @@ final class Coverage {
         } finally {
             for (OutputStream o : open) o.close();
         }
-        // Gradle says which limits were missed.
-        if (broken[0]) return "failed";
+        if (!broken.isEmpty()) {
+            for (String b : broken) log.accept("w: [ant:jacocoReport] " + b);
+            for (String b : broken) log.accept("e: " + b);
+            return "faults";
+        }
         if (done != null) { Files.createDirectories(done.getParent()); Files.write(done, new byte[0]); }
         return "ok";
     }
