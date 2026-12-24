@@ -2,6 +2,8 @@ package bloodle.kotlin;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
@@ -32,7 +34,7 @@ public final class Driver implements BiFunction<Map<String, List<String>>, Consu
         File tmp = new File(to.getPath() + "." + UUID.randomUUID() + ".tmp");
         service.calculateClasspathSnapshot(input, granularity).saveSnapshot(tmp);
         try {
-            Files.move(tmp.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            if (!replace(tmp, to)) throw new IOException("cannot replace " + to);
         } catch (IOException e) {
             // On Windows nobody can write over it while another build reads it, and that one is as good.
             if (!tmp.delete() || !to.exists() || input.isDirectory()) throw new IllegalStateException("cannot write " + to, e);
@@ -70,9 +72,10 @@ public final class Driver implements BiFunction<Map<String, List<String>>, Consu
 
     /**
      * The compiler caches snapshots by file name for the life of this JVM, so a module's snapshot, which is
-     * rewritten in place, must be passed under a name that changes with its content.
+     * rewritten in place, must be passed under a name that changes with its content. Modules compiled side by
+     * side ask for the same one: only the first writes it.
      */
-    private static File byContent(File snapshot) {
+    private static synchronized File byContent(File snapshot) {
         if (!snapshot.getName().startsWith("abi-")) return snapshot;
         try {
             byte[] bytes = Files.readAllBytes(snapshot.toPath());
@@ -84,11 +87,29 @@ public final class Driver implements BiFunction<Map<String, List<String>>, Consu
             File[] stale = dir.listFiles((d, n) -> n.startsWith(snapshot.getName() + "."));
             File tmp = new File(dir, "tmp-" + UUID.randomUUID());
             Files.write(tmp.toPath(), bytes);
-            Files.move(tmp.toPath(), named.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            if (!replace(tmp, named)) {
+                // A name of its own will do: it is only not remembered.
+                named = new File(dir, snapshot.getName() + "." + hash + "-" + UUID.randomUUID());
+                Files.copy(tmp.toPath(), named.toPath());
+                tmp.delete();
+            }
             if (stale != null) for (File f : stale) if (!f.equals(named)) f.delete();
             return named;
         } catch (IOException | NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** Windows refuses while anybody, a virus scanner too, has one of the two open. */
+    private static boolean replace(File from, File to) throws IOException {
+        for (int i = 0; ; i++) {
+            try {
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                return true;
+            } catch (AccessDeniedException e) {
+                if (!System.getProperty("os.name").startsWith("Windows") || i == 20) return false;
+                try { Thread.sleep(10); } catch (InterruptedException x) { throw new InterruptedIOException(); }
+            }
         }
     }
 

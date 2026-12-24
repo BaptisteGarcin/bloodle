@@ -194,7 +194,7 @@ final class JavaCompiler {
                 for (String r : c.refs) o.writeUTF(r);
             }
         }
-        Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Host.replace(tmp, stateFile);
     }
 
     static void deleteTree(Path dir) throws IOException {
