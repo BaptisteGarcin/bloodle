@@ -1322,6 +1322,13 @@ fn take_over(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, i: u64, request:
         e.waiting.push(move w)
         return
     }
+    // What a doFirst will change isn't known yet.
+    if t.job == Job.KspMain || t.job == Job.Test && !t.first {
+        e.outbox.push("${request.replace("cmd\tksp\n", "cmd\tkspwarm\n").replace("cmd\ttest\n", "cmd\texpect\n")}\n")
+        w.task = i
+        e.waiting.push(move w)
+        return
+    }
     let file = w.state_file.clone()
     let outputs = w.outputs.clone()
     finish(mut w.state, file, outputs)?

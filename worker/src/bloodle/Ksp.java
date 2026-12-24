@@ -30,13 +30,48 @@ final class Ksp {
     /** Lets go of a tool no longer used. */
     static synchronized void forget(List<String> jars) { LOADERS.remove(String.join("\n", jars)); }
 
-    static String run(Request req, Consumer<String> log) throws Exception {
+    static String run(Request req, Consumer<String> log) throws Exception { return run(req, log, null); }
+
+    private static final Set<List<String>> USED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** After a build Gradle did: reads the sources for nothing, without the project's processors, so that the next run is fast. */
+    static void warm(Request req) {
+        if (USED.contains(req.all("tool"))) return;
+        Path dir = null;
+        try {
+            dir = Files.createTempDirectory("bloodle-ksp");
+            run(req, l -> { }, dir);
+        } catch (Exception | LinkageError e) {
+            // Only a head start.
+        } finally {
+            try { if (dir != null) JavaCompiler.deleteTree(dir); } catch (IOException e) { /* a temporary folder */ }
+        }
+    }
+
+    /** A processor that looks for an annotation nobody uses. */
+    private static Object idle(ClassLoader tool) throws ReflectiveOperationException {
+        Class<?> provider = tool.loadClass(API + "SymbolProcessorProvider"), processor = tool.loadClass(API + "SymbolProcessor"), resolver = tool.loadClass(API + "Resolver");
+        Method find = resolver.getMethod("getSymbolsWithAnnotation", String.class, boolean.class);
+        Object it = Proxy.newProxyInstance(tool, new Class<?>[] {processor}, (proxy, m, args) -> {
+            if (!m.getName().equals("process")) return null;
+            Object found = find.invoke(args[0], "bloodle.Nothing", false);
+            Iterator<?> i = (Iterator<?>) tool.loadClass("kotlin.sequences.Sequence").getMethod("iterator").invoke(found);
+            while (i.hasNext()) i.next();
+            return List.of();
+        });
+        return Proxy.newProxyInstance(tool, new Class<?>[] {provider}, (proxy, m, args) -> m.getName().equals("create") ? it : null);
+    }
+
+    /** `aside`: a folder to write to instead of the project's, for a run without its processors. */
+    private static String run(Request req, Consumer<String> log, Path aside) throws Exception {
+        USED.add(req.all("tool"));
         ClassLoader tool = loader(req.all("tool"), null), processors = loader(req.all("processor"), tool);
         Class<?> builderType = tool.loadClass(API + "KSPJvmConfig$Builder");
         Object builder = builderType.getConstructor().newInstance();
         Map<String, List<String>> given = new LinkedHashMap<>();
         for (String s : req.all("set")) { int t = s.indexOf('='); given.computeIfAbsent(s.substring(0, t), k -> new ArrayList<>()).add(s.substring(t + 1)); }
         given.put("libraries", req.all("library"));
+        if (aside != null) given.replaceAll((k, v) -> k.endsWith("OutputDir") || k.equals("outputBaseDir") || k.equals("cachesDir") ? List.of(aside.resolve(k).toString()) : v);
         for (Method m : builderType.getMethods()) {
             if (!m.getName().startsWith("set") || m.getParameterCount() != 1) continue;
             String name = Character.toLowerCase(m.getName().charAt(3)) + m.getName().substring(4);
@@ -54,7 +89,7 @@ final class Ksp {
                 m.invoke(builder, type == File.class ? new File(v.get(0)) : type == boolean.class ? Boolean.valueOf(v.get(0)) : v.get(0));
             }
         }
-        for (String d : req.all("clean")) { JavaCompiler.deleteTree(Path.of(d)); Files.createDirectories(Path.of(d)); }
+        if (aside == null) for (String d : req.all("clean")) { JavaCompiler.deleteTree(Path.of(d)); Files.createDirectories(Path.of(d)); }
         Object config = builderType.getMethod("build").invoke(builder);
 
         boolean[] failed = {false};
@@ -72,7 +107,8 @@ final class Ksp {
             return null;
         });
         List<Object> found = new ArrayList<>();
-        for (Object p : ServiceLoader.load(tool.loadClass(API + "SymbolProcessorProvider"), processors)) found.add(p);
+        if (aside != null) found.add(idle(tool));
+        else for (Object p : ServiceLoader.load(tool.loadClass(API + "SymbolProcessorProvider"), processors)) found.add(p);
         Thread thread = Thread.currentThread();
         ClassLoader before = thread.getContextClassLoader();
         try {
@@ -84,6 +120,7 @@ final class Ksp {
         } finally {
             thread.setContextClassLoader(before);
         }
+        if (aside != null) return "ok";
         // Generated class files would have to join every classpath; Gradle knows how, bloodle doesn't.
         try (var walk = Files.walk(Path.of(req.get("classes")))) {
             if (walk.anyMatch(Files::isRegularFile)) { log.accept("e: [ksp] class files were generated"); return "failed"; }

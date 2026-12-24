@@ -184,7 +184,9 @@ public final class Worker {
             case "kotlinc" -> kotlin(req, log, "kotlinc").equals("ok") ? snapshot(req, log) : "failed";
             case "snapshot" -> snapshot(req, log);
             case "test" -> Tests.run(req, log);
+            case "expect" -> Tests.expect(req);
             case "ksp" -> Ksp.run(req, log);
+            case "kspwarm" -> { aside(() -> Ksp.warm(req)); yield "ok"; }
             case "kapt" -> Kapt.run(req, log).equals("ok") ? snapshot(req, log) : "failed";
             case "kaptdone" -> { Kapt.done(req); yield snapshot(req, log); }
             case "coverage" -> Coverage.run(req, log);
@@ -216,7 +218,7 @@ public final class Worker {
     static void aside(Runnable work) {
         BUSY.incrementAndGet();
         Thread t = new Thread(() -> {
-            try { work.run(); } finally { LAST_USE.set(System.currentTimeMillis()); BUSY.decrementAndGet(); }
+            try { work.run(); } finally { LAST_USE.set(System.currentTimeMillis()); if (BUSY.decrementAndGet() == 0) Tests.refill(); }
         }, "aside");
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);

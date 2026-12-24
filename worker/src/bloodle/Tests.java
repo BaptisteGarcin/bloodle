@@ -18,9 +18,9 @@ final class Tests {
     /** They change from one shell to the next and mean nothing to tests, so they don't make a spare unfit. */
     private static final Set<String> SHELL = Set.of("_", "SHLVL", "OLDPWD", "PWD");
 
-    private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key) {}
+    private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key, boolean learn) {}
     /** `cover`: where this JVM writes its coverage, until its results are wanted. */
-    private record Spare(Plan plan, Process process, Path cover) {}
+    private record Spare(Plan plan, Process process, Path cover, Path loaded) {}
 
     private static final Map<String, Spare> SPARES = new LinkedHashMap<>();
     private static final Map<String, Plan> WANTED = new LinkedHashMap<>();
@@ -96,8 +96,8 @@ final class Tests {
         if (!html.isEmpty()) JavaCompiler.deleteTree(Path.of(html));
         for (String f : req.all("extra")) Files.deleteIfExists(Path.of(f));
         List<String> classpath = req.all("classpath");
-        // First line: `quick`, `full` or `slow`; then the classes to load ahead.
-        Path notes = home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + String.join("\n", classpath)));
+        // First line: `quick`, `full`, `slow`, or `guess` if another project's; then the classes to load ahead.
+        Path notes = notes(req);
         List<String> known = Files.exists(notes) ? Files.readAllLines(notes) : List.of();
         String pace = known.isEmpty() ? "full" : known.get(0);
         Plan plan = plan(req, classpath, notes, pace);
@@ -107,13 +107,9 @@ final class Tests {
         Spare s = take(plan, classpath, known);
         Path loaded = null;
         if (s == null) {
-            List<String> cmd = new ArrayList<>(plan.command);
-            if (known.isEmpty()) {
-                loaded = Files.createTempFile("bloodle", ".log");
-                cmd.add(1, "-Xlog:class+load:file=" + loaded + "::filecount=0");
-            }
-            s = start(plan, cmd);
+            s = start(plan);
         }
+        loaded = s.loaded;
         Process p = s.process;
         long from = System.nanoTime();
         String token = "bloodle-" + UUID.randomUUID() + ":";
@@ -162,7 +158,7 @@ final class Tests {
             }
             known = new ArrayList<>(names);
             known.add(0, next);
-            if (code == 0) write(notes, known);
+            if (code == 0) { write(notes, known); write(jars(notes), parts(classpath)); }
         } else if (!known.isEmpty() && !next.equals(pace)) {
             known = new ArrayList<>(known);
             known.set(0, next);
@@ -171,6 +167,51 @@ final class Tests {
         if (Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
         return switch (code) { case 0 -> "ok"; case 3 -> "nomatch"; default -> "failed"; };
     }
+
+    private static Path jars(Path notes) { return notes.resolveSibling(notes.getFileName() + ".jars"); }
+
+    /** The names of a classpath's jars, without their versions. */
+    private static List<String> parts(List<String> classpath) {
+        return classpath.stream().filter(c -> c.endsWith(".jar")).map(c -> new File(c).getName().replaceFirst("-\\d.*", "")).distinct().toList();
+    }
+
+    /**
+     * Gradle has just run these tests, so an edit may be next: gets a JVM ready. If they never ran here, it loads what the
+     * tests with the most similar classpath needed. Names that don't exist here do no harm.
+     */
+    static String expect(Request req) throws IOException {
+        List<String> classpath = req.all("classpath");
+        if (Host.locks(classpath)) return "ok";
+        Path notes = notes(req);
+        if (!Files.exists(notes)) {
+            Set<String> mine = new HashSet<>(parts(classpath));
+            Path best = null;
+            double most = .5;
+            if (!Files.isDirectory(notes.getParent())) return "ok";
+            try (var all = Files.newDirectoryStream(notes.getParent(), "*.jars")) {
+                for (Path f : all) {
+                    List<String> other = Files.readAllLines(f);
+                    long both = other.stream().filter(mine::contains).count();
+                    double like = (double) both / (mine.size() + other.size() - both);
+                    if (like > most) { most = like; best = f; }
+                }
+            }
+            if (best == null) return "ok";
+            String name = best.getFileName().toString();
+            Path from = best.resolveSibling(name.substring(0, name.length() - 5));
+            if (!Files.exists(from)) return "ok";
+            List<String> known = new ArrayList<>(Files.readAllLines(from));
+            known.set(0, "guess");
+            write(notes, known);
+        }
+        String pace;
+        try (BufferedReader r = Files.newBufferedReader(notes)) { pace = r.readLine(); }
+        Plan plan = plan(req, classpath, notes, pace);
+        synchronized (SPARES) { WANTED.put(plan.key, plan); }
+        return "ok";
+    }
+
+    private static Path notes(Request req) { return home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + String.join("\n", req.all("classpath")))); }
 
     private static void write(Path to, List<String> lines) throws IOException {
         Files.createDirectories(to.getParent());
@@ -189,7 +230,7 @@ final class Tests {
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });
         for (String c : classpath) if (c.endsWith(".jar")) { File f = new File(c); key.append('\n').append(f.length()).append(' ').append(f.lastModified()); }
-        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()));
+        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), pace.equals("guess") || !Files.exists(notes));
     }
 
     private static String unescape(String s) {
@@ -204,9 +245,13 @@ final class Tests {
         return b.toString();
     }
 
-    private static Spare start(Plan plan, List<String> wanted) throws IOException {
-        Path cover = null;
-        List<String> cmd = new ArrayList<>(wanted);
+    private static Spare start(Plan plan) throws IOException {
+        Path cover = null, loaded = null;
+        List<String> cmd = new ArrayList<>(plan.command);
+        if (plan.learn) {
+            loaded = Files.createTempFile("bloodle", ".log");
+            cmd.add(1, "-Xlog:class+load:file=" + loaded + "::filecount=0");
+        }
         for (int i = 0; i < cmd.size(); i++) {
             Matcher m = COVER.matcher(cmd.get(i));
             if (!m.matches()) continue;
@@ -217,12 +262,13 @@ final class Tests {
         ProcessBuilder b = new ProcessBuilder(Host.fit(plan.java, cmd, home.resolve("args"))).directory(plan.cwd).redirectErrorStream(true);
         b.environment().clear();
         b.environment().putAll(plan.env);
-        return new Spare(plan, b.start(), cover);
+        return new Spare(plan, b.start(), cover, loaded);
     }
 
     private static void drop(Spare s) {
         s.process.destroyForcibly();
-        if (s.cover != null) s.process.onExit().thenRun(() -> { try { Files.deleteIfExists(s.cover); } catch (IOException e) { /* a stray empty file */ } });
+        for (Path f : new Path[] {s.cover, s.loaded})
+            if (f != null) s.process.onExit().thenRun(() -> { try { Files.deleteIfExists(f); } catch (IOException e) { /* a stray file */ } });
     }
 
     private static Spare take(Plan plan, List<String> classpath, List<String> known) throws IOException {
@@ -257,7 +303,7 @@ final class Tests {
                 if (old != null && old.process.isAlive()) { SPARES.put(plan.key, old); continue; }
                 // Another classpath or setting for the same module: the older spare is no use any more.
                 SPARES.values().removeIf(s -> { if (!s.plan.cwd.equals(plan.cwd)) return false; drop(s); return true; });
-                try { SPARES.put(plan.key, start(plan, plan.command)); } catch (IOException e) { System.err.println("spare: " + e); }
+                try { SPARES.put(plan.key, start(plan)); } catch (IOException e) { System.err.println("spare: " + e); }
             }
             WANTED.clear();
             var it = SPARES.values().iterator();

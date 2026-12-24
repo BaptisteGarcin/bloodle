@@ -114,7 +114,8 @@ on changes, and at least once a day.
   declared inputs or outputs changed. It goes straight to the project's Gradle daemon, over a connection kept open, while
   bloodle carries on with the rest. What it prints appears when it ends.
 - What Gradle compiled in that first build is taken over, unless a source changed while Gradle was running. The first edit
-  of each module afterwards still compiles that module in full.
+  of each module afterwards still compiles that module in full. Meanwhile bloodle warms up its compilers and gets a JVM
+  ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
 
 Always Gradle, whole build: KSP 1, Android modules, Kotlin Multiplatform, kapt or KSP in a source set other than
 `main` and `test`, and tasks that fail when run apart. In an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
@@ -145,8 +146,8 @@ compiler has to warm up; the worker then stays for 3 hours.
 
 - Start scripts are shorter than Gradle's. The HTML test report is one plain page of bloodle's own; the XML files
   hold what tests print, by class.
-- Slower than Gradle: a build in which ktlint finds a fault, as Gradle then runs the task again, and the first edit after a build that ran in Gradle (16 s instead of 15 s on
-  its Linux one, with KSP, ktlint, JaCoCo and Spring Boot).
+- Slower than Gradle: a build in which ktlint finds a fault, as Gradle then runs the task again. About as slow as Gradle:
+  the first edit after a build that ran in Gradle, if the tests have a `doFirst` that acts.
 - After a failed test, modules already running finish. Gradle would skip some of them.
 - Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between
   modules can change it.
