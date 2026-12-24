@@ -143,6 +143,9 @@ compiler has to warm up; the worker then stays for 3 hours.
 
 - Start scripts are shorter than Gradle's. The HTML test report is one plain page of bloodle's own; the XML files
   hold what tests print, by class.
+- Slower than Gradle: a build in which ktlint or detekt finds a fault, as Gradle then runs the task again (5 s instead of
+  3 s in one run on GitHub's Windows machine), and the first edit after a build that ran in Gradle (16 s instead of 15 s on
+  its Linux one, with KSP, ktlint, JaCoCo and Spring Boot).
 - After a failed test, modules already running finish. Gradle would skip some of them.
 - Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between
   modules can change it.
@@ -150,8 +153,8 @@ compiler has to warm up; the worker then stays for 3 hours.
 - `--stop` stops bloodle's workers, not Gradle's daemons. A Gradle daemon that bloodle had to start leaves after 10 idle
   minutes instead of 3 hours.
 - Tested on macOS (Apple silicon), Linux (x86-64; ARM with fewer checks) and Windows Server 2025 (x86-64), on GitHub's
-  machines at every push. On Windows: plain Java and Kotlin, Spring Boot, `clean` and `doFirst` so far; the timings and
-  memory above were not measured there. A test JVM kept ready may hold a module's folder open for up to 10 minutes on Windows. Blood itself is a pre-alpha language.
+  machines at every push. On Windows: Java, Kotlin, Spring Boot, KSP, kapt, ktlint, detekt, JaCoCo, source sets and test
+  suites; Java 25 and Android were not tried there, and the timings and memory above were not measured there. A test JVM kept ready may hold a module's folder open for up to 10 minutes on Windows. Blood itself is a pre-alpha language.
 
 ## Extra options
 
