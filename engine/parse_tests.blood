@@ -18,8 +18,8 @@ test "plugins keep their version and apply flag" {
     assert outer.args[0].args[1].text == "2.2.20"
 }
 
-test "control flow is refused, not guessed" {
-    let r = try parse_script("if (x) { apply(plugin = \"java\") }")
+test "loops are refused, not guessed" {
+    let r = try parse_script("for (x in y) { apply(plugin = \"java\") }")
     assert r.is_err()
 }
 

@@ -10,6 +10,8 @@ pub struct Options {
     keep_going: bool = false,
     filters: Vec<str> = [],
     run_args: Vec<str> = [],
+    /// How to start Gradle for one task, up to the task's name.
+    gradle: Vec<str> = [],
 }
 
 /// Work sent to the worker, with the state to record if it succeeds.
@@ -107,8 +109,8 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
         return .Done(.NoSource)
     }
     let cp = compile_classpath(plans, t.module, for_test)?
-    let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", if p.level == 8 { "1.8" } else { "${p.level}" }, "-module-name", if for_test { "${p.module.name}_test" } else { p.module.name.clone() }, "-d", dest.clone()]
-    for a in p.module.kotlin_args { args.push(a.clone()) }
+    let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", if p.level == 8 { "1.8" } else { "${p.level}" }, "-module-name", if for_test { p.kotlin_test_name.clone() } else { p.kotlin_name.clone() }, "-d", dest.clone()]
+    for a in if for_test { p.kotlin_test_args.clone() } else { p.kotlin_args.clone() } { args.push(a.clone()) }
     if for_test { args.push("-Xfriend-paths=${std.text.join(main_dirs(p), ",")}") }
     let sources = kotlin.clone()
     for j in java { sources.push(j.clone()) }
@@ -121,7 +123,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     r.add_all("compiler", p.compiler)
     r.add_all("source", kotlin)
     // Java is only read here. Incremental rounds find it through its root, not through the source list.
-    if java.len() > 0 { r.add("option", "-Xjava-source-roots=${p.module.dir}/src/$set/java") }
+    if java.len() > 0 { r.add("option", "-Xjava-source-roots=${std.text.join(if for_test { p.java_test_dirs.clone() } else { p.java_dirs.clone() }, ",")}") }
     r.add_all("changed", diff.changed)
     r.add_all("removed", diff.removed)
     r.add_all("option", args)
@@ -161,9 +163,10 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> S
         cp.entries.push(classes_dir(p, "kotlin", set))
         own = if for_test { hash_files(files_below(classes_dir(p, "kotlin", set))?)? } else { hash_files([abi_file(p, "kotlin")])? }
     }
+    let processors = if for_test { p.test_processors.clone() } else { p.processors.clone() }
     let args: Vec<str> = ["-g", "-encoding", "UTF-8", "--release", "${p.level}"]
-    for a in p.module.java_args { args.push(a.clone()) }
-    let prep = prepare(p, "java-$set", "java ${std.text.join(args, " ")} ${std.text.join(p.processors, " ")}", digest("${cp.hash} $own"), java, o)?
+    for a in if for_test { p.java_test_args.clone() } else { p.java_args.clone() } { args.push(a.clone()) }
+    let prep = prepare(p, "java-$set", "java ${std.text.join(args, " ")} ${std.text.join(processors, " ")}", digest("${cp.hash} $own"), java, o)?
     if prep.fresh { return .Done(.UpToDate) }
     let diff = changes(prep.old.inputs, prep.state.inputs)
     let full = o.rerun || !prep.intact || prep.old.key != prep.state.key || prep.old.classpath != prep.state.classpath
@@ -173,7 +176,7 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> S
     r.add_all("removed", diff.removed)
     r.add_all("option", args)
     r.add_all("classpath", cp.entries)
-    r.add_all("processor", p.processors)
+    r.add_all("processor", processors)
     r.add("generated", "${p.build_dir}/generated/sources/annotationProcessor/java/$set")
     r.add("out", dest)
     r.add("state", "${p.build_dir}/bloodle/java-$set.classes")
@@ -189,6 +192,27 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> S
     if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
     out = r.text.clone()
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs })
+}
+
+fn start_ksp(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let p = plans[t.module]
+    let for_test = t.job == Job.KspTest
+    let sources: Vec<str> = []
+    for f in below_all(t.ksp.sources, "")? { if f.ends_with(".kt") || f.ends_with(".java") { sources.push(f.clone()) } }
+    if sources.len() == 0 { return .Done(.NoSource) }
+    let cp = compile_classpath(plans, t.module, for_test)?
+    let key = "ksp ${std.text.join(t.ksp.sets, " ")} ${std.text.join(t.ksp.tool, " ")} ${std.text.join(t.ksp.processors, " ")}"
+    let prep = prepare(p, if for_test { "ksp-test" } else { "ksp-main" }, key, cp.hash, sources, o)?
+    if prep.fresh { return .Done(.UpToDate) }
+    let r = Request.new("ksp", id)
+    r.add_all("tool", t.ksp.tool)
+    r.add_all("processor", t.ksp.processors)
+    r.add_all("set", t.ksp.sets)
+    r.add_all("library", cp.entries)
+    r.add_all("clean", t.ksp.outputs)
+    r.add("classes", t.ksp.classes)
+    out = r.text.clone()
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: t.ksp.outputs.clone() })
 }
 
 fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -211,7 +235,7 @@ fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool) -> Vec<str> needs 
     live
 }
 
-fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let p = plans[t.module]
     if p.kotlin_test.len() + p.java_test.len() == 0 { return .Done(.NoSource) }
     let entries = runtime_entries(plans, t.module, true)?
@@ -219,14 +243,14 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Opt
     for e in entries { if !e.ends_with(".jar") { for f in files_below(e)? { if !f.ends_with(".kotlin_module") { inputs.push(f.clone()) } } } }
     inputs.sort()
     let reports = "${p.build_dir}/test-results/test"
-    let key = "test ${p.jdk} ${std.text.join(p.module.test_jvm_args, " ")} ${std.text.join(o.filters, " ")} ${std.text.join(entries, ":")}"
+    let key = "test ${p.test_jdk} ${p.test_assertions} ${std.text.join(p.test_env, " ")} ${std.text.join(p.module.test_jvm_args, " ")} ${std.text.join(o.filters, " ")} ${std.text.join(entries, ":")}"
     let prep = prepare(p, "test", key, "", inputs, o)?
     if prep.fresh { return .Done(.UpToDate) }
     let r = Request.new("test", id)
-    r.add("java", p.jdk)
+    r.add("java", p.test_jdk)
     r.add("cwd", p.module.dir)
     r.add("reports", reports)
-    r.add("jvmarg", "-ea")
+    if p.test_assertions { r.add("jvmarg", "-ea") }
     let heap = false
     for a in p.module.test_jvm_args { if a.starts_with("-Xmx") { heap = true } }
     if !heap { r.add("jvmarg", "-Xmx512m") }
@@ -235,6 +259,10 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Opt
     r.add_all("classpath", entries)
     for l in ["java", "kotlin"] { let d = classes_dir(p, l, "test"); if std.sys.Fs.exists(d)? { r.add("root", d) } }
     r.add_all("filter", o.filters)
+    // Tests see the environment of this command, not the one the worker was started in.
+    for v in std.sys.Env.vars() { r.add("env", "${v.0}=${v.1.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")}") }
+    // Later ones win.
+    r.add_all("env", p.test_env)
     if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
     out = r.text.clone()
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: [reports] })
@@ -243,7 +271,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Opt
 fn copy_resources(p: Plan, set: str, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let files = if set == "main" { p.resources.clone() } else { p.test_resources.clone() }
     let dest = "${p.build_dir}/resources/$set"
-    let from = "${p.module.dir}/src/$set/resources"
+    let folders = if set == "main" { p.resource_dirs.clone() } else { p.resource_test_dirs.clone() }
     let prep = prepare(p, "resources-$set", "resources", "", files, o)?
     if files.len() == 0 {
         if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)?; std.sys.Fs.remove_tree(dest)? }
@@ -252,6 +280,8 @@ fn copy_resources(p: Plan, set: str, o: Options) -> Outcome needs { std.sys.Fs, 
     if prep.fresh { return .UpToDate }
     if std.sys.Fs.exists(dest)? { std.sys.Fs.remove_tree(dest)? }
     for f in files {
+        let from = ""
+        for d in folders { if f.starts_with("$d/") && d.len() > from.len() { from = d.clone() } }
         let to = "$dest${f[from.len()..]}"
         std.sys.Fs.make_dir_all(std.path.parent(to) ?? dest)?
         let _ = std.sys.Fs.copy_file(f, to)?
@@ -264,7 +294,35 @@ fn archive_name(p: Plan) -> str {
     if p.module.version == "unspecified" || p.module.version == "" { p.module.name.clone() } else { "${p.module.name}-${p.module.version}" }
 }
 
-fn jar_path(p: Plan) -> str { "${p.build_dir}/libs/${archive_name(p)}.jar" }
+fn jar_path(p: Plan) -> str {
+    if p.module.jar_name != "" { return "${p.build_dir}/libs/${p.module.jar_name}" }
+    // Spring Boot's plugin leaves the main name to its executable jar.
+    "${p.build_dir}/libs/${archive_name(p)}${if p.module.boot != "" { "-plain" } else { "" }}.jar"
+}
+
+/// One manifest line, folded at 72 bytes as the format requires.
+fn manifest_line(key: str, value: str) -> str {
+    let line = "$key: $value"
+    let out = ""
+    let room: u64 = 72
+    while line.len() > room {
+        let cut = room
+        // Never split a character.
+        while cut > 0 && line.byte(cut) >= 128 && line.byte(cut) < 192 { cut -= 1 }
+        out.push(line[0..cut])
+        out.push("\r\n ")
+        line = line[cut..].clone()
+        room = 71
+    }
+    "$out$line\r\n"
+}
+
+fn manifest(entries: Vec<(str, str)>) -> str {
+    let out = "Manifest-Version: 1.0\r\n"
+    for e in entries { if e.0 != "Manifest-Version" { out.push(manifest_line(e.0, e.1)) } }
+    out.push("\r\n")
+    out
+}
 
 fn parents(name: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -277,13 +335,14 @@ fn make_jar(p: Plan, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock } 
     let inputs: Vec<str> = []
     for r in roots { for f in files_below(r)? { inputs.push(f.clone()) } }
     let path = jar_path(p)
-    let prep = prepare(p, "jar", "jar $path", "", inputs, o)?
+    let text = manifest(p.module.manifest)
+    let prep = prepare(p, "jar", "jar $path $text", "", inputs, o)?
     if prep.fresh { return .UpToDate }
     let a = zip.Archive.new()
     let seen: Set<str> = Set.new()
     let _ = seen.insert("META-INF/")
     a.put("META-INF/", [], .Stored)?
-    a.put("META-INF/MANIFEST.MF", std.bytes.of_str("Manifest-Version: 1.0\r\n\r\n"), .Deflated)?
+    a.put("META-INF/MANIFEST.MF", std.bytes.of_str(text), .Deflated)?
     for r in roots {
         for f in files_below(r)? {
             let name = f[r.len() + 1..].clone()
@@ -425,11 +484,203 @@ fn package_dist(plans: Vec<Plan>, me: u64, job: Job, o: Options) -> Outcome need
     .Executed
 }
 
+/// The Kotlin plugin adds the group from 2.4 on. It ends up in class metadata, so it has to match.
+fn kotlin_module_name(m: Module) -> str {
+    if m.group == "" || (m.kotlin != "2.4.0" && !newer(m.kotlin, "2.4.0")) { m.name.clone() } else { "${m.group}:${m.name}" }
+}
+
+fn main_name_file(p: Plan) -> str { "${p.build_dir}/resolvedMainClassName" }
+
+fn start_main_name(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let p = plans[t.module]
+    let to = main_name_file(p)
+    let dirs = main_dirs(p)
+    let inputs: Vec<str> = []
+    for d in dirs { for f in files_below(d)? { if f.ends_with(".class") { inputs.push(f.clone()) } } }
+    let prep = prepare(p, "main-name", "main ${p.module.boot_main}", "", if p.module.boot_main != "" { [] } else { inputs }, o)?
+    if prep.fresh { return .Done(.UpToDate) }
+    if p.module.boot_main != "" {
+        std.sys.Fs.make_dir_all(p.build_dir)?
+        std.sys.write_text(to, p.module.boot_main)?
+        finish(mut prep.state, prep.file, [to])?
+        return .Done(.Executed)
+    }
+    let r = Request.new("mainclass", id)
+    r.add_all("dir", dirs)
+    r.add("to", to)
+    out = r.text.clone()
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: [to] })
+}
+
+fn boot_jar_path(p: Plan) -> str { "${p.build_dir}/libs/${if p.module.boot_jar_name != "" { p.module.boot_jar_name.clone() } else { "${archive_name(p)}.jar" }}" }
+
+/// Starters hold nothing, and processors and dev tools say in their manifest that they stay out.
+fn boot_leaves_out(jar: [u8]) -> bool fails { zip.Error } {
+    let a = zip.Archive.from_bytes(jar)?
+    if a.find("META-INF/MANIFEST.MF").is_none() { return false }
+    let text = std.text.from_utf8(a.bytes("META-INF/MANIFEST.MF", zip.Options.default())?) ?? ""
+    for l in text.lines() {
+        if l.starts_with("Spring-Boot-Jar-Type:") {
+            let kind = l[21..].trim()
+            return kind == "dependencies-starter" || kind == "annotation-processor" || kind == "development-tool"
+        }
+    }
+    false
+}
+
+fn unix_entry(mut a: zip.Archive, path: str, data: [u8], method: zip.Method) fails { zip.Error } {
+    let one = zip.Archive.new()
+    one.put(path, data, method)?
+    for e in move zip.Archive.into_entries(move one) {
+        let entry = e
+        let mode: u32 = if path.ends_with("/") { 16877 } else { 33188 }
+        entry.version_made_by = 788
+        entry.external_attrs = mode * 65536
+        a.put_entry(move entry)?
+    }
+}
+
+/// Spring Boot's executable jar: its launcher, this module under BOOT-INF/classes, libraries stored whole.
+fn make_boot_jar(plans: Vec<Plan>, me: u64, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, zip.Error } {
+    let p = plans[me]
+    let path = boot_jar_path(p)
+    let roots: Vec<str> = [classes_dir(p, "java", "main"), classes_dir(p, "kotlin", "main"), "${p.build_dir}/resources/main"]
+    let inputs: Vec<str> = [main_name_file(p), p.loader.clone()]
+    for r in roots { for f in files_below(r)? { inputs.push(f.clone()) } }
+    let own: Vec<str> = []
+    for m in p.runtime_modules { own.push(jar_path(plans[m])); inputs.push(jar_path(plans[m])) }
+    for j in p.runtime_jars { inputs.push(j.clone()) }
+    let prep = prepare(p, "boot-jar", "boot 2 $path ${p.level} ${p.module.name} ${p.module.version}", "", inputs, o)?
+    if prep.fresh { return .UpToDate }
+    let options = zip.Options.default()
+    let tools = zip.Archive.from_bytes(std.sys.Fs.read(p.loader)?)?
+    let loader = zip.Archive.from_bytes(tools.bytes("META-INF/loader/spring-boot-loader.jar", options)?)?
+    let launcher = if loader.find("org/springframework/boot/loader/launch/JarLauncher.class").is_some() { "org.springframework.boot.loader.launch.JarLauncher" } else { "org.springframework.boot.loader.JarLauncher" }
+    let start = (std.sys.Fs.read_text(main_name_file(p)) catch { std.Malformed { .. } => "", _ => ? }).trim().clone()
+    let lines: Vec<(str, str)> = [("Main-Class", launcher), ("Start-Class", start), ("Spring-Boot-Version", p.module.boot.clone()), ("Spring-Boot-Classes", "BOOT-INF/classes/"), ("Spring-Boot-Lib", "BOOT-INF/lib/"), ("Spring-Boot-Classpath-Index", "BOOT-INF/classpath.idx"), ("Spring-Boot-Layers-Index", "BOOT-INF/layers.idx"), ("Build-Jdk-Spec", "${p.level}"), ("Implementation-Title", p.module.name.clone())]
+    if p.module.version != "unspecified" && p.module.version != "" { lines.push(("Implementation-Version", p.module.version.clone())) }
+    let a = zip.Archive.new()
+    unix_entry(mut a, "META-INF/", [], .Stored)?
+    unix_entry(mut a, "META-INF/MANIFEST.MF", std.bytes.of_str(manifest(lines)), .Deflated)?
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert("META-INF/")
+    for e in move zip.Archive.into_entries(move loader) {
+        let entry = e
+        if (entry.path.starts_with("META-INF/") && !entry.path.starts_with("META-INF/services/")) || !seen.insert(entry.path.clone()) { continue }
+        a.put_entry(move entry)?
+    }
+    for d in ["BOOT-INF/", "BOOT-INF/classes/"] { unix_entry(mut a, d, [], .Stored)? }
+    for r in roots {
+        for f in files_below(r)? {
+            let inside = f[r.len() + 1..].clone()
+            let name = "BOOT-INF/classes/$inside"
+            for d in parents(name) { if d.len() > 17 && seen.insert(d.clone()) { unix_entry(mut a, d, [], .Stored)? } }
+            unix_entry(mut a, name, std.sys.Fs.read(f)?, .Deflated)?
+        }
+    }
+    unix_entry(mut a, "BOOT-INF/lib/", [], .Stored)?
+    let index = ""
+    let outside: Vec<str> = []
+    let snapshots: Vec<str> = []
+    let project: Vec<str> = []
+    let jars = own.clone()
+    // Gradle orders the whole development classpath, then leaves out what is for development only.
+    for j in p.dev_jars { if p.runtime_jars.contains(j) { jars.push(j.clone()) } }
+    for j in p.runtime_jars { if !jars.contains(j) { jars.push(j.clone()) } }
+    for j in jars {
+        let data = std.sys.Fs.read(j)?
+        if boot_leaves_out(data)? { continue }
+        let leaf = j.split("/")
+        let name = "BOOT-INF/lib/${leaf[leaf.len() - 1]}"
+        if own.contains(j) { project.push(name.clone()) } else if name.contains("SNAPSHOT") { snapshots.push(name.clone()) } else { outside.push(name.clone()) }
+        unix_entry(mut a, name, data, .Stored)?
+        index.push("- \"$name\"\n")
+    }
+    for e in tools.entries() {
+        if !e.path.starts_with("META-INF/jarmode/") || !e.path.ends_with(".jar") { continue }
+        let name = "BOOT-INF/lib/${e.path[17..e.path.len() - 4]}-${p.module.boot}.jar"
+        unix_entry(mut a, name, tools.bytes(e.path, options)?, .Stored)?
+        outside.push(name)
+    }
+    unix_entry(mut a, "BOOT-INF/classpath.idx", std.bytes.of_str(index), .Deflated)?
+    let layers = "- \"dependencies\":\n"
+    let whole = project.len() + snapshots.len() == 0
+    if whole { layers.push("  - \"BOOT-INF/lib/\"\n") } else { outside.sort(); for x in outside { layers.push("  - \"$x\"\n") } }
+    layers.push("- \"spring-boot-loader\":\n  - \"org/\"\n- \"snapshot-dependencies\":\n")
+    for x in snapshots { layers.push("  - \"$x\"\n") }
+    layers.push("- \"application\":\n  - \"BOOT-INF/classes/\"\n  - \"BOOT-INF/classpath.idx\"\n  - \"BOOT-INF/layers.idx\"\n")
+    project.sort()
+    for x in project { layers.push("  - \"$x\"\n") }
+    layers.push("  - \"META-INF/\"\n")
+    unix_entry(mut a, "BOOT-INF/layers.idx", std.bytes.of_str(layers), .Deflated)?
+    std.sys.Fs.make_dir_all("${p.build_dir}/libs")?
+    std.sys.Fs.write_atomic(path, zip.Archive.to_bytes(a))?
+    finish(mut prep.state, prep.file, [path])?
+    .Executed
+}
+
 fn clean(p: Plan) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(p.build_dir)? { return .UpToDate }
     // Never follow a link out of the project.
     if std.sys.Fs.lstat(p.build_dir)?.kind is .Symlink { std.sys.Fs.remove(p.build_dir)? } else { std.sys.Fs.remove_tree(p.build_dir)? }
     .Executed
+}
+
+/// Files that decide whether a task bloodle doesn't know must run again. A folder counts with all it holds;
+/// for a file, its neighbours' names count too, since a new one may match the same pattern.
+fn read_by(paths: Vec<str>, mut names: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let folders: Vec<str> = []
+    for p in paths {
+        if !std.sys.Fs.exists(p)? { names.push("$p missing\n"); continue }
+        if std.sys.Fs.stat(p)?.kind is .Dir { for f in files_below(p)? { out.push(f.clone()) }; continue }
+        out.push(p.clone())
+        let up = std.path.parent(p) ?? "/"
+        if !p.ends_with(".jar") && !folders.contains(up) { folders.push(up) }
+    }
+    for d in folders {
+        let here: Vec<str> = []
+        for e in std.sys.Fs.list(d)? { if e.name != ".DS_Store" && e.name != "build" && e.name != ".gradle" { here.push(e.name.clone()) } }
+        here.sort()
+        names.push("$d ${std.text.join(here, "|")}\n")
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// Tasks bloodle doesn't know, run by one Gradle without the tasks they depend on: those are done.
+fn run_others(plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>, o: Options) -> Vec<Outcome> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let how: Vec<Outcome> = []
+    let preps: Vec<Prep> = []
+    let argv: Vec<std.bytes.Bytes> = []
+    for a in o.gradle { argv.push(text_bytes(a)) }
+    let stale: Vec<str> = []
+    for i in ids {
+        let t = tasks[i]
+        let names = ""
+        let inputs = read_by(t.reads, mut names)?
+        let prep = prepare(plans[t.module], "other-${digest(t.id)}", "other ${t.id} ${std.text.join(o.gradle, " ")} $names", "", inputs, o)?
+        let fresh = prep.fresh && t.writes.len() > 0
+        how.push(if fresh { .UpToDate } else { .Executed })
+        if !fresh {
+            stale.push(t.id.clone())
+            argv.push(text_bytes(t.id))
+            if o.rerun { argv.push(text_bytes("--rerun")) }
+        }
+        preps.push(move prep)
+    }
+    if stale.len() == 0 { return how }
+    for x in tasks { if !stale.contains(x.id) { argv.push(text_bytes("-x")); argv.push(text_bytes(x.id)) } }
+    let code = exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?)
+    for k in 0..ids.len() {
+        if how[k] != Outcome.Executed { continue }
+        if code != 0 { how[k] = .Failed } else {
+            let file = preps[k].file.clone()
+            finish(mut preps[k].state, file, tasks[ids[k]].writes)?
+        }
+    }
+    how
 }
 
 pub struct Report { executed: u64 = 0, fresh: u64 = 0, failed: Vec<(str, Vec<str>)> = [] }
@@ -478,7 +729,7 @@ fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, 
 }
 
 /// Starts every task whose dependencies are done, until nothing more can start without a reply.
-fn start_ready(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, zip.Error, tar.Error } {
+fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, zip.Error, tar.Error } {
     loop {
         let progress = false
         for i in 0..tasks.len() {
@@ -502,15 +753,32 @@ fn start_ready(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, 
                 }
                 if missing.len() > 0 { continue }
             }
+            if t.job == Job.Other {
+                let ids: Vec<u64> = [i]
+                for k in i + 1..tasks.len() {
+                    if tasks[k].job != Job.Other || e.started[k] { continue }
+                    let free = true
+                    for d in tasks[k].needs_tasks { if !e.done[d] { free = false } }
+                    if free { ids.push(k) }
+                }
+                let how = run_others(plans, tasks, ids, o)?
+                if how.contains(Outcome.Executed) { for p in mut plans { list_sources(mut p)? } }
+                for k in 0..ids.len() { e.started[ids[k]] = true; settle(mut e, tasks, ids[k], how[k], [], o)? }
+                progress = true
+                continue
+            }
             e.started[i] = true
             progress = true
             let request = ""
             let start: Start = match t.job {
                 .KotlinMain | .KotlinTest => start_kotlin(mut request, plans, i, t, tools.home, root, o)?,
                 .JavaMain | .JavaTest => start_java(mut request, plans, i, t, o)?,
+                .KspMain | .KspTest => start_ksp(mut request, plans, i, t, o)?,
                 .Test => start_test(mut request, plans, i, t, tools.lib, o)?,
                 .Resources => .Done(copy_resources(plans[t.module], "main", o)?),
                 .TestResources => .Done(copy_resources(plans[t.module], "test", o)?),
+                .MainName => start_main_name(mut request, plans, i, t, o)?,
+                .BootJar => .Done(make_boot_jar(plans, t.module, o)?),
                 .Jar => .Done(make_jar(plans[t.module], o)?),
                 .Scripts => .Done(start_scripts(plans, t.module, o)?),
                 .DistZip | .DistTar | .Install => .Done(package_dist(plans, t.module, t.job, o)?),
@@ -531,10 +799,10 @@ fn start_ready(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, 
     }
 }
 
-pub fn execute(plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, zip.Error, tar.Error } {
+pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
     let e = Engine { done: [], started: [], waiting: [], outbox: "", snapshots: [], report: Report {} }
     for _t in tasks { e.done.push(false); e.started.push(false) }
-    start_ready(mut e, plans, tasks, tools, root, o)?
+    start_ready(mut e, mut plans, tasks, tools, root, o)?
     // An up-to-date build never needs the JVM.
     if e.outbox == "" { return std.mem.replace(mut e.report, Report {}) }
     let fd = connect(tools)?
@@ -560,6 +828,7 @@ pub fn execute(plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: O
             let _ = try e.waiting.swap_remove(at)
             if reply.result == "ok" {
                 finish(mut w.state, w.state_file, w.outputs)?
+                if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest { for p in mut plans { list_sources(mut p)? } }
                 settle(mut e, tasks, w.task, .Executed, reply.log, o)?
             } else {
                 let log = reply.log.clone()
@@ -567,7 +836,7 @@ pub fn execute(plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: O
                 settle(mut e, tasks, w.task, .Failed, log, o)?
             }
         }
-        start_ready(mut e, plans, tasks, tools, root, o)?
+        start_ready(mut e, mut plans, tasks, tools, root, o)?
     }
     std.mem.replace(mut e.report, Report {})
 }

@@ -22,11 +22,19 @@ public final class TestMain implements TestExecutionListener {
     private int failures;
 
     public static void main(String[] args) throws Exception {
-        Path reports = Path.of(args[0]);
+        prepare(Path.of(args[0]));
+        Path reports = null;
         Set<Path> roots = new LinkedHashSet<>();
         List<String> filters = new ArrayList<>();
-        for (int i = 1; i + 1 < args.length; i += 2) {
-            if (args[i].equals("--root")) roots.add(Path.of(args[i + 1])); else filters.add(args[i + 1]);
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
+        for (String line; ; ) {
+            // The worker is gone, or no longer needs this JVM.
+            if ((line = in.readLine()) == null) System.exit(0);
+            if (line.equals("go")) break;
+            String value = line.substring(line.indexOf('\t') + 1);
+            if (line.startsWith("reports\t")) reports = Path.of(value);
+            else if (line.startsWith("root\t")) roots.add(Path.of(value));
+            else filters.add(value);
         }
         TestMain main = new TestMain();
         var request = LauncherDiscoveryRequestBuilder.request().selectors(DiscoverySelectors.selectClasspathRoots(roots))
@@ -47,6 +55,18 @@ public final class TestMain implements TestExecutionListener {
         main.write(reports);
         if (!filters.isEmpty() && count == 0 && main.suites.isEmpty()) System.exit(3);
         System.exit(main.failures > 0 ? 1 : 0);
+    }
+
+    /** Loads and verifies, without initializing, the library classes of the last run, until there is work to do. */
+    private static void prepare(Path notes) throws IOException {
+        if (!Files.exists(notes)) return;
+        List<String> names = Files.readAllLines(notes);
+        ClassLoader loader = ClassLoader.getSystemClassLoader();
+        for (int i = 1; i < names.size(); i++) {
+            if (i % 64 == 0 && System.in.available() > 0) return;
+            // A class whose optional parts are missing fails here as it would later, when nobody may ask for it.
+            try { Class.forName(names.get(i), false, loader).getDeclaredMethods(); } catch (Throwable ignored) { }
+        }
     }
 
     private static String sourceName(TestSource s) {

@@ -97,3 +97,12 @@ fn next_reply(fd: std.os.Fd, mut buf: str) -> Reply needs { std.sys.Net } fails 
         buf.push(chunk.to_str() ?? "")
     }
 }
+
+/// One request, one reply.
+fn ask(t: Tools, r: Request) -> Reply needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = connect(t)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("${r.text}\n"))?
+    let buf = ""
+    next_reply(fd, mut buf)?
+}

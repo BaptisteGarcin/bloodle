@@ -1,0 +1,45 @@
+namespace bloodle
+
+fn one(kts: bool, script_text: str, props: str) -> Module fails { Unsupported } {
+    let m: Map<str, str> = Map.new()
+    m.insert(if kts { "/p/build.gradle.kts" } else { "/p/build.gradle" }, script_text.clone())
+    m.insert("/p/gradle.properties", props.clone())
+    let given: Map<str, str> = Map.new()
+    given.insert("env:HOME", "/h")
+    given.insert("gradle:cli", "yes")
+    load_with("/p", m, given)?.modules[0].clone()
+}
+
+test "variables, templates and properties" {
+    let m = one(true, "plugins { java }\nval v = \"1.\" + \"2\"\nval api: String by project\nval x by extra(\"9\")\nversion = findProperty(\"none\") ?: \"d-$$v\"\ngroup = \"$${project.property(\"api\")}.$${extra[\"x\"]}.$${if (project.hasProperty(\"cli\")) \"c\" else \"n\"}\"\ndependencies { implementation(\"a:b:$${v}\") }", "api=q")?
+    assert m.version == "d-1.2"
+    assert m.group == "q.9.c"
+    assert m.deps[0].target == Target.External("a:b:1.2")
+}
+
+test "groovy conditions and ternaries" {
+    let m = try one(false, "plugins { id 'java' }\ndef ci = System.getenv('CI') != null\next { lib = '3' }\next.other = \"$${lib}.1\"\nversion = ci ? 'ci' : \"local-$$other\"\nif (project.hasProperty('nope')) {\n group = 'a'\n} else {\n group = 'b'\n}\ndependencies {\n if (System.getenv('HOME')) { implementation \"a:b:$$lib\" }\n}", "")
+    // A flag can't be kept as a variable: that goes to Gradle rather than being guessed.
+    assert m.is_err()
+    let ok = one(false, "plugins { id 'java' }\next { lib = '3' }\next.other = \"$${lib}.1\"\nversion = System.getenv('CI') != null ? 'ci' : \"local-$$other\"\nif (project.hasProperty('nope')) {\n group = 'a'\n} else {\n group = 'b'\n}\ndependencies {\n if (System.getenv('HOME')) { implementation \"a:b:$$lib\" }\n}", "")?
+    assert ok.version == "local-3.1" && ok.group == "b"
+    assert ok.deps[0].target == Target.External("a:b:3")
+}
+
+test "a spring boot script" {
+    let m = one(false, "plugins {\n id 'java'\n id 'org.springframework.boot' version '3.4.1'\n id 'io.spring.dependency-management' version '1.1.7'\n}\next { set('cloud', \"2024.0.0\") }\nconfigurations {\n compileOnly {\n extendsFrom annotationProcessor\n }\n}\ndependencies { developmentOnly 'a:b' }\ndependencyManagement {\n imports {\n mavenBom \"c:d:$${cloud}\"\n }\n}\ntasks.named('test') {\n useJUnitPlatform()\n}", "")?
+    assert m.boot == "3.4.1" && m.managed && m.lombok_style && m.junit_platform
+    assert m.managed_boms == ["org.springframework.boot:spring-boot-dependencies:3.4.1", "c:d:2024.0.0"]
+}
+
+test "a root variable reaches subprojects blocks but not their own scripts" {
+    let f: Map<str, str> = Map.new()
+    f.insert("/p/settings.gradle", "include 'a'")
+    f.insert("/p/build.gradle", "def v = '1'\next.shared = '2'\nsubprojects {\n apply plugin: 'java'\n version = v\n}")
+    f.insert("/p/a/build.gradle", "group = \"$${rootProject.ext.shared}$$shared\"")
+    let b = load("/p", f)?
+    assert b.modules[1].version == "1" && b.modules[1].group == "22" && b.modules[1].java && !b.modules[0].java
+    f.insert("/p/a/build.gradle", "group = v")
+    let bad = try load("/p", f)
+    assert bad.is_err()
+}

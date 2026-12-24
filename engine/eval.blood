@@ -1,0 +1,237 @@
+/// Values of script expressions. Anything that can't be worked out here is refused.
+///
+/// One map holds every name in scope. `x` is a variable or property, `prop:x` a project property
+/// (what `findProperty` sees), `root:x` the root project's, `env:X` an environment variable.
+namespace bloodle
+
+@derive(Eq)
+pub enum Value {
+    Null,
+    Text { s: str },
+    Flag { on: bool },
+}
+
+
+
+fn set_property(mut vars: Map<str, str>, name: str, value: str) {
+    vars.insert(name.clone(), value.clone())
+    vars.insert("prop:$name", value.clone())
+}
+
+fn groovy(file: str) -> bool { file.ends_with(".gradle") }
+
+/// Finds a dotted name, with or without its owner: `project.version`, `rootProject.ext.x`, `libs.guava`.
+fn find_name(vars: Map<str, str>, dotted: str) -> Option<str> {
+    if vars.lookup(dotted) is .Some(v) { return .Some(v) }
+    let name = dotted.clone()
+    let root = false
+    if name.starts_with("rootProject.") { name = name[12..].clone(); root = true } else if name.starts_with("project.") { name = name[8..].clone() } else if name.starts_with("settings.") { name = name[9..].clone() }
+    for owner in ["ext.", "extra.", "properties."] { if name.starts_with(owner) { name = name[owner.len()..].clone(); break } }
+    if name == dotted { return .None }
+    if root { vars.lookup("root:$name") } else { vars.lookup("prop:$name") }
+}
+
+fn found(v: Option<str>) -> Value { if v is .Some(s) { Value.Text { s: s.clone() } } else { Value.Null } }
+
+fn truth(v: Value, n: Node, file: str) -> bool fails { Unsupported } {
+    match v {
+        .Flag { on } => on,
+        .Text { s } => if groovy(file) { s != "" } else { fail no(n, file) },
+        .Null => if groovy(file) { false } else { fail no(n, file) },
+    }
+}
+
+fn eval(n: Node, vars: Map<str, str>, file: str) -> Value fails { Unsupported } {
+    match n.op {
+        .Text | .Number => Value.Text { s: n.text.clone() },
+        .Template => Value.Text { s: expand(n, vars, file)? },
+        .Prop => {
+            let name = dotted(n)
+            if name == "" {
+                let on = eval(n.recv[0], vars, file)?
+                return match n.text {
+                    "orNull" => on,
+                    "isPresent" => Value.Flag { on: on != Value.Null },
+                    _ => fail no(n, file),
+                }
+            }
+            match name {
+                "true" => return Value.Flag { on: true },
+                "false" => return Value.Flag { on: false },
+                "null" => return Value.Null,
+                _ => {},
+            }
+            if find_name(vars, name) is .Some(v) { return Value.Text { s: v } }
+            if name.starts_with("JavaVersion.VERSION_") || name.contains("JvmTarget.JVM_") { return Value.Text { s: n.text.clone() } }
+            if name.ends_with("SpringBootPlugin.BOM_COORDINATES") && vars.lookup("spring-boot:version") is .Some(v) { return Value.Text { s: "org.springframework.boot:spring-boot-dependencies:$v" } }
+            fail no(n, file)
+        },
+        .Choose => if truth(eval(n.args[0], vars, file)?, n, file)? { eval(n.args[1], vars, file)? } else { eval(n.args[2], vars, file)? },
+        .Not => Value.Flag { on: !truth(eval(n.args[0], vars, file)?, n, file)? },
+        .Binary => {
+            let a = eval(n.args[0], vars, file)?
+            match n.text {
+                "?:" => {
+                    let empty = a == Value.Null || (groovy(file) && !truth(a, n, file)?)
+                    if empty { eval(n.args[1], vars, file)? } else { a }
+                },
+                "&&" => if truth(a, n, file)? { Value.Flag { on: truth(eval(n.args[1], vars, file)?, n, file)? } } else { Value.Flag { on: false } },
+                "||" => if truth(a, n, file)? { Value.Flag { on: true } } else { Value.Flag { on: truth(eval(n.args[1], vars, file)?, n, file)? } },
+                "==" | "!=" => {
+                    // Text and numbers never compare equal, so a mix is left to Gradle.
+                    if (n.args[0].op == Op.Number) != (n.args[1].op == Op.Number) { fail no(n, file) }
+                    let same = a == eval(n.args[1], vars, file)?
+                    Value.Flag { on: same == (n.text == "==") }
+                },
+                "+" => {
+                    if n.args[0].op == Op.Number || n.args[1].op == Op.Number { fail no(n, file) }
+                    let b = eval(n.args[1], vars, file)?
+                    if a is .Text { s: x } && b is .Text { s: y } { Value.Text { s: "$x$y" } } else { fail no(n, file) }
+                },
+                _ => fail no(n, file),
+            }
+        },
+        .Call => call_value(n, vars, file)?,
+        _ => fail no(n, file),
+    }
+}
+
+fn call_value(n: Node, vars: Map<str, str>, file: str) -> Value fails { Unsupported } {
+    if n.has_block { fail no(n, file) }
+    let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
+    let owner = on == "" || on == "project" || on == "settings" || on == "rootProject"
+    let scope = if on == "rootProject" { "root:" } else { "prop:" }
+    if n.args.len() == 1 && (n.recv.len() == 0 || on != "") {
+        match n.text {
+            "getenv" => if on == "System" { return found(vars.lookup("env:${text_of(n.args[0], vars, file)?}")) },
+            "environmentVariable" => if on == "providers" { return found(vars.lookup("env:${text_of(n.args[0], vars, file)?}")) },
+            "gradleProperty" => if on == "providers" { return found(vars.lookup("gradle:${text_of(n.args[0], vars, file)?}")) },
+            "findProperty" => if owner { return found(vars.lookup("$scope${text_of(n.args[0], vars, file)?}")) },
+            "hasProperty" => if owner { return Value.Flag { on: vars.contains("$scope${text_of(n.args[0], vars, file)?}") } },
+            "property" => if owner { if vars.lookup("$scope${text_of(n.args[0], vars, file)?}") is .Some(v) { return Value.Text { s: v } } else { fail no(n, file) } },
+            "of" | "toVersion" | "valueOf" | "fromTarget" => if on.ends_with("JavaLanguageVersion") || on.ends_with("JavaVersion") || on.ends_with("JvmTarget") || on == "String" { return Value.Text { s: text_of(n.args[0], vars, file)? } },
+            "uri" => if on == "" { return Value.Text { s: text_of(n.args[0], vars, file)? } },
+            _ => {},
+        }
+    }
+    if n.recv.len() != 1 { fail no(n, file) }
+    let base = eval(n.recv[0], vars, file)?
+    if n.args.len() == 0 {
+        match n.text {
+            "isNullOrEmpty" => return Value.Flag { on: base == Value.Null || base == Value.Text { s: "" } },
+            "isNullOrBlank" => return Value.Flag { on: if base is .Text { s } { s.trim() == "" } else { base == Value.Null } },
+            // A safe call on nothing is nothing; without `?.` Gradle would fail, and so may bloodle's caller.
+            "toString" | "toInt" | "toInteger" | "get" => return if base == Value.Null && n.text == "get" { fail no(n, file) } else { base },
+            "trim" => return if base is .Text { s } { Value.Text { s: s.trim().clone() } } else { base },
+            "toBoolean" => return if base is .Text { s } { Value.Flag { on: s == "true" } } else { base },
+            _ => fail no(n, file),
+        }
+    }
+    if n.args.len() == 1 {
+        let arg = text_of(n.args[0], vars, file)?
+        match n.text {
+            "getOrElse" | "orElse" => return if base == Value.Null { Value.Text { s: arg } } else { base },
+            _ => {},
+        }
+        if base is .Text { s } {
+            match n.text {
+                "startsWith" => return Value.Flag { on: s.starts_with(arg) },
+                "endsWith" => return Value.Flag { on: s.ends_with(arg) },
+                "contains" => return Value.Flag { on: s.contains(arg) },
+                _ => {},
+            }
+        }
+    }
+    fail no(n, file)
+}
+
+fn text_of(n: Node, vars: Map<str, str>, file: str) -> str fails { Unsupported } {
+    match eval(n, vars, file)? {
+        .Text { s } => s,
+        _ => fail no(n, file),
+    }
+}
+
+/// `true` or `false`, also when it comes from text such as a property.
+fn flag_of(n: Node, vars: Map<str, str>, file: str) -> bool fails { Unsupported } {
+    match eval(n, vars, file)? {
+        .Flag { on } => on,
+        _ => fail no(n, file),
+    }
+}
+
+/// `listOf("a", "b")`, `["a", "b"]`, or one text.
+fn texts_of(n: Node, vars: Map<str, str>, file: str) -> Vec<str> fails { Unsupported } {
+    let out: Vec<str> = []
+    if n.op == Op.List || (n.op == Op.Call && n.recv.len() == 0 && !n.has_block && (n.text == "listOf" || n.text == "mutableListOf")) {
+        for a in n.args { out.push(text_of(a, vars, file)?) }
+        return out
+    }
+    if n.op == Op.Binary && n.text == "+" && (n.args[0].op == Op.Call || n.args[0].op == Op.List || n.args[1].op == Op.List || n.args[1].op == Op.Call) {
+        fail no(n, file)
+    }
+    out.push(text_of(n, vars, file)?)
+    out
+}
+
+fn expand(n: Node, vars: Map<str, str>, file: str) -> str fails { Unsupported } {
+    let s = n.text
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' {
+            if i + 1 >= s.len() { fail no(n, file) }
+            out.push(escape_of(s.byte(i + 1)) catch { NotFound { .. } => fail no(n, file) })
+            i += 2
+            continue
+        }
+        if c != '$' {
+            let end = i
+            while end < s.len() && s.byte(end) != '$' && s.byte(end) != '\\' { end += 1 }
+            out.push(s[i..end])
+            i = end
+            continue
+        }
+        if i + 1 < s.len() && s.byte(i + 1) == '{' {
+            let end = braces_end(s, i + 1) catch { NotFound { .. } => fail no(n, file) }
+            out.push(text_of(parse_value(s[i + 2..end].clone())?, vars, file)?)
+            i = end + 1
+            continue
+        }
+        let to = i + 1
+        while to < s.len() && (is_name_start(s.byte(to)) || is_digit(s.byte(to))) { to += 1 }
+        if to == i + 1 { fail no(n, file) }
+        // Groovy also reads `$a.b` as a path, which would need more than the first name.
+        if groovy(file) && to + 1 < s.len() && s.byte(to) == '.' && is_name_start(s.byte(to + 1)) { fail no(n, file) }
+        if find_name(vars, s[i + 1..to].clone()) is .Some(v) { out.push(v) } else { fail no(n, file) }
+        i = to
+    }
+    out
+}
+
+/// Runs a block's variables and conditions, leaving only the statements that apply.
+fn live(block: Vec<Node>, mut vars: Map<str, str>, file: str) -> Vec<Node> fails { Unsupported } {
+    let out: Vec<Node> = []
+    for n in block {
+        match n.op {
+            .Let => declare(mut vars, n, file)?,
+            .If => {
+                let on = truth(eval(n.args[0], vars, file)?, n, file)?
+                let branch = if on { n.block.clone() } else { n.recv.clone() }
+                for x in live(branch, mut vars, file)? { out.push(x.clone()) }
+            },
+            _ => out.push(n.clone()),
+        }
+    }
+    out
+}
+
+fn declare(mut vars: Map<str, str>, n: Node, file: str) fails { Unsupported } {
+    let v = match eval(n.args[0], vars, file)? {
+        .Text { s } => s,
+        // Kept out of scope: a use of it is then refused.
+        _ => fail no(n.args[0], file),
+    }
+    if n.has_block { set_property(mut vars, n.text, v) } else { vars.insert(n.text.clone(), v) }
+}

@@ -15,23 +15,47 @@ stderr and runs the project's `gradlew` (or `gradle`) with the same arguments. `
 
 Native:
 
-- `build.gradle` and `build.gradle.kts` made of plain declarations; multi-project builds; `allprojects`/`subprojects`
-- plugins `java`, `java-library`, `application`, `base`, Kotlin JVM 2.x
+- `build.gradle` and `build.gradle.kts`: declarations, text variables, `ext`/`extra`, templates, `if`/`else`, `?:`,
+  ternaries, `findProperty`/`hasProperty`, `System.getenv`; multi-project builds; `allprojects`/`subprojects`
+- `gradle.properties`, `-Pname=value`, `ORG_GRADLE_PROJECT_*`; version catalogs (`gradle/libs.versions.toml`)
+- plugins `java`, `java-library`, `application`, `base`, Kotlin JVM 2.x with its `spring`, `jpa`, `allopen`, `noarg` and
+  `serialization` plugins
+- Spring Boot 3 and 4 (`bootJar`, `bootRun`) and `io.spring.dependency-management`, including extra BOMs
 - Maven repositories over HTTPS: POMs, BOMs, exclusions, Gradle module metadata, SHA-1 checks
 - `clean`, `classes`, `compile*`, `process*Resources`, `test`, `jar`, `assemble`, `check`, `build`, `run`, `startScripts`,
   `distZip`, `distTar`, `installDist`
 - JUnit Platform tests, `--tests`, `-x`, `-p`, `-q`, `--offline`, `--rerun-tasks`, `--continue`, `--args`
 - annotation processors, toolchains among the JDKs already installed
 
-Goes to Gradle: every other plugin (Spring Boot, Android, Shadow, KSP, in-house ones), `buildSrc`, version catalogs,
-variables, conditions and custom tasks in scripts, `-P`, init scripts, lock files, dependency verification, snapshots and
-version ranges, repositories with credentials, JUnit 4 without the Platform, Java above 21.
+### Builds bloodle cannot read
+
+Loops, functions, custom tasks, `buildSrc`, included builds and in-house plugins are not interpreted. Instead, the first
+build runs in Gradle, which also writes down the tasks it set up: sources, classpaths, options, order. The next builds run
+from that description without Gradle. It is redone when a build script, plugin source or environment variable it depends
+on changes, and at least once a day.
+
+- Compiling, resources, tests, JARs, boot JARs and KSP 2 (`kspKotlin`, `kspTestKotlin`) then run in bloodle.
+- A task bloodle does not know (a custom task, a `Zip`, expanded resources) runs in Gradle on its own, and only when its
+  declared inputs or outputs changed.
+- The first of these builds recompiles once what Gradle had just compiled.
+
+Always Gradle, whole build: kapt, KSP 1, Android modules, Kotlin Multiplatform, Java above 21, and tasks that fail when run apart. In
+an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
+
+## Spring Boot
+
+Most of the time of a small Spring edit is a new JVM loading Spring, whatever the build tool. So after a build, bloodle
+starts the next test JVM ahead of time and loads the library classes the last run used. No project class is loaded and no
+static initializer runs. It is thrown away if the classpath, arguments or environment differ. It holds 64 to 130 MB per
+module, for at most 4 modules; an edit made within a second or two of the last build gains nothing. `bootRun` uses a JVM
+class archive written in the background after the first start.
 
 ## Known differences
 
 - Start scripts are shorter than Gradle's. No HTML test report is written, only the XML files.
 - After a failed test, modules already running finish. Gradle would skip some of them.
-- Classpaths hold the same jars as Gradle's, but in rare version conflicts not in the same order.
+- Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between
+  modules can change it.
 - `--stop` stops bloodle's workers, not Gradle's daemons.
 - Only macOS has been tested. Blood itself is a pre-alpha language.
 
@@ -40,3 +64,10 @@ version ranges, repositories with credentials, JUnit 4 without the Platform, Jav
 `--no-fallback` · `--classpaths` prints each module's resolved jars.
 
 State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 30 idle minutes.
+
+## Checks
+
+Each one compares with a real Gradle and takes a scratch directory: `checks/scenarios.py DIR 1|2`, `checks/resolution.py DIR`,
+`checks/spring.py DIR`, `checks/spring_edits.py DIR`, `checks/refusals.py DIR`, `checks/bench.py DIR`. After `spring.py`:
+`checks/imported.py DIR` (`buildSrc`, loops, custom tasks), `checks/processors.py DIR` (KSP, kapt, in-house plugin),
+`checks/android.py DIR`. `checks/isolation.py DIR` checks that the JVM started ahead of time cannot be noticed.

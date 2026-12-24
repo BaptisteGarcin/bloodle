@@ -38,7 +38,28 @@ pub struct Module {
     test_jvm_args: Vec<str> = [],
     main_class: str = "",
     junit_platform: bool = false,
+    /// Spring Boot plugin version, or empty.
+    boot: str = "",
+    boot_main: str = "",
+    boot_jar_name: str = "",
+    boot_jar_off: bool = false,
+    /// `io.spring.dependency-management`: imported BOMs set versions for every dependency.
+    managed: bool = false,
+    managed_boms: Vec<str> = [],
+    managed_versions: Vec<(str, str)> = [],
+    /// Properties that replace those of an imported BOM.
+    bom_props: Map<str, str> = Map.new(),
+    jar_off: bool = false,
+    jar_name: str = "",
+    manifest: Vec<(str, str)> = [],
+    /// Compiler plugins: artifact, then `-P` options.
+    kotlin_plugins: Vec<KotlinPlugin> = [],
+    /// `configurations { compileOnly { extendsFrom(annotationProcessor) } }`.
+    lombok_style: bool = false,
 }
+
+@derive(Eq)
+pub struct KotlinPlugin { artifact: str, options: Vec<str> }
 
 pub struct Build {
     root: str,
@@ -48,6 +69,7 @@ pub struct Build {
     repos: Vec<str> = [],
     /// Plugin versions declared once at the root or in settings: `kotlin -> 2.2.20`.
     versions: Map<str, str>,
+    /// Every name in scope before a script runs.
     props: Map<str, str>,
 }
 
@@ -74,40 +96,6 @@ fn dotted(n: Node) -> str {
     if head == "" { "" } else { "$head.${n.text}" }
 }
 
-/// Text of a literal, expanding `$name` and `${name}` from project properties.
-fn text_of(n: Node, vars: Map<str, str>, file: str) -> str fails { Unsupported } {
-    match n.op {
-        .Text | .Number => n.text.clone(),
-        .Template => expand(n.text, vars) catch { NotFound { .. } => fail no(n, file) },
-        .Prop => {
-            let name = dotted(n)
-            if vars.lookup(name) is .Some(v) { v } else { fail no(n, file) }
-        },
-        _ => fail no(n, file),
-    }
-}
-
-fn expand(s: str, vars: Map<str, str>) -> str fails { NotFound } {
-    let out = ""
-    let i: u64 = 0
-    while i < s.len() {
-        if s.byte(i) != '$' {
-            let end = s.find_from("$$", i) ?? s.len()
-            out.push(s[i..end])
-            i = end
-            continue
-        }
-        let braces = i + 1 < s.len() && s.byte(i + 1) == '{'
-        let from = if braces { i + 2 } else { i + 1 }
-        let to = from
-        while to < s.len() && (is_name_start(s.byte(to)) || is_digit(s.byte(to)) || (braces && s.byte(to) == '.')) { to += 1 }
-        if to == from || (braces && (to >= s.len() || s.byte(to) != '}')) { fail NotFound {} }
-        out.push(vars.get(s[from..to].clone())?)
-        i = if braces { to + 1 } else { to }
-    }
-    out
-}
-
 fn level(s: str) -> u64 {
     // `17`, `1.8`, `VERSION_17`, `VERSION_1_8`, `JVM_17`
     let digits = s.replace("VERSION_", "").replace("JVM_", "").replace("1_8", "8").replace("1.8", "8")
@@ -115,16 +103,9 @@ fn level(s: str) -> u64 {
 }
 
 fn level_of(n: Node, vars: Map<str, str>, file: str) -> u64 fails { Unsupported } {
-    let text = match n.op {
-        .Prop => n.text.clone(),
-        .Call => {
-            // `JavaLanguageVersion.of(21)`, `JavaVersion.toVersion("21")`
-            if (n.text != "of" && n.text != "toVersion") || n.args.len() != 1 { fail no(n, file) }
-            text_of(n.args[0], vars, file)?
-        },
-        _ => text_of(n, vars, file)?,
-    }
-    let v = level(text)
+    // `VERSION_17` alone is a static import.
+    let bare = n.op == Op.Prop && n.recv.len() == 0 && level(n.text) > 0
+    let v = level(if bare { n.text.clone() } else { text_of(n, vars, file)? })
     if v == 0 { fail no(n, file) }
     v
 }
@@ -145,7 +126,8 @@ fn setting(n: Node) -> Option<(str, view Node)> {
 }
 
 fn repositories(block: Vec<Node>, mut out: Vec<str>, vars: Map<str, str>, file: str) fails { Unsupported } {
-    for r in block {
+    let scope = vars.clone()
+    for r in live(block, mut scope, file)? {
         if r.op != Op.Call { fail no(r, file) }
         let url: str = match r.text {
             "mavenCentral" => CENTRAL.clone(),
@@ -156,8 +138,7 @@ fn repositories(block: Vec<Node>, mut out: Vec<str>, vars: Map<str, str>, file: 
                 for b in r.block {
                     let .Some(kv) = setting(b) else { fail no(b, file) }
                     if kv.0 != "url" { fail no(b, file) }
-                    let v = kv.1
-                    found = if v.op == Op.Call && v.text == "uri" && v.args.len() == 1 { text_of(v.args[0], vars, file)? } else { text_of(v, vars, file)? }
+                    found = text_of(kv.1, vars, file)?
                 }
                 if !found.starts_with("https://") { fail no(r, file) }
                 found
@@ -179,7 +160,7 @@ fn plugin(n: Node, vars: Map<str, str>, file: str) -> Plugin fails { Unsupported
             if n.text == "version" {
                 p.version = text_of(n.args[1], vars, file)?
             } else if n.text == "apply" {
-                p.apply = n.args[1].text != "false"
+                p.apply = flag_of(n.args[1], vars, file)?
             } else { fail no(n, file) }
             p
         },
@@ -190,6 +171,13 @@ fn plugin(n: Node, vars: Map<str, str>, file: str) -> Plugin fails { Unsupported
             match n.text {
                 "id" => Plugin { id: a, version: "", apply: true },
                 "kotlin" => Plugin { id: "org.jetbrains.kotlin.$a", version: "", apply: true },
+                "alias" => {
+                    let at = a.find(":") catch { NotFound { .. } => fail no(n, file) }
+                    if a.ends_with(RICH) { fail no(n, file) }
+                    let id = a[0..at].clone()
+                    let version = a[at + 1..].clone()
+                    Plugin { id, version, apply: true }
+                },
                 _ => fail no(n, file),
             }
         },
@@ -203,7 +191,17 @@ fn apply_plugin(mut m: Module, id: str, version: str) fails { Unsupported } {
         "java-library" => { m.java = true; m.java_library = true },
         "application" => { m.java = true; m.application = true },
         "base" => {},
-        "org.jetbrains.kotlin.jvm" => {
+        "org.springframework.boot" => {
+            if version == "" { fail Unsupported { what: "${m.path}: Spring Boot plugin without a version" } }
+            m.boot = version.clone()
+        },
+        "io.spring.dependency-management" => m.managed = true,
+        "org.jetbrains.kotlin.plugin.spring" | "kotlin-spring" => compiler_plugin(mut m, "kotlin-allopen-compiler-plugin-embeddable", "plugin:org.jetbrains.kotlin.allopen:preset=spring"),
+        "org.jetbrains.kotlin.plugin.allopen" | "kotlin-allopen" => compiler_plugin(mut m, "kotlin-allopen-compiler-plugin-embeddable", ""),
+        "org.jetbrains.kotlin.plugin.jpa" | "kotlin-jpa" => compiler_plugin(mut m, "kotlin-noarg-compiler-plugin-embeddable", "plugin:org.jetbrains.kotlin.noarg:preset=jpa"),
+        "org.jetbrains.kotlin.plugin.noarg" | "kotlin-noarg" => compiler_plugin(mut m, "kotlin-noarg-compiler-plugin-embeddable", ""),
+        "org.jetbrains.kotlin.plugin.serialization" => compiler_plugin(mut m, "kotlin-serialization-compiler-plugin-embeddable", ""),
+        "org.jetbrains.kotlin.jvm" | "kotlin" => {
             if version == "" { fail Unsupported { what: "${m.path}: Kotlin plugin without a version" } }
             m.java = true
             m.kotlin = version.clone()
@@ -212,112 +210,293 @@ fn apply_plugin(mut m: Module, id: str, version: str) fails { Unsupported } {
     }
 }
 
+fn compiler_plugin(mut m: Module, artifact: str, option: str) {
+    let at = m.kotlin_plugins.len()
+    for i in 0..m.kotlin_plugins.len() { if m.kotlin_plugins[i].artifact == artifact { at = i } }
+    if at == m.kotlin_plugins.len() { m.kotlin_plugins.push(KotlinPlugin { artifact: artifact.clone(), options: [] }) }
+    if option != "" && !m.kotlin_plugins[at].options.contains(option) { m.kotlin_plugins[at].options.push(option.clone()) }
+}
+
+/// Project properties set by `ext { .. }`, `ext.x = ..` or `extra["x"] = ..`.
+fn extra_setting(mut m: Module, name: str, value: Node, mut vars: Map<str, str>, file: str) fails { Unsupported } {
+    let v = text_of(value, vars, file)?
+    set_property(mut vars, name, v)
+    m.bom_props.insert(name.clone(), v)
+}
+
 /// Runs one script, or one `allprojects`/`subprojects` block, against a module.
-fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: Map<str, str>, file: str, root: bool) fails { Unsupported } {
+/// `outer`: this is the root script, read for a subproject, so only what it shares applies.
+fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: Map<str, str>, file: str, root: bool, outer: bool) fails { Unsupported } {
     for n in nodes {
+        if n.op == Op.Let {
+            declare(mut vars, n, file)?
+            if n.has_block { m.bom_props.insert(n.text.clone(), vars.lookup(n.text) ?? "") }
+            continue
+        }
+        if n.op == Op.If {
+            let on = truth(eval(n.args[0], vars, file)?, n, file)?
+            evaluate(mut m, if on { n.block.clone() } else { n.recv.clone() }, versions, mut vars, file, root, outer)?
+            continue
+        }
+        if n.op == Op.Assign && n.text == "=" {
+            let name = dotted(n.args[0])
+            let key = if name.starts_with("project.") { name[8..].clone() } else { name.clone() }
+            if key.starts_with("ext.") || key.starts_with("extra.") {
+                extra_setting(mut m, key[(key.find(".") ?? 0) + 1..].clone(), n.args[1], mut vars, file)?
+                continue
+            }
+        }
+        if n.op == Op.Call && n.text == "ext" && n.has_block && n.recv.len() == 0 {
+            for b in live(n.block, mut vars, file)? {
+                if b.op == Op.Call && b.text == "set" && b.args.len() == 2 && b.recv.len() == 0 {
+                    extra_setting(mut m, text_of(b.args[0], vars, file)?, b.args[1], mut vars, file)?
+                    continue
+                }
+                let .Some(kv) = setting(b) else { fail no(b, file) }
+                extra_setting(mut m, kv.0, kv.1, mut vars, file)?
+            }
+            continue
+        }
+        if n.op == Op.Call && n.text == "set" && n.args.len() == 2 && n.recv.len() == 1 && (dotted(n.recv[0]) == "extra" || dotted(n.recv[0]) == "ext") {
+            extra_setting(mut m, text_of(n.args[0], vars, file)?, n.args[1], mut vars, file)?
+            continue
+        }
+        if n.op == Op.Call && (n.text == "allprojects" || n.text == "subprojects") && n.recv.len() == 0 {
+            if !root { fail no(n, file) }
+            if n.text == "allprojects" || outer {
+                // What the block declares stays inside it.
+                let inner = vars.clone()
+                evaluate(mut m, n.block, versions, mut inner, file, false, false)?
+                if inner.lookup("prop:version") is .Some(v) { set_property(mut vars, "version", v) }
+                if inner.lookup("prop:group") is .Some(v) { set_property(mut vars, "group", v) }
+            }
+            continue
+        }
+        if outer { continue }
         if setting(n) is .Some(kv) {
-            let name = kv.0.clone()
-            if n.op == Op.Assign || n.text == "group" || n.text == "version" {
+            let name = if kv.0.starts_with("project.") { kv.0[8..].clone() } else { kv.0.clone() }
+            if n.op == Op.Assign || name == "group" || name == "version" || name == "description" || name == "sourceCompatibility" || name == "targetCompatibility" {
                 match name {
-                    "group" => { m.group = text_of(kv.1, vars, file)?; vars.insert("group", m.group.clone()) },
-                    "version" => { m.version = text_of(kv.1, vars, file)?; vars.insert("version", m.version.clone()) },
+                    "group" => { m.group = text_of(kv.1, vars, file)?; set_property(mut vars, "group", m.group) },
+                    "version" => { m.version = text_of(kv.1, vars, file)?; set_property(mut vars, "version", m.version) },
                     "description" => {},
                     "java.sourceCompatibility" | "sourceCompatibility" => m.source_level = level_of(kv.1, vars, file)?,
                     "java.targetCompatibility" | "targetCompatibility" => m.target_level = level_of(kv.1, vars, file)?,
                     "java.toolchain.languageVersion" => m.toolchain = level_of(kv.1, vars, file)?,
-                    _ => fail no(n, file),
+                    "application.mainClass" | "mainClassName" => m.main_class = text_of(kv.1, vars, file)?,
+                    _ => {
+                        // `tasks.jar.enabled = false`, `bootJar.enabled = false`
+                        let short = if name.starts_with("tasks.") { name[6..].clone() } else { name.clone() }
+                        match short {
+                            "jar.enabled" => m.jar_off = !flag_of(kv.1, vars, file)?,
+                            "bootJar.enabled" => m.boot_jar_off = !flag_of(kv.1, vars, file)?,
+                            _ => fail no(n, file),
+                        }
+                    },
                 }
                 continue
             }
         }
         if n.op != Op.Call { fail no(n, file) }
         let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
+        let block = if n.has_block && n.text != "tasks" { let inner = vars.clone(); live(n.block, mut inner, file)? } else { n.block.clone() }
         match n.text {
             "plugins" => {
-                for p in n.block {
+                for p in block {
                     let found = plugin(p, vars, file)?
                     let version = if found.version == "" { versions.lookup(found.id) ?? "" } else { found.version.clone() }
-                    if found.apply { apply_plugin(mut m, found.id, version)? }
+                    if found.apply { apply_plugin(mut m, found.id, version)?; plugin_names(m, mut vars) }
                 }
             },
             "apply" => {
                 if n.args.len() != 1 || n.args[0].op != Op.Named || n.args[0].text != "plugin" { fail no(n, file) }
                 let id = text_of(n.args[0].args[0], vars, file)?
-                apply_plugin(mut m, id, versions.lookup(id) ?? "")?
+                let full = if id == "kotlin" { KOTLIN_JVM.clone() } else { id }
+                apply_plugin(mut m, full, versions.lookup(full) ?? "")?
+                plugin_names(m, mut vars)
             },
-            "allprojects" | "subprojects" => if !root { fail no(n, file) },
             "repositories" => {
                 let found = m.repos.clone()
-                repositories(n.block, mut found, vars, file)?
+                repositories(block, mut found, vars, file)?
                 m.repos = found
             },
-            "dependencies" => for d in n.block { dependency(mut m, d, vars, file)? },
-            "java" | "toolchain" => for b in n.block { java_setting(mut m, b, vars, file)? },
-            "kotlin" => for b in n.block { kotlin_setting(mut m, b, vars, file)? },
+            "dependencies" => for d in block { dependency(mut m, d, vars, file)? },
+            "java" | "toolchain" => for b in block { java_setting(mut m, b, vars, file)? },
+            "kotlin" => for b in block { kotlin_setting(mut m, b, vars, file)? },
             "application" => {
-                for b in n.block {
+                for b in block {
                     let .Some(kv) = setting(b) else { fail no(b, file) }
                     if kv.0 != "mainClass" && kv.0 != "mainClassName" { fail no(b, file) }
                     m.main_class = text_of(kv.1, vars, file)?
                 }
             },
-            "test" => {
-                if on != "" && on != "tasks" { fail no(n, file) }
-                test_settings(mut m, n.block, vars, file)?
-            },
-            "tasks" => {
-                for t in n.block {
-                    if t.op == Op.Call && (t.text == "test" || type_argument(t) == "Test") { test_settings(mut m, t.block, vars, file)? } else { fail no(t, file) }
+            "springBoot" => {
+                for b in block {
+                    let .Some(kv) = setting(b) else { fail no(b, file) }
+                    if kv.0 != "mainClass" { fail no(b, file) }
+                    m.boot_main = text_of(kv.1, vars, file)?
                 }
             },
-            "withType" | "named" => {
-                if on != "tasks" { fail no(n, file) }
-                task_settings(mut m, n, vars, file)?
+            "dependencyManagement" => for b in block { managed_setting(mut m, b, vars, file)? },
+            "allOpen" | "noArg" => {
+                let id = if n.text == "allOpen" { "allopen" } else { "noarg" }
+                for b in block {
+                    if b.op != Op.Call || b.text != "annotation" || b.args.len() != 1 || b.has_block { fail no(b, file) }
+                    compiler_plugin(mut m, "kotlin-$id-compiler-plugin-embeddable", "plugin:org.jetbrains.kotlin.$id:annotation=${text_of(b.args[0], vars, file)?}")
+                }
             },
-            "configureEach" => {
-                if n.recv.len() != 1 || n.recv[0].text != "withType" { fail no(n, file) }
-                let kind = type_argument(n.recv[0])
-                configure_kind(mut m, kind, n, vars, file)?
+            "configurations" => {
+                for b in block {
+                    // Spring Initializr's Lombok line.
+                    let one = b.op == Op.Call && b.text == "compileOnly" && b.block.len() == 1
+                    if !one { fail no(b, file) }
+                    let e = b.block[0]
+                    if e.op != Op.Call || e.text != "extendsFrom" || e.args.len() != 1 { fail no(e, file) }
+                    let from = if e.args[0].op == Op.Call && e.args[0].text == "get" { dotted(e.args[0].recv[0]) } else { dotted(e.args[0]) }
+                    if from != "annotationProcessor" && from != "configurations.annotationProcessor" { fail no(e, file) }
+                    m.lombok_style = true
+                }
             },
-            "wrapper" => if on != "tasks" && on != "" { fail no(n, file) },
-            _ => fail no(n, file),
+            "tasks" => {
+                let inner = vars.clone()
+                for t in live(n.block, mut inner, file)? { task(mut m, t, "tasks", inner, file)? }
+            },
+            _ => task(mut m, n, on, vars, file)?,
         }
     }
 }
 
-fn type_argument(n: Node) -> str {
-    if n.args.len() > 0 && (n.text == "withType" || n.text == "named") { n.args[0].text.clone() } else { "" }
+/// Names a plugin adds to the scripts that apply it.
+fn plugin_names(m: Module, mut vars: Map<str, str>) {
+    if m.boot != "" { vars.insert("spring-boot:version", m.boot.clone()) }
 }
 
-fn task_settings(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
-    let kind = type_argument(n)
-    if n.text == "named" {
-        let last = n.args[n.args.len() - 1].text.clone()
-        if last != "test" { fail no(n, file) }
-        test_settings(mut m, n.block, vars, file)?
-    } else {
-        configure_kind(mut m, kind, n, vars, file)?
+/// One task configured by any of `test { }`, `tasks.test { }`, `tasks.named("test") { }`,
+/// `tasks.withType<Test> { }` and `tasks.withType(Test).configureEach { }`.
+fn task(mut m: Module, n: Node, on: str, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if n.op != Op.Call { fail no(n, file) }
+    if n.text == "configureEach" || n.text == "configure" {
+        if n.recv.len() != 1 || n.recv[0].op != Op.Call { fail no(n, file) }
+        let r = n.recv[0].clone()
+        r.block = n.block.clone()
+        r.has_block = n.has_block
+        task(mut m, r, "tasks", vars, file)?
+        return
+    }
+    if on != "" && on != "tasks" { fail no(n, file) }
+    let inner = vars.clone()
+    let block = live(n.block, mut inner, file)?
+    let name = match n.text {
+        "withType" => {
+            if n.args.len() != 1 { fail no(n, file) }
+            match n.args[0].text {
+                "Test" => "test",
+                "JavaCompile" => "compileJava",
+                "KotlinCompile" | "KotlinJvmCompile" => "compileKotlin",
+                _ => fail no(n, file),
+            }
+        },
+        "named" | "getByName" => text_of(n.args[n.args.len() - 1], vars, file)?,
+        _ => if n.args.len() > 0 { fail no(n, file) } else { n.text.clone() },
+    }
+    match name {
+        "test" => test_settings(mut m, block, inner, file)?,
+        "compileJava" => {
+            if n.text != "withType" { fail no(n, file) }
+            java_compile(mut m, block, inner, file)?
+        },
+        // One set of flags serves main and test, so a lone `compileKotlin` can't be told apart.
+        "compileKotlin" => {
+            if n.text != "withType" { fail no(n, file) }
+            for b in block { kotlin_options(mut m, b, inner, file)? }
+        },
+        "jar" => for b in block { jar_setting(mut m, b, inner, file)? },
+        "bootJar" => {
+            for b in block {
+                let .Some(kv) = setting(b) else { fail no(b, file) }
+                match kv.0 {
+                    "enabled" => m.boot_jar_off = !flag_of(kv.1, inner, file)?,
+                    "archiveFileName" => m.boot_jar_name = text_of(kv.1, inner, file)?,
+                    "mainClass" => m.boot_main = text_of(kv.1, inner, file)?,
+                    _ => fail no(b, file),
+                }
+            }
+        },
+        "wrapper" => {},
+        _ => fail no(n, file),
     }
 }
 
-fn configure_kind(mut m: Module, kind: str, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
-    match kind {
-        "Test" => test_settings(mut m, n.block, vars, file)?,
-        "JavaCompile" => {
-            for b in n.block {
-                let encoding = setting(b)
-                if encoding is .Some(kv) && kv.0 == "options.encoding" {
-                    if text_of(kv.1, vars, file)?.replace("-", "") != "UTF8" { fail no(b, file) }
-                } else if b.op == Op.Call && b.text == "addAll" && b.recv.len() == 1 && dotted(b.recv[0]) == "options.compilerArgs" {
-                    for a in b.args {
-                        if a.op == Op.Call && a.text == "listOf" {
-                            for x in a.args { m.java_args.push(text_of(x, vars, file)?) }
-                        } else { m.java_args.push(text_of(a, vars, file)?) }
-                    }
-                } else { fail no(b, file) }
-            }
-        },
-        _ => fail no(n, file),
+fn jar_setting(mut m: Module, b: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if setting(b) is .Some(kv) {
+        match kv.0 {
+            "enabled" => { m.jar_off = !flag_of(kv.1, vars, file)?; return },
+            "archiveFileName" => { m.jar_name = text_of(kv.1, vars, file)?; return },
+            _ => fail no(b, file),
+        }
+    }
+    if b.op != Op.Call || b.text != "manifest" { fail no(b, file) }
+    for a in b.block {
+        if a.op != Op.Call || a.text != "attributes" { fail no(a, file) }
+        let entries = if a.args.len() == 1 && (a.args[0].op == Op.List || (a.args[0].op == Op.Call && a.args[0].text == "mapOf")) { a.args[0].args.clone() } else { a.args.clone() }
+        for e in entries {
+            let key = if e.op == Op.Named { e.text.clone() } else if e.op == Op.Infix && e.text == "to" { text_of(e.args[0], vars, file)? } else { fail no(e, file) }
+            m.manifest.push((key, text_of(e.args[e.args.len() - 1], vars, file)?))
+        }
+    }
+}
+
+fn managed_setting(mut m: Module, b: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if b.op != Op.Call || b.args.len() > 0 { fail no(b, file) }
+    for x in b.block {
+        if x.op != Op.Call || x.args.len() != 1 || x.has_block { fail no(x, file) }
+        let v = text_of(x.args[0], vars, file)?
+        let p = v.split(":")
+        if p.len() != 3 || v.ends_with("-SNAPSHOT") || v.contains("[") || v.contains("+") { fail no(x, file) }
+        if b.text == "imports" && x.text == "mavenBom" { m.managed_boms.push(v) } else if b.text == "dependencies" && x.text == "dependency" { m.managed_versions.push(("${p[0]}:${p[1]}", p[2].clone())) } else { fail no(x, file) }
+    }
+}
+
+/// `compilerArgs.addAll("a", "b")`, `+= listOf("a")`, `= ["a"]`: the texts added, or `.None`.
+fn added(b: Node, lists: Vec<str>, mut into: Vec<str>, vars: Map<str, str>, file: str) -> bool fails { Unsupported } {
+    if b.op == Op.Assign && lists.contains(dotted(b.args[0])) {
+        if b.text == "=" { into.clear() }
+        for x in texts_of(b.args[1], vars, file)? { into.push(x.clone()) }
+        return true
+    }
+    if b.op != Op.Call || b.recv.len() != 1 || !lists.contains(dotted(b.recv[0])) || (b.text != "add" && b.text != "addAll" && b.text != "set") { return false }
+    if b.text == "set" { into.clear() }
+    for a in b.args { for x in texts_of(a, vars, file)? { into.push(x.clone()) } }
+    true
+}
+
+fn java_compile(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+    for b in block {
+        let args = m.java_args.clone()
+        if added(b, ["options.compilerArgs"], mut args, vars, file)? { m.java_args = args; continue }
+        let .Some(kv) = setting(b) else { fail no(b, file) }
+        match kv.0 {
+            "options.encoding" => if text_of(kv.1, vars, file)?.replace("-", "") != "UTF8" { fail no(b, file) },
+            "options.release" => { m.source_level = level_of(kv.1, vars, file)?; m.target_level = m.source_level },
+            _ => fail no(b, file),
+        }
+    }
+}
+
+/// Inside `compilerOptions { }`, `kotlinOptions { }` or a Kotlin compile task.
+fn kotlin_options(mut m: Module, b: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if b.op == Op.Call && (b.text == "compilerOptions" || b.text == "kotlinOptions") && b.has_block {
+        for x in live(b.block, mut vars.clone(), file)? { kotlin_options(mut m, x, vars, file)? }
+        return
+    }
+    let args = m.kotlin_args.clone()
+    if added(b, ["freeCompilerArgs", "compilerOptions.freeCompilerArgs", "kotlinOptions.freeCompilerArgs"], mut args, vars, file)? { m.kotlin_args = args; return }
+    let .Some(kv) = setting(b) else { fail no(b, file) }
+    match kv.0 {
+        "jvmTarget" | "kotlinOptions.jvmTarget" | "compilerOptions.jvmTarget" => m.jvm_target = level_of(kv.1, vars, file)?,
+        "allWarningsAsErrors" => if flag_of(kv.1, vars, file)? { m.kotlin_args.push("-Werror") },
+        "javaParameters" => if flag_of(kv.1, vars, file)? { m.kotlin_args.push("-java-parameters") },
+        _ => fail no(b, file),
     }
 }
 
@@ -326,7 +505,11 @@ fn test_settings(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str
         if b.op == Op.Call && b.text == "useJUnitPlatform" && b.recv.len() == 0 && b.block.len() == 0 && b.args.len() == 0 {
             m.junit_platform = true
         } else if b.op == Op.Call && b.text == "jvmArgs" && b.recv.len() == 0 {
-            for a in b.args { m.test_jvm_args.push(text_of(a, vars, file)?) }
+            for a in b.args { for x in texts_of(a, vars, file)? { m.test_jvm_args.push(x.clone()) } }
+        } else if b.op == Op.Call && b.text == "systemProperty" && b.args.len() == 2 {
+            m.test_jvm_args.push("-D${text_of(b.args[0], vars, file)?}=${text_of(b.args[1], vars, file)?}")
+        } else if b.op == Op.Call && b.text == "testLogging" {
+            // Only changes what Gradle prints.
         } else if setting(b) is .Some(kv) && kv.0 == "maxHeapSize" {
             m.test_jvm_args.push("-Xmx${text_of(kv.1, vars, file)?}")
         } else { fail no(b, file) }
@@ -334,7 +517,7 @@ fn test_settings(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str
 }
 
 fn java_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
-    if n.op == Op.Call && n.text == "toolchain" {
+    if n.op == Op.Call && n.text == "toolchain" && n.recv.len() == 0 {
         for b in n.block { java_setting(mut m, b, vars, file)? }
         return
     }
@@ -352,29 +535,24 @@ fn kotlin_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails 
         m.toolchain = level_of(n.args[0], vars, file)?
         return
     }
-    if n.op == Op.Call && n.text == "compilerOptions" {
-        for b in n.block {
-            if setting(b) is .Some(kv) && kv.0 == "jvmTarget" {
-                m.jvm_target = level_of(kv.1, vars, file)?
-            } else if b.op == Op.Call && (b.text == "add" || b.text == "addAll") && b.recv.len() == 1 && dotted(b.recv[0]) == "freeCompilerArgs" {
-                for a in b.args {
-                    if a.op == Op.Call && a.text == "listOf" {
-                        for x in a.args { m.kotlin_args.push(text_of(x, vars, file)?) }
-                    } else { m.kotlin_args.push(text_of(a, vars, file)?) }
-                }
-            } else { fail no(b, file) }
-        }
+    if n.op == Op.Call && n.text == "jvmToolchain" && n.args.len() == 0 && n.has_block {
+        for b in n.block { java_setting(mut m, b, vars, file)? }
+        return
+    }
+    if (n.op == Op.Call && n.text == "compilerOptions" && n.has_block) || (n.op == Op.Call && n.recv.len() == 1 && dotted(n.recv[0]).starts_with("compilerOptions.")) || (n.op == Op.Assign && dotted(n.args[0]).starts_with("compilerOptions.")) {
+        kotlin_options(mut m, n, vars, file)?
         return
     }
     fail no(n, file)
 }
 
-const CONFIGURATIONS: [str; 8] = ["api", "implementation", "compileOnly", "runtimeOnly", "testImplementation", "testCompileOnly", "testRuntimeOnly", "annotationProcessor"]
+const CONFIGURATIONS: [str; 11] = ["api", "implementation", "compileOnly", "runtimeOnly", "testImplementation", "testCompileOnly", "testRuntimeOnly", "annotationProcessor", "testAnnotationProcessor", "developmentOnly", "testAndDevelopmentOnly"]
 
 fn dependency(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
     if n.op != Op.Call || n.recv.len() > 0 || n.args.len() == 0 { fail no(n, file) }
     let known = false
     for c in CONFIGURATIONS { if c == n.text { known = true } }
+    if n.text.ends_with("evelopmentOnly") && m.boot == "" { fail no(n, file) }
     if !known || (n.text == "api" && !m.java_library && m.kotlin == "") { fail no(n, file) }
     let exclude: Vec<str> = []
     for b in n.block {
@@ -402,7 +580,7 @@ fn dependency(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Un
     for a in n.args {
         let platform = a.op == Op.Call && a.text == "platform" && a.args.len() == 1
         let value: view Node = if platform { a.args[0] } else { a }
-        let target: Target = if value.op == Op.Call && value.recv.len() == 0 && !value.has_block {
+        let target: Target = if value.op == Op.Call && value.recv.len() == 0 && !value.has_block && (value.text == "project" || value.text == "kotlin") {
             match value.text {
                 "project" => {
                     if value.args.len() != 1 { fail no(n, file) }
@@ -418,7 +596,16 @@ fn dependency(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Un
                 _ => fail no(n, file),
             }
         } else {
-            Target.External(text_of(value, vars, file)?)
+            let all = text_of(value, vars, file)?
+            if all.contains("\n") {
+                // A catalog bundle.
+                for one in all.lines() {
+                    if one.contains("[") { fail no(n, file) }
+                    m.deps.push(Dep { conf: n.text.clone(), target: .External(one.clone()), platform, exclude: exclude.clone() })
+                }
+                continue
+            }
+            Target.External(all)
         }
         if target is .External(t) {
             let parts = t.split(":")
@@ -431,7 +618,7 @@ fn dependency(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Un
 /// Settings: the build's name, its modules, and shared repositories.
 fn settings(mut b: Build, nodes: Vec<Node>, file: str) fails { Unsupported } {
     let vars = b.props.clone()
-    for n in nodes {
+    for n in live(nodes, mut vars, file)? {
         if setting(n) is .Some(kv) && kv.0 == "rootProject.name" {
             b.name = text_of(kv.1, vars, file)?
             continue
@@ -466,7 +653,7 @@ fn settings(mut b: Build, nodes: Vec<Node>, file: str) fails { Unsupported } {
             "plugins" => {
                 for p in n.block {
                     // Only finds JDKs to download; bloodle uses installed ones.
-                    if plugin(p, vars, file)?.id != "org.gradle.toolchains.foojay-resolver-convention" { fail no(p, file) }
+                    if plugin(p, vars, file)?.id != "org.gradle.toolchains.foojay-resolver-convention" && plugin(p, vars, file)?.id != "org.gradle.toolchains.foojay-resolver" { fail no(p, file) }
                 }
             },
             "dependencyResolutionManagement" => {
@@ -509,9 +696,28 @@ pub fn properties(text: str) -> Map<str, str> fails { Unsupported } {
     out
 }
 
-/// A script file's text by absolute path, or `.None`.
-pub fn load(root: str, sources: Map<str, str>) -> Build fails { Unsupported } {
-    let props = if sources.lookup("$root/gradle.properties") is .Some(p) { properties(p)? } else { Map.new() }
+pub fn load(root: str, sources: Map<str, str>) -> Build fails { Unsupported } { load_with(root, sources, Map.new())? }
+
+/// Names in scope before any script runs. `given` holds what comes from outside the project, already
+/// under its final names (`env:X`), plus `gradle:x` for properties, which beat the project's own file.
+fn starting_names(root: str, sources: Map<str, str>, given: Map<str, str>) -> Map<str, str> fails { Unsupported } {
+    let vars: Map<str, str> = Map.new()
+    if sources.lookup("$root/gradle.properties") is .Some(p) {
+        let own = properties(p)?
+        for k in own.keys() { let v = own.lookup(k) ?? ""; set_property(mut vars, k, v); vars.insert("gradle:$k", v) }
+    }
+    for k in given.keys() {
+        let v = given.lookup(k) ?? ""
+        vars.insert(k.clone(), v.clone())
+        if k.starts_with("gradle:") { set_property(mut vars, k[7..].clone(), v) }
+    }
+    if sources.lookup("$root/gradle/libs.versions.toml") is .Some(t) { read_catalog(t, mut vars)? }
+    vars
+}
+
+/// Reads a whole build from its files, by absolute path.
+pub fn load_with(root: str, sources: Map<str, str>, given: Map<str, str>) -> Build fails { Unsupported } {
+    let props = starting_names(root, sources, given)?
     let segments = std.path.normalize(root).split("/")
     let folder = segments.pop() ?? "root"
     let b = Build { root: root.clone(), name: folder, modules: [], versions: Map.new(), props }
@@ -530,24 +736,65 @@ pub fn load(root: str, sources: Map<str, str>) -> Build fails { Unsupported } {
     let versions = b.versions.clone()
     let props = b.props.clone()
     let defaults = b.repos.clone()
+    // What the root project offers its children: its properties, not its script's variables.
+    let inherited: Map<str, str> = Map.new()
+    let b_name = b.name.clone()
     for m in mut b.modules {
         let vars = props.clone()
+        set_property(mut vars, "name", m.name)
         m.version = "unspecified"
+        if m.path != ":" {
+            // Gradle's default group: the names of the projects above.
+            let above = m.path.split(":")
+            above[0] = b_name.clone()
+            let _ = try above.pop()
+            m.group = std.text.join(above, ".")
+            set_property(mut vars, "group", m.group)
+        }
         let is_root = m.path == ":"
-        for n in shared {
-            if n.op != Op.Call { continue }
-            if n.text == "allprojects" || (n.text == "subprojects" && !is_root) {
-                evaluate(mut m, n.block, versions, mut vars, root_file, false)?
+        for k in inherited.keys() { vars.insert(k.clone(), inherited.lookup(k) ?? "") }
+        if is_root {
+            evaluate(mut m, shared, versions, mut vars, root_file, true, false)?
+            for k in vars.keys() {
+                if !k.starts_with("prop:") { continue }
+                let name = k[5..].clone()
+                let v = vars.lookup(k) ?? ""
+                inherited.insert("root:$name", v.clone())
+                if name != "version" && name != "group" && name != "name" { inherited.insert(name, v.clone()); inherited.insert(k.clone(), v) }
+            }
+        } else {
+            let outer = vars.clone()
+            evaluate(mut m, shared, versions, mut outer, root_file, true, true)?
+            // The root script's variables end with it; what it set on this project stays.
+            for k in outer.keys() { if k.starts_with("prop:") { set_property(mut vars, k[5..].clone(), outer.lookup(k) ?? "") } }
+            if m.boot != "" { plugin_names(m, mut vars) }
+            if script(sources, "${m.dir}/build.gradle") is .Some(s) {
+                evaluate(mut m, parse_named(s.1, s.0)?, versions, mut vars, s.0, false, false)?
             }
         }
-        if is_root {
-            evaluate(mut m, shared, versions, mut vars, root_file, true)?
-        } else if script(sources, "${m.dir}/build.gradle") is .Some(s) {
-            evaluate(mut m, parse_named(s.1, s.0)?, versions, mut vars, s.0, false)?
-        }
         if defaults.len() > 0 && m.repos.len() == 0 { m.repos = defaults.clone() }
+        if m.managed { for k in vars.keys() { if k.starts_with("prop:") { m.bom_props.insert(k[5..].clone(), vars.lookup(k) ?? "") } } }
+        settle_module(mut m)?
     }
     b
+}
+
+/// What plugins do to each other once a whole module is known.
+fn settle_module(mut m: Module) fails { Unsupported } {
+    if m.kotlin == "" && m.kotlin_plugins.len() > 0 { fail Unsupported { what: "${m.path}: Kotlin compiler plugin without Kotlin" } }
+    if m.managed_boms.len() + m.managed_versions.len() > 0 && !m.managed { fail Unsupported { what: "${m.path}: dependencyManagement without its plugin" } }
+    if m.boot == "" { return }
+    if !m.java { fail Unsupported { what: "${m.path}: Spring Boot without Java" } }
+    if m.application { fail Unsupported { what: "${m.path}: Spring Boot with the application plugin" } }
+    if !m.boot.starts_with("3.") && !m.boot.starts_with("4.") { fail Unsupported { what: "Spring Boot ${m.boot}" } }
+    if m.managed {
+        let all: Vec<str> = ["org.springframework.boot:spring-boot-dependencies:${m.boot}"]
+        for x in m.managed_boms { all.push(x.clone()) }
+        m.managed_boms = all
+        if m.kotlin != "" && !m.bom_props.contains("kotlin.version") { m.bom_props.insert("kotlin.version", m.kotlin.clone()) }
+    }
+    if !m.java_args.contains("-parameters") { m.java_args.push("-parameters") }
+    if m.kotlin != "" && !m.kotlin_args.contains("-java-parameters") { m.kotlin_args.push("-java-parameters") }
 }
 
 fn parse_named(text: str, file: str) -> Vec<Node> fails { Unsupported } {

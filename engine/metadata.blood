@@ -56,6 +56,8 @@ pub struct Component {
     files: Vec<str> = [],
     /// Other modules this one replaces.
     provides: Vec<str> = [],
+    /// Modules it limits in a way bloodle does not resolve. Harmless as long as nothing brings them in.
+    limits: Vec<str> = [],
 }
 
 fn attribute(m: Map<str, RawValue>, name: str) -> str {
@@ -129,7 +131,10 @@ pub fn from_module(text: [u8], gav: str, platform: bool, runtime: bool, level: u
         return c
     }
     for d in v.dependencies { c.deps.push(module_edge(d)?) }
-    for d in v.constraints { c.constraints.push(module_edge(d)?) }
+    for d in v.constraints {
+        if d.version.strictly != "" || d.version.rejects.len() > 0 || (d.version.wanted == "" && d.version.prefers != "") { c.limits.push("${d.group}:${d.module}"); continue }
+        c.constraints.push(module_edge(d)?)
+    }
     let dir = "${p[0].replace(".", "/")}/${p[1]}/${p[2]}"
     for f in v.files { c.files.push(join_url(dir, f.url)) }
     for x in v.capabilities { if "${x.group}:${x.name}" != ga { c.provides.push("${x.group}:${x.name}") } }

@@ -30,6 +30,53 @@ fn is_name_start(c: u8) -> bool {
 
 fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
+/// Index of the `}` closing the `{` at `from`, skipping nested braces and strings.
+fn braces_end(src: str, from: u64) -> u64 fails { NotFound } {
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let i = from
+    while i < src.len() && src.byte(i) != '\n' {
+        let c = src.byte(i)
+        if quote != 0 {
+            if c == '\\' { i += 1 } else if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' { quote = c } else if c == '{' { depth += 1 } else if c == '}' {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    fail NotFound {}
+}
+
+fn escape_of(c: u8) -> str fails { NotFound } {
+    match c {
+        'n' => "\n",
+        't' => "\t",
+        '\\' => "\\",
+        '"' => "\"",
+        '\'' => "'",
+        '$' => "$$",
+        _ => fail NotFound {},
+    }
+}
+
+fn unescape(s: str) -> str fails { NotFound } {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' {
+            if i + 1 >= s.len() { fail NotFound {} }
+            out.push(escape_of(s.byte(i + 1))?)
+            i += 2
+            continue
+        }
+        let end = s.find_from("\\", i) ?? s.len()
+        out.push(s[i..end])
+        i = end
+    }
+    out
+}
+
 pub fn lex(src: str) -> Vec<Tok> fails { Unsupported } {
     let out: Vec<Tok> = []
     let n = src.len()
@@ -60,18 +107,28 @@ pub fn lex(src: str) -> Vec<Tok> fails { Unsupported } {
             }
             let text = ""
             let template = false
+            let escaped = false
             let k = i + 1
             loop {
                 if k >= n || src.byte(k) == '\n' { fail Unsupported { what: "unclosed string at line $line" } }
                 let d = src.byte(k)
                 if d == c { break }
                 if d == '\\' {
-                    fail Unsupported { what: "string escape at line $line" }
+                    escaped = true
+                    k += 2
+                    continue
                 }
-                if d == '$' && c == '"' { template = true }
+                if d == '$' && c == '"' {
+                    template = true
+                    if k + 1 < n && src.byte(k + 1) == '{' {
+                        k = braces_end(src, k + 1) catch { NotFound { .. } => fail Unsupported { what: "unclosed brace at line $line" } }
+                    }
+                }
                 k += 1
             }
             text.push(src[i + 1..k])
+            // A template keeps its escapes: they are read while it is expanded.
+            if escaped && !template { text = unescape(text) catch { NotFound { .. } => fail Unsupported { what: "string escape at line $line" } } }
             out.push(Tok { kind: if template { Kind.Template } else { Kind.Text }, text, line })
             i = k + 1
         } else if is_name_start(c) {
@@ -86,7 +143,7 @@ pub fn lex(src: str) -> Vec<Tok> fails { Unsupported } {
             i = k
         } else {
             let two = if i + 1 < n && next < 128 && c < 128 { src[i..i + 2].clone() } else { "" }
-            if two == "+=" || two == "==" || two == "!=" || two == "->" || two == "?:" || two == "::" || two == "&&" || two == "||" {
+            if two == "+=" || two == "==" || two == "!=" || two == "->" || two == "?:" || two == "::" || two == "&&" || two == "||" || two == "?." || two == "!!" {
                 out.push(Tok { kind: .Punct, text: two, line })
                 i += 2
             } else {

@@ -1,0 +1,354 @@
+// Runs inside Gradle, during an ordinary build. Writes down what the requested tasks would do, so that bloodle can
+// repeat them without Gradle until a build file changes. It must never disturb the build: every failure ends in the file.
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+
+class Custom extends RuntimeException { Custom(String why) { super(why) } }
+
+class Export {
+    static final Set<String> SKIPPED = ['build', '.gradle', '.git', '.idea', '.kotlin', 'node_modules', 'src', 'out'] as Set
+    Map<File, String> outputs = [:]   // class folders and jars of this build, to their project's path
+
+    static void need(boolean ok, String why) { if (!ok) throw new Custom(why) }
+
+    static String sha(File f) { MessageDigest.getInstance('SHA-256').digest(f.bytes).encodeHex().toString() }
+
+    /** Extra actions, conditions or a disabled state change what a task does. */
+    static void plain(Task t) {
+        t.actions.each { a ->
+            def name = a.class.name
+            if (name.contains('StandardTaskAction') || name.contains('IncrementalTaskAction') || name.contains('IncrementalInputsTaskAction')) return
+            // Added by Gradle's own plugins and harmless: they are part of what the task normally is.
+            def shown = a.hasProperty('displayName') ? a.displayName : name
+            def from = a.hasProperty('action') ? a.action?.class?.name : (a.hasProperty('closure') ? a.closure?.class?.name : null)
+            if (from == 'org.springframework.boot.gradle.plugin.JavaPluginAction$AdditionalMetadataLocationsConfigurer') {
+                // Matters only to a project that documents its own properties by hand.
+                def by = t.options.annotationProcessorPath?.files?.any { it.name.startsWith('spring-boot-configuration-processor') }
+                need(!by || !t.project.sourceSets.main.resources.srcDirs.any { new File(it, 'META-INF/additional-spring-configuration-metadata.json').exists() }, 'additional configuration metadata')
+                return
+            }
+            throw new Custom("extra action ${shown} ${from}")
+        }
+    }
+
+    /** Splits a classpath into modules of this build and jars from outside. */
+    Map split(Collection<File> files, String self) {
+        def modules = new LinkedHashSet<String>(), jars = []
+        files.each { f ->
+            def owner = outputs[f]
+            if (owner) { if (owner != self) modules << owner }
+            else if (f.name.endsWith('.jar')) jars << f.path
+            else if (f.directory && !f.list()) return
+            else if (f.exists() || !f.path.contains("${File.separator}build${File.separator}")) throw new Custom("classpath entry $f")
+        }
+        [modules: modules as List, jars: jars]
+    }
+
+    static List<String> dirs(Iterable<File> d) { d.collect { it.path } }
+
+    /** Refuses a copy that takes files from anywhere but the places its plugin set up, plus `extra` known ones. */
+    static void sources(Task t, int extra) {
+        int trees = 0, others = 0
+        def walk
+        walk = { spec ->
+            if (spec.metaClass.respondsTo(spec, 'getSourcePaths')) spec.sourcePaths.each { s ->
+                def n = s.class.simpleName
+                if (n.startsWith('FileTreeAdapter')) trees++
+                else if (!(n.startsWith('DefaultSourceSetOutput') || n.startsWith('DefaultSourceDirectorySet') || n.startsWith('BootJar$$Lambda') || s.toString() == "property 'classesDirectory'")) others++
+            }
+            spec.children.each { walk(it) }
+        }
+        walk(t.rootSpec)
+        // One tree is the manifest.
+        need(trees <= 1 && others <= extra, 'files from elsewhere')
+    }
+
+    static void copies(Task t, int extra = 0) {
+        need(!t.rootSpec.hasCustomActions(), 'files are transformed')
+        def walk
+        walk = { spec ->
+            def r = spec.buildRootResolver()
+            need(r.allIncludes.isEmpty() && r.allExcludes.isEmpty(), 'copy patterns')
+            spec.children.each { walk(it) }
+        }
+        walk(t.rootSpec)
+        sources(t, extra)
+    }
+
+    Map javac(Project p, Task t, String set) {
+        def o = t.options, ss = p.sourceSets[set]
+        need(t.destinationDirectory.get().asFile == new File(p.layout.buildDirectory.get().asFile, "classes/java/$set"), 'output folder')
+        need((o.encoding ?: 'UTF-8').replace('-', '').equalsIgnoreCase('UTF8'), 'encoding')
+        need(o.debug && !o.deprecation && !o.listFiles && !o.verbose, 'compiler options')
+        def level = o.release.present ? o.release.get() : JavaVersion.toVersion(t.targetCompatibility).majorVersion as int
+        need(o.release.present || t.sourceCompatibility == t.targetCompatibility, 'source and target levels differ')
+        def seen = t.source.files, want = [] as Set
+        ss.java.srcDirs.each { d -> if (d.exists()) d.eachFileRecurse { if (it.file && it.name.endsWith('.java')) want << it } }
+        need(seen == want, 'source patterns')
+        need(!want.any { it.name == 'module-info.java' }, 'module-info.java')
+        [level: level, args: o.allCompilerArgs.collect { it.toString() }, java_dirs: dirs(ss.java.srcDirs), jdk: t.javaCompiler.get().metadata.installationPath.asFile.path,
+         processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, p.path)
+    }
+
+    Map kotlinc(Project p, Task t, String set) {
+        def c = t.compilerOptions, args = []
+        need(t.destinationDirectory.get().asFile == new File(p.layout.buildDirectory.get().asFile, "classes/kotlin/$set"), 'output folder')
+        if (c.languageVersion.orNull) args += ['-language-version', c.languageVersion.get().version]
+        if (c.apiVersion.orNull) args += ['-api-version', c.apiVersion.get().version]
+        if (c.javaParameters.getOrElse(false)) args << '-java-parameters'
+        if (c.allWarningsAsErrors.getOrElse(false)) args << '-Werror'
+        if (c.progressiveMode.getOrElse(false)) args << '-progressive'
+        if (c.noJdk.getOrElse(false)) args << '-no-jdk'
+        if (c.hasProperty('jvmDefault') && c.jvmDefault.orNull) args << '-jvm-default=' + c.jvmDefault.get().compilerArgument
+        c.optIn.getOrElse([]).each { args += ['-opt-in', it] }
+        args += c.freeCompilerArgs.get()
+        def plugins = t.pluginClasspath.files.collect { it.path }, options = []
+        t.pluginOptions.get().each { cfg -> cfg.allOptions().each { id, list -> list.each { options << "plugin:$id:${it.key}=${it.value}".toString() } } }
+        def ss = p.sourceSets[set]
+        [level: JavaVersion.toVersion(c.jvmTarget.get().target).majorVersion as int, args: args, module: c.moduleName.get(), plugins: plugins.findAll { !it.contains('kotlin-scripting') }, options: options,
+         kotlin_dirs: dirs(p.kotlin.sourceSets[set].kotlin.srcDirs)] + split(t.libraries.files, p.path)
+    }
+
+    Map test(Project p, Task t) {
+        need(t.testFramework.class.name.contains('JUnitPlatform'), 'not the JUnit Platform')
+        def o = t.options
+        need(!o.includeTags && !o.excludeTags && !o.includeEngines && !o.excludeEngines, 'tags or engines')
+        need(!t.includes && !t.excludes && !t.filter.includePatterns && !t.filter.excludePatterns, 'test patterns')
+        need(t.forkEvery == 0 && !t.ignoreFailures && t.workingDir == p.projectDir && t.scanForTestClasses, 'test options')
+        def folders = p.sourceSets.test.output.classesDirs.files
+        need(t.testClassesDirs.files == folders, 'test classes')
+        def args = []
+        if (t.minHeapSize) args << "-Xms${t.minHeapSize}"
+        if (t.maxHeapSize) args << "-Xmx${t.maxHeapSize}"
+        args += t.jvmArgs
+        t.jvmArgumentProviders.each { args += it.asArguments() }
+        t.systemProperties.each { k, v -> args << (v == null ? "-D$k" : "-D$k=$v") }
+        need(t.maxParallelForks >= 1 && t.bootstrapClasspath.empty && !t.debug, 'bootstrap classpath or debug')
+        def env = [:], now = System.getenv()
+        t.environment.each { k, v -> if (now[k] != v?.toString()) env[k] = v?.toString() }
+        need(now.keySet().every { t.environment.containsKey(it) }, 'environment variables removed')
+        def path = split(t.classpath.files, p.path)
+        if (!path.jars.any { it =~ /junit-platform-launcher-[^\/]*$/ }) {
+            // Gradle would take it from its own installation.
+            def engine = path.jars.findResult { def m = it =~ /junit-platform-engine-([^\/]*)\.jar$/; m ? m[0][1] : null }
+            need(engine != null, 'no JUnit Platform engine')
+            def launcher = p.configurations.detachedConfiguration(p.dependencies.create("org.junit.platform:junit-platform-launcher:$engine"))
+            launcher.transitive = false
+            path.jars += launcher.files.collect { it.path }
+        }
+        [args: args.collect { it.toString() }, ea: t.enableAssertions, env: env.collect { k, v -> "$k=$v".toString() }, jdk: t.javaLauncher.get().metadata.installationPath.asFile.path] + path
+    }
+
+    Map ksp(Project p, Task t) {
+        def c = t.kspConfig, call = []
+        def put = { String name, value -> if (value != null) call << "$name=${value instanceof File ? value.path : value}".toString() }
+        ['moduleName', 'jdkHome', 'projectBaseDir', 'outputBaseDir', 'kotlinOutputDir', 'javaOutputDir', 'classOutputDir', 'resourceOutputDir', 'languageVersion', 'apiVersion', 'jvmTarget', 'jvmDefaultMode', 'allWarningsAsErrors'].each { put(it, c."$it".orNull) }
+        put('cachesDir', c.cachesDir.get().asFile)
+        put('incremental', false)
+        put('incrementalLog', false)
+        put('mapAnnotationArgumentsInJava', false)
+        // The task lists today's files; tomorrow's come from the same folders, minus what KSP itself writes there.
+        def set = t.name == 'kspKotlin' ? 'main' : 'test', own = c.outputBaseDir.get().path + File.separator
+        def roots = { Iterable<File> all -> all.findAll { !it.path.startsWith(own) } }
+        def kt = roots(p.kotlin.sourceSets[set].kotlin.srcDirs), jv = roots(p.sourceSets[set].java.srcDirs)
+        need(c.sourceRoots.files.every { f -> kt.any { f == it || f.path.startsWith(it.path + File.separator) } }, 'KSP source roots')
+        need(c.commonSourceRoots.empty, 'common sources')
+        kt.findAll { it.exists() }.each { put('sourceRoots', it) }
+        jv.findAll { it.exists() }.each { put('javaSourceRoots', it) }
+        c.processorOptions.get().each { k, v -> put('processorOptions', "$k=$v") }
+        t.commandLineArgumentProviders.get().each { a -> a.asArguments().each { put('processorOptions', it) } }
+        need(!c.excludedProcessors.get(), 'excluded processors')
+        def by = split(c.processorClasspath.files, p.path)
+        need(by.modules.isEmpty(), 'a processor from this build')
+        [call: call, dirs: dirs((kt + jv).unique()), processors: by.jars, plugins: t.kspClasspath.files.collect { it.path }, main: c.classOutputDir.get().path,
+         outputs: ['kotlinOutputDir', 'javaOutputDir', 'classOutputDir', 'resourceOutputDir'].collect { c."$it".get().path }]
+    }
+
+    static List<List<String>> attributes(Task t) {
+        def m = t.manifest
+        need(m.sections.isEmpty(), 'manifest sections')
+        def all = m.effectiveManifest.attributes.findAll { k, v -> k != 'Manifest-Version' }
+        all.collect { k, v -> [k.toString(), v.toString()] }
+    }
+
+    Map jar(Project p, Task t) {
+        copies(t)
+        def dir = new File(p.layout.buildDirectory.get().asFile, 'libs')
+        need(t.archiveFile.get().asFile.parentFile == dir, 'jar folder')
+        need(t.source.files.every { f -> f.path.endsWith('/tmp/jar/MANIFEST.MF') || p.sourceSets.main.output.files.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
+        [file: t.archiveFileName.get(), attributes: attributes(t)]
+    }
+
+    static String bootVersion(Project p) { p.plugins.findPlugin('org.springframework.boot').class.package.implementationVersion }
+
+    Map bootJar(Project p, Task t) {
+        need(t.class.name.startsWith('org.springframework.boot.gradle.tasks.bundling.BootJar'), 'not BootJar')
+        need(t.launchScript == null, 'launch script')
+        sources(t, 0)
+        need(attributes(t).isEmpty(), 'manifest attributes')
+        def cls = p.plugins.findPlugin('org.springframework.boot').class.classLoader.loadClass('org.springframework.boot.loader.tools.MainClassFinder')
+        need(t.archiveFile.get().asFile.parentFile == new File(p.layout.buildDirectory.get().asFile, 'libs'), 'jar folder')
+        need(!t.hasProperty('includeTools') || t.includeTools.get(), 'tools left out')
+        [file: t.archiveFileName.get(), loader: new File(cls.protectionDomain.codeSource.location.toURI()).path] + split(t.classpath.files, p.path)
+    }
+
+    Map bootRun(Project p, Task t) {
+        need(!t.args && !t.argumentProviders && !t.systemProperties && !t.jvmArgs && t.workingDir == p.projectDir, 'bootRun settings')
+        def now = System.getenv()
+        need(t.environment.every { k, v -> now[k] == v?.toString() }, 'bootRun environment')
+        [jdk: t.javaLauncher.get().metadata.installationPath.asFile.path] + split(t.classpath.files, p.path)
+    }
+
+    Map resources(Project p, Task t, String set) {
+        // KSP adds its own folder.
+        def made = p.plugins.hasPlugin('com.google.devtools.ksp') ? [new File(p.layout.buildDirectory.get().asFile, "generated/ksp/$set/resources")] : []
+        copies(t, made.size())
+        def d = p.sourceSets[set].resources
+        need(t.source.files.every { f -> (d.srcDirs + made).any { f.path.startsWith(it.path + File.separator) } }, 'resources from elsewhere')
+        need(t.destinationDir == new File(p.layout.buildDirectory.get().asFile, "resources/$set"), 'output folder')
+        need(d.includes.isEmpty() && d.excludes.isEmpty(), 'resource patterns')
+        [dirs: dirs(d.srcDirs + made)]
+    }
+
+    Map describe(Task t) {
+        def p = t.project
+        def e = [id: t.path, project: p.path, kind: '', why: '', data: [:], inputs: [], outputs: []]
+        if (t.actions.isEmpty()) { e.kind = 'group'; return e }
+        if (!t.enabled) { e.kind = 'group'; if (t.name == 'jar') e.missing = true; return e }
+        // Only looks at how the plugin itself is set up.
+        if (t.name == 'checkKotlinGradlePluginConfigurationErrors') { e.kind = 'group'; return e }
+        try {
+            def type = t.class.name, java = p.plugins.hasPlugin('java-base')
+            plain(t)
+            if (t instanceof Delete && t.name == 'clean') { need(t.targetFiles.files == ([p.layout.buildDirectory.get().asFile] as Set), 'clean'); e.kind = 'clean' }
+            else if (t instanceof JavaCompile && t.name == 'compileJava') { e.data = javac(p, t, 'main'); e.kind = 'compileJava' }
+            else if (t instanceof JavaCompile && t.name == 'compileTestJava') { e.data = javac(p, t, 'test'); e.kind = 'compileTestJava' }
+            else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileKotlin') { e.data = kotlinc(p, t, 'main'); e.kind = 'compileKotlin' }
+            else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileTestKotlin') { e.data = kotlinc(p, t, 'test'); e.kind = 'compileTestKotlin' }
+            else if (t.name == 'processResources' && t instanceof ProcessResources) { e.data = resources(p, t, 'main'); e.kind = 'processResources' }
+            else if (t.name == 'processTestResources' && t instanceof ProcessResources) { e.data = resources(p, t, 'test'); e.kind = 'processTestResources' }
+            else if (t.name == 'test' && t instanceof Test) { e.data = test(p, t); e.kind = 'test' }
+            else if (t.name == 'jar' && t instanceof Jar) { e.data = jar(p, t); e.kind = 'jar' }
+            else if (t.name == 'bootJar') { e.data = bootJar(p, t); e.kind = 'bootJar' }
+            else if (t.name == 'bootRun') { e.data = bootRun(p, t); e.kind = 'bootRun' }
+            else if (t.name == 'resolveMainClassName') { e.data = [main: t.configuredMainClassName.getOrElse('')]; e.kind = 'resolveMainClassName' }
+            else if (t.name in ['kspKotlin', 'kspTestKotlin'] && type.startsWith('com.google.devtools.ksp.gradle.KspAATask')) { e.data = ksp(p, t); e.kind = t.name }
+            else throw new Custom(type.replace('_Decorated', ''))
+            return e
+        } catch (Custom x) { e.why = x.message }
+        catch (Throwable x) { e.why = x.toString() }
+        // These read the compile tasks' own state, so they only run inside a whole Gradle build.
+        if (t.class.name =~ /^(org\.jetbrains\.kotlin\.gradle|com\.google\.devtools\.ksp|com\.android)\./) throw new Custom("${t.path}: ${e.why}")
+        e.kind = 'other'
+        e.data = [:]
+        e.interactive = t instanceof JavaExec
+        try {
+            e.outputs = t.outputs.hasOutput ? t.outputs.files.files.collect { it.path } : []
+            def own = t.inputs.files.files
+            // Declared source files that match nothing today may match something tomorrow: then it always runs.
+            if (own.isEmpty() && t.inputs.hasSourceFiles) e.outputs = []
+            e.inputs = own.collect { it.path }
+        } catch (Throwable x) { e.outputs = [] }
+        e
+    }
+
+    static Set<File> feeds(Collection<Task> from, Set<Task> inside, Gradle gradle) {
+        def out = new LinkedHashSet<File>(), todo = from as List, seen = [] as Set
+        while (todo) {
+            def t = todo.pop()
+            if (!seen.add(t)) continue
+            if (t.actions.isEmpty()) todo += gradle.taskGraph.getDependencies(t).findAll { it in inside }
+            else out.addAll(t.outputs.files.files)
+        }
+        out
+    }
+
+    /** Files that, when they change, make all of this worthless. */
+    static List<Map> watched(Gradle gradle) {
+        def root = gradle.rootProject.projectDir, found = new TreeSet<File>()
+        def scripts = { File f -> f.name ==~ /.*\.(gradle|gradle\.kts|toml|properties|lockfile|versions)/ }
+        def walk
+        walk = { File d, Closure keep -> d.listFiles()?.each { f -> if (f.directory) { if (!(f.name in Export.SKIPPED) || (f.name == 'src' && keep(f))) walk(f, keep) } else if (keep(f)) found << f } }
+        // Any small file next to a build script could be read by it: a version file, say.
+        ([root] + gradle.rootProject.allprojects*.projectDir).unique().each { d -> d.listFiles()?.each { f -> if (f.file && f.length() < 1 << 20 && !(f.name ==~ /.*\.(md|log|iml)|\.DS_Store|bloodle.*/)) found << f } }
+        walk(root, scripts)
+        ([new File(root, 'gradle'), new File(root, 'buildSrc')] + gradle.includedBuilds*.projectDir).each { d -> if (d.exists()) walk(d, { true }) }
+        def home = gradle.gradleUserHomeDir
+        [new File(home, 'gradle.properties'), new File(home, 'init.gradle'), new File(home, 'init.gradle.kts')].each { if (it.exists()) found << it }
+        new File(home, 'init.d').listFiles()?.each { found << it }
+        def out = found.findAll { it.file }.collect { [path: it.path, size: it.length(), hash: Export.sha(it)] }
+        // Scripts that would count if they appeared.
+        gradle.rootProject.allprojects*.projectDir.each { d -> ['build.gradle', 'build.gradle.kts', 'gradle.properties', 'buildSrc'].each { n ->
+            def f = new File(d, n)
+            if (!f.exists()) out << [path: f.path, size: 0, hash: '']
+        } }
+        out
+    }
+
+    Map run(Gradle gradle, List<Task> graph) {
+        def all = gradle.rootProject.allprojects
+        all.each { p ->
+            if (!p.plugins.hasPlugin('java-base')) return
+            def b = p.layout.buildDirectory.get().asFile
+            ['classes/java/main', 'classes/kotlin/main', 'classes/java/test', 'classes/kotlin/test', 'resources/main', 'resources/test'].each { outputs[new File(b, it)] = p.path }
+            def j = p.tasks.findByName('jar')
+            if (j) outputs[j.archiveFile.get().asFile] = p.path
+        }
+        def inside = graph.toSet()
+        def closes = [:].withDefault { [] }
+        graph.each { t -> t.finalizedBy.getDependencies(t).each { closes[it] << t } }
+        def tasks = graph.collect { t ->
+            def e = describe(t)
+            def after = (gradle.taskGraph.getDependencies(t) + t.mustRunAfter.getDependencies(t) + t.shouldRunAfter.getDependencies(t) + (closes[t] ?: [])).findAll { it in inside && it != t }
+            e.after = after.collect { it.path }.unique()
+            // What it may read that other tasks have yet to write.
+            if (e.kind == 'other') e.inputs += feeds(after, inside, gradle).collect { it.path }
+            e
+        }
+        tasks.findAll { it.missing }.each { gone ->
+            if (tasks.any { it.data.modules?.contains(gone.project) }) throw new Custom("${gone.id} is disabled but needed")
+        }
+        def modules = all.collect { p ->
+            def boot = p.plugins.findPlugin('org.springframework.boot'), kotlin = p.plugins.findPlugin('org.jetbrains.kotlin.jvm')
+            def own = p.tasks.findByName('jar')
+            def m = [jar: own ? own.archiveFileName.get() : '', path: p.path, dir: p.projectDir.path, name: p.name, version: p.version.toString(), group: p.group.toString(), build: p.layout.buildDirectory.get().asFile.path,
+                     boot: boot ? bootVersion(p) : '', kotlin: '', compiler: []]
+            if (kotlin) {
+                m.kotlin = kotlin.pluginVersion
+                def c = p.configurations.findByName('kotlinBuildToolsApiClasspath')
+                m.compiler = c ? c.files.collect { it.path } : []
+            }
+            m
+        }
+        def files = watched(gradle)
+        def text = files.findAll { it.hash && it.path ==~ /.*\.(gradle|kts|kt|java|groovy|properties)/ }.collect { new File(it.path).text }.join('\n')
+        // A version nobody wrote down is computed, most likely from the current commit.
+        if (all.any { p -> p.version.toString() != 'unspecified' && !text.contains(p.version.toString()) }) {
+            for (File d = gradle.rootProject.projectDir; d != null; d = d.parentFile) {
+                def head = new File(d, '.git/HEAD')
+                if (!head.exists()) continue
+                def ref = head.text.trim()
+                ([head] + (ref.startsWith('ref: ') ? [new File(d, '.git/' + ref.substring(5))] : [])).each { if (it.exists()) files << [path: it.path, size: it.length(), hash: sha(it)] }
+                break
+            }
+        }
+        def words = text.findAll(/[A-Za-z_][A-Za-z0-9_]*/).toSet()
+        def env = System.getenv().findAll { k, v -> k in words || k == 'CI' || k.startsWith('ORG_GRADLE_PROJECT_') }
+        [reason: '', modules: modules, tasks: tasks, files: files, env: words.findAll { it ==~ /[A-Z][A-Z0-9_]{2,}/ && it.length() < 64 }.collect { [name: it, value: System.getenv(it) ?: ''] } + env.findAll { !(it.key in words) }.collect { [name: it.key, value: it.value] }]
+    }
+}
+
+if (gradle.parent == null && System.getProperty('bloodle.model')) {
+    def target = new File(System.getProperty('bloodle.model'))
+    gradle.taskGraph.whenReady { graph ->
+        def out
+        try { out = new Export().run(gradle, graph.allTasks) }
+        catch (Throwable x) { out = [reason: x.toString(), modules: [], tasks: [], files: Export.watched(gradle), env: []] }
+        try {
+            target.parentFile.mkdirs()
+            def part = File.createTempFile('model', '', target.parentFile)
+            part.text = JsonOutput.toJson(out)
+            java.nio.file.Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } catch (Throwable x) { System.err.println("bloodle: cannot save the build model: $x") }
+    }
+}

@@ -19,6 +19,7 @@ public final class Worker {
     public static void main(String[] args) throws Exception {
         Path socket = Path.of(args[0]);
         driverJar = Path.of(args[1]);
+        Tests.home(socket.getParent().getParent());
         long idleMillis = Long.parseLong(args[2]) * 1000;
         Files.createDirectories(socket.getParent(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         Files.deleteIfExists(socket);
@@ -49,7 +50,7 @@ public final class Worker {
                     System.err.println("client: " + e);
                 } finally {
                     lastUse.set(System.currentTimeMillis());
-                    busy.decrementAndGet();
+                    if (busy.decrementAndGet() == 0) Tests.refill();
                 }
             });
         }
@@ -106,7 +107,10 @@ public final class Worker {
             case "javac" -> new JavaCompiler(req, log).run() ? snapshot(req, log) : "failed";
             case "kotlinc" -> kotlin(req, log, "kotlinc").equals("ok") ? snapshot(req, log) : "failed";
             case "snapshot" -> snapshot(req, log);
-            case "test" -> test(req, log);
+            case "test" -> Tests.run(req, log);
+            case "ksp" -> Ksp.run(req, log);
+            case "archive" -> Archives.later(req);
+            case "mainclass" -> mainClass(req, log);
             default -> throw new IllegalArgumentException("unknown command " + req.get("cmd"));
         };
     }
@@ -134,6 +138,30 @@ public final class Worker {
         return driver.apply(fields, log);
     }
 
+    /** Finds the class Spring Boot starts, by its plugin's rule: the annotated one, else the only one. */
+    private static String mainClass(Request req, Consumer<String> log) throws IOException {
+        Set<String> all = new TreeSet<>(), annotated = new TreeSet<>();
+        for (File dir : req.files("dir")) {
+            if (!dir.isDirectory()) continue;
+            try (var walk = Files.walk(dir.toPath())) {
+                for (Path p : (Iterable<Path>) walk.filter(f -> f.toString().endsWith(".class"))::iterator) {
+                    ClassInfo c = ClassInfo.read(Files.readAllBytes(p));
+                    if (c.main) (c.springApp ? annotated : all).add(c.name.replace('/', '.'));
+                }
+            }
+        }
+        Set<String> found = annotated.isEmpty() ? all : annotated;
+        if (found.size() != 1) {
+            log.accept(found.isEmpty() ? "Main class name has not been configured and it could not be resolved from classpath"
+                : "Unable to find a single main class from the following candidates " + found);
+            return "failed";
+        }
+        Path to = Path.of(req.get("to"));
+        Files.createDirectories(to.getParent());
+        Files.writeString(to, found.iterator().next());
+        return "ok";
+    }
+
     /** Writes the ABI file of `input` to `to`; downstream modules recompile only when it changes. */
     private static String snapshot(Request req, Consumer<String> log) throws IOException {
         if (req.all("to").isEmpty()) return "ok";
@@ -158,24 +186,5 @@ public final class Worker {
         }
         Collections.sort(parts);
         return Hash.of(String.join("\n", parts));
-    }
-
-    /** Tests run in their own JVM, as in Gradle, so they cannot disturb the worker. */
-    private static String test(Request req, Consumer<String> log) throws Exception {
-        Path reports = Path.of(req.get("reports"));
-        JavaCompiler.deleteTree(reports);
-        Files.createDirectories(reports);
-        List<String> cmd = new ArrayList<>();
-        cmd.add(Path.of(req.get("java"), "bin", "java").toString());
-        cmd.addAll(req.all("jvmarg"));
-        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, req.all("classpath")), "bloodle.junit.TestMain", reports.toString()));
-        for (String r : req.all("root")) cmd.addAll(List.of("--root", r));
-        for (String f : req.all("filter")) cmd.addAll(List.of("--filter", f));
-        Process p = new ProcessBuilder(cmd).directory(new File(req.get("cwd"))).redirectErrorStream(true).start();
-        p.getOutputStream().close();
-        try (BufferedReader r = p.inputReader(StandardCharsets.UTF_8)) {
-            for (String line; (line = r.readLine()) != null; ) log.accept(line.isEmpty() ? " " : line);
-        }
-        return switch (p.waitFor()) { case 0 -> "ok"; case 3 -> "nomatch"; default -> "failed"; };
     }
 }

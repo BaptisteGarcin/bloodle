@@ -5,6 +5,8 @@ struct Cli {
     dir: str = "",
     tasks: Vec<str> = [],
     skip: Vec<str> = [],
+    /// `-Pname=value`
+    props: Vec<(str, str)> = [],
     offline: bool = false,
     fallback: bool = true,
     stop: bool = false,
@@ -20,6 +22,14 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
         let a = args[i].clone()
         i += 1
         let value = ""
+        if (a.starts_with("-P") && a.len() > 2) || a.starts_with("--project-prop=") {
+            let kv = if a.starts_with("-P") { a[2..].clone() } else { a[15..].clone() }
+            let eq = kv.find("=") ?? kv.len()
+            let key = kv[0..eq].clone()
+            let set = if eq < kv.len() { kv[eq + 1..].clone() } else { "" }
+            c.props.push((key, set))
+            continue
+        }
         for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console"] {
             if a.starts_with("$flag=") { value = a[flag.len() + 1..].clone(); a = flag.clone() }
         }
@@ -110,28 +120,34 @@ fn find_root(start: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-fn read_build(root: str, user_home: str) -> Build needs { std.sys.Fs, std.sys.Env } fails { Unsupported, std.sys.IoError } {
-    for extra in ["$root/buildSrc", "$root/gradle/verification-metadata.xml", "$root/gradle.lockfile", "$user_home/init.gradle", "$user_home/init.gradle.kts", "$root/gradle/libs.versions.toml"] {
+fn read_build(root: str, user_home: str, props: Vec<(str, str)>) -> Build needs { std.sys.Fs, std.sys.Env } fails { Unsupported, std.sys.IoError } {
+    for extra in ["$root/buildSrc", "$root/gradle/verification-metadata.xml", "$root/gradle.lockfile", "$user_home/init.gradle", "$user_home/init.gradle.kts"] {
         if std.sys.Fs.exists(extra)? { fail Unsupported { what: extra.clone() } }
     }
     if std.sys.Fs.exists("$user_home/init.d")? && std.sys.Fs.list("$user_home/init.d")?.len() > 0 { fail Unsupported { what: "$user_home/init.d" } }
+    // Weakest first: the user's file, the environment, the command line.
+    let given: Map<str, str> = Map.new()
     if std.sys.Fs.exists("$user_home/gradle.properties")? {
         let p = properties(std.sys.Fs.read_text("$user_home/gradle.properties") catch { std.Malformed { .. } => "", _ => ? })?
-        for k in p.keys() { if !k.starts_with("org.gradle.") { fail Unsupported { what: "$user_home/gradle.properties: $k" } } }
+        for k in p.keys() { given.insert("gradle:$k", p.lookup(k) ?? "") }
     }
-    for v in std.sys.Env.vars() { if v.0.starts_with("ORG_GRADLE_PROJECT_") { fail Unsupported { what: v.0.clone() } } }
+    for v in std.sys.Env.vars() {
+        given.insert("env:${v.0}", v.1.clone())
+        if v.0.starts_with("ORG_GRADLE_PROJECT_") { given.insert("gradle:${v.0[19..]}", v.1.clone()) }
+    }
+    for p in props { given.insert("gradle:${p.0}", p.1.clone()) }
     let sources: Map<str, str> = Map.new()
-    let paths: Vec<str> = ["$root/settings.gradle.kts", "$root/settings.gradle", "$root/build.gradle.kts", "$root/build.gradle", "$root/gradle.properties"]
+    let paths: Vec<str> = ["$root/settings.gradle.kts", "$root/settings.gradle", "$root/build.gradle.kts", "$root/build.gradle", "$root/gradle.properties", "$root/gradle/libs.versions.toml"]
     // Module scripts are only known once settings are read, so settings are read twice.
     for p in paths { read_source(mut sources, p)? }
     let probe = Build { root: root.clone(), name: "", modules: [], versions: Map.new(), props: Map.new() }
-    if sources.lookup("$root/gradle.properties") is .Some(t) { probe.props = properties(t)? }
+    probe.props = starting_names(root, sources, given)?
     if script(sources, "$root/settings.gradle") is .Some(s) { settings(mut probe, parse_named(s.1, s.0)?, s.0)? }
     for m in probe.modules {
         for f in ["build.gradle.kts", "build.gradle"] { read_source(mut sources, "${m.dir}/$f")? }
         for f in ["gradle.properties", "gradle.lockfile"] { if std.sys.Fs.exists("${m.dir}/$f")? { fail Unsupported { what: "${m.dir}/$f" } } }
     }
-    load(root, sources)?
+    load_with(root, sources, given)?
 }
 
 fn read_source(mut into: Map<str, str>, path: str) needs { std.sys.Fs } fails { Unsupported, std.sys.IoError } {
@@ -172,14 +188,32 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
     tasks
 }
 
+/// How to call Gradle for `root`, before any argument.
+fn gradle_program(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$root/gradlew")? { "$root/gradlew" } else { "gradle" }
+}
+
+/// A build Gradle described before: what to run, or how to have it described now.
+enum Imported { Ready { plans: Vec<Plan>, tasks: Vec<Task>, jdk: str }, Refused { what: str }, Unknown { path: str } }
+
+fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let path = model_path(home, lib, root, start, c)?
+    let .Some(m) = read_model(path)? else { return .Unknown { path } }
+    if m.reason != "" { return .Refused { what: m.reason.clone() } }
+    try {
+        let jdk = std.sys.Env.var_non_empty("BLOODLE_JAVA_HOME") ?? find_jdk(21, home)?
+        let made = from_model(m)?
+        Imported.Ready { plans: made.0.clone(), tasks: made.1.clone(), jdk }
+    } catch { Unsupported { what } => Imported.Refused { what }, _ => ? }
+}
+
 fn to_gradle(args: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !allowed {
         std.sys.Stdio.eprintln("bloodle: not supported: $why")
         return 2
     }
     std.sys.Stdio.eprintln("bloodle: using Gradle ($why)")
-    let program = if std.sys.Fs.exists("$root/gradlew")? { "$root/gradlew" } else { "gradle" }
-    let argv: Vec<std.bytes.Bytes> = [text_bytes(program)]
+    let argv: Vec<std.bytes.Bytes> = [text_bytes(gradle_program(root)?)]
     for a in args { argv.push(text_bytes(a)) }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?)
@@ -199,9 +233,68 @@ fn exit_code(e: std.sys.Exit) -> u8 {
     }
 }
 
-fn run_app(plans: Vec<Plan>, me: u64, o: Options) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+/// A class archive holds jars only, so using one puts the class folders after them. That is invisible
+/// unless a project file has the same name as one in a jar, or shares a package with it.
+fn hidden_by_jars(names: str, folders: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let known: Set<str> = Set.new()
+    for n in names.lines() { let _ = known.insert(n.clone()) }
+    for d in folders {
+        for f in files_below(d)? {
+            let inside = f[d.len() + 1..].clone()
+            if known.contains(inside) { return true }
+            if inside.ends_with(".class") && known.contains("${std.path.parent(inside) ?? ""}/") { return true }
+        }
+    }
+    false
+}
+
+/// Class-archive options for `bootRun`, reordering `entries` when one is used. Without an archive yet,
+/// this run records its classes and the worker makes one in the background.
+fn use_archive(tools: Tools, jdk: str, mut entries: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let jars: Vec<str> = []
+    let folders: Vec<str> = []
+    let key = "1 $jdk"
+    for e in entries {
+        if e.ends_with(".jar") {
+            let st = std.sys.Fs.stat(e)?
+            key.push("\n$e ${st.len} ${st.modified.ns}")
+            jars.push(e.clone())
+        } else { folders.push(e.clone()) }
+    }
+    let base = "${tools.home}/archives/${digest(key)}"
+    if std.sys.Fs.exists("$base.jsa")? {
+        let names = std.sys.Fs.read_text("$base.jsa.names") catch { _ => return [] }
+        if hidden_by_jars(names, folders)? { return [] }
+        for f in folders { jars.push(f.clone()) }
+        entries = jars
+        return ["-XX:SharedArchiveFile=$base.jsa", "-Xlog:cds=off"]
+    }
+    std.sys.Fs.make_dir_all("${tools.home}/archives")?
+    let r = Request.new("archive", 1)
+    r.add("java", jdk)
+    r.add("list", "$base.list")
+    r.add("to", "$base.jsa")
+    r.add_all("classpath", jars)
+    let _ = ask(tools, r)?
+    ["-XX:DumpLoadedClassList=$base.list"]
+}
+
+fn run_app(plans: Vec<Plan>, me: u64, boot: bool, tools: Tools, o: Options) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let p = plans[me]
-    let argv: Vec<std.bytes.Bytes> = [text_bytes("${p.jdk}/bin/java"), text_bytes("-cp"), text_bytes(std.text.join(runtime_entries(plans, me, false)?, ":")), text_bytes(p.module.main_class)]
+    let argv: Vec<std.bytes.Bytes> = [text_bytes("${p.jdk}/bin/java")]
+    let entries = runtime_entries(plans, me, false)?
+    let start = p.module.main_class.clone()
+    if boot {
+        argv.push(text_bytes("-XX:TieredStopAtLevel=1"))
+        start = std.sys.Fs.read_text(main_name_file(p)) catch { std.Malformed { .. } => "", _ => ? }
+        for j in p.dev_jars { if !entries.contains(j) { entries.push(j.clone()) } }
+        // Only a faster start: never a reason to fail.
+        let extra = use_archive(tools, p.jdk, mut entries) catch { _ => [] }
+        for a in extra { argv.push(text_bytes(a)) }
+    }
+    argv.push(text_bytes("-cp"))
+    argv.push(text_bytes(std.text.join(entries, ":")))
+    argv.push(text_bytes(start.trim()))
     for a in o.run_args { argv.push(text_bytes(a)) }
     let cmd = std.sys.RawCommand.new(move argv)
     cmd.in_dir(p.module.dir)
@@ -232,7 +325,7 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     // Everything is understood and resolved before the first task runs: a build never switches halfway.
     let ready = try {
         let jdk = std.sys.Env.var_non_empty("BLOODLE_JAVA_HOME") ?? find_jdk(21, home)?
-        let b = read_build(root, gradle_home)?
+        let b = read_build(root, gradle_home, c.props)?
         let plans = plan_modules(b, home, c.offline)?
         for p in plans { if p.level > 21 { fail Unsupported { what: "Java ${p.level}" } } }
         if c.classpaths {
@@ -245,18 +338,46 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         let tasks = select(b, plans, c, start)?
         for t in tasks {
             if t.job == Job.Run && (plans[t.module].module.main_class == "" || c.tasks.len() != 1) { fail Unsupported { what: "run without a main class, or with other tasks" } }
+            if t.job == Job.BootRun && c.tasks.len() != 1 { fail Unsupported { what: "bootRun with other tasks" } }
             if t.job == Job.Scripts && plans[t.module].module.main_class == "" { fail Unsupported { what: "startScripts without a main class" } }
         }
-        (plans, tasks, jdk)
+        (plans, tasks, jdk, false)
     } catch {
-        Unsupported { what } => return to_gradle(args, root, what, allowed)?,
+        Unsupported { what } => {
+            if c.classpaths { return to_gradle(args, root, what, allowed)? }
+            match imported(home, lib, root, start, c)? {
+                .Ready { plans, tasks, jdk } => (plans.clone(), tasks.clone(), jdk.clone(), true),
+                .Refused { what: why } => return to_gradle(args, root, why, allowed)?,
+                .Unknown { path } => {
+                    // This build runs in Gradle, which writes down what it does for the next one.
+                    let with = args.clone()
+                    for a in ["--no-configuration-cache", "-I", "$lib/export.gradle", "-Dbloodle.model=$path"] { with.push(a.clone()) }
+                    return to_gradle(with, root, "$what; next time without it if possible", allowed)?
+                },
+            }
+        },
         ResolveError { what } => return to_gradle(args, root, what, allowed)?,
         _ => ?,
     }
-    let tools = Tools { home: home.clone(), lib, jdk: ready.2.clone() }
+    if ready.3 {
+        for a in [gradle_program(root)?, "-q", "--console=plain", "-p", start.clone()] { c.options.gradle.push(a.clone()) }
+        if c.offline { c.options.gradle.push("--offline") }
+        for p in c.props { c.options.gradle.push("-P${p.0}=${p.1}") }
+    }
+    let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: ready.2.clone() }
     // Two builds of one project take turns.
     std.sys.Fs.make_dir_all("$home/locks")?
-    let report = std.sys.Fs.with_lock("$home/locks/${digest(root)}", .Exclusive) { execute(ready.0, ready.1, tools, root, c.options)? }?
+    let report = std.sys.Fs.with_lock("$home/locks/${digest(root)}", .Exclusive) { execute(mut ready.0, ready.1, tools, root, c.options)? }?
+    // A task run apart may miss something only a whole Gradle build sets up. Gradle has the last word.
+    for t in ready.1 {
+        if t.job != Job.Other && t.job != Job.KspMain && t.job != Job.KspTest { continue }
+        for f in report.failed {
+            if f.0 != t.id { continue }
+            let code = to_gradle(args, root, "${t.id} failed on its own", allowed)?
+            if code == 0 && allowed { std.sys.write_text("${model_path(home, lib, root, start, c)?}.whole", "")? }
+            return code
+        }
+    }
     if report.failed.len() > 0 {
         let n = report.failed.len()
         std.sys.Stdio.eprintln(if n == 1 { "\nFAILURE: Build failed with an exception." } else { "\nFAILURE: Build completed with $n failures." })
@@ -265,8 +386,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         return 1
     }
     for t in ready.1 {
-        if t.job == Job.Run {
-            let code = run_app(ready.0, t.module, c.options)?
+        if t.job == Job.Run || t.job == Job.BootRun {
+            let code = run_app(ready.0, t.module, t.job == Job.BootRun, tools, c.options)?
             if code != 0 { std.sys.Stdio.eprintln("\nBUILD FAILED: the application exited with $code"); return 1 }
         }
     }

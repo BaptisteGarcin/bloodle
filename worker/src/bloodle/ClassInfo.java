@@ -9,6 +9,9 @@ final class ClassInfo {
     final Set<String> refs = new TreeSet<>();
     String abi;
     String constants;
+    /** Has `public static void main(String[])`. */
+    boolean main;
+    boolean springApp;
 
     private Object[] pool;
 
@@ -52,13 +55,16 @@ final class ClassInfo {
                 int flags = in.readUnsignedShort();
                 String member = (kind == 0 ? "field " : "method ") + flags + " " + text(in) + " " + text(in);
                 List<String> attrs = attributes(in);
+                if (kind == 1 && (flags & 9) == 9 && member.endsWith(" main ([Ljava/lang/String;)V")) main = true;
                 // Private members are invisible to other classes; so is a static initializer.
                 if ((flags & 0x0002) != 0 || member.contains(" <clinit> ")) continue;
                 api.add(member + " " + attrs);
                 for (String a : attrs) if (a.startsWith("ConstantValue")) consts.add(member + a);
             }
         }
-        api.addAll(attributes(in));
+        List<String> own = attributes(in);
+        for (String a : own) if (a.contains("Lorg/springframework/boot/autoconfigure/SpringBootApplication;")) springApp = true;
+        api.addAll(own);
         Collections.sort(api);
         Collections.sort(consts);
         abi = Hash.of(String.join("\n", api));

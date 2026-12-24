@@ -1,0 +1,61 @@
+# Builds bloodle reads through Gradle once: loops, custom tasks, buildSrc and in-house plugins. Usage: python3 checks/imported.py WORKDIR
+# Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
+import os,sys
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+F=dict(X.CASES['multi'][0])
+F.update({'buildSrc/build.gradle.kts':'plugins { `kotlin-dsl` }\nrepositories { mavenCentral(); gradlePluginPortal() }\ndependencies { implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0") }\n',
+'buildSrc/src/main/kotlin/house.conventions.gradle.kts':'plugins { id("org.jetbrains.kotlin.jvm") }\nkotlin { jvmToolchain(21); compilerOptions { freeCompilerArgs.add("-Xjsr305=strict") } }\ntasks.withType<Test>().configureEach { useJUnitPlatform(); systemProperty("mode", "check") }\n',
+'buildSrc/src/main/kotlin/Stamp.kt':'import org.gradle.api.*\nimport org.gradle.api.file.*\nimport org.gradle.api.tasks.*\nabstract class Stamp : DefaultTask() {\n  @get:InputFile abstract val from: RegularFileProperty\n  @get:OutputDirectory abstract val into: DirectoryProperty\n  @TaskAction fun go() { into.file("Names.kt").get().asFile.writeText("package com.shop\\nval NAMES = listOf(" + from.get().asFile.readLines().filter { it.isNotBlank() }.joinToString { "\\"$it\\"" } + ")\\n") }\n}\n',
+'web/data/names.txt':'x\ny\n'})
+F['build.gradle.kts']=F['build.gradle.kts'].replace('    alias(libs.plugins.kotlin.jvm) apply false\n','').replace('alias(libs.plugins.kotlin.spring) apply false','id("org.jetbrains.kotlin.plugin.spring") version "2.1.0" apply false')
+F['core/build.gradle.kts']='''plugins {
+    id("house.conventions")
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.1.0"
+}
+dependencies {
+    for (lib in listOf("com.google.guava:guava:33.4.0-jre", "org.apache.commons:commons-lang3:3.17.0")) { api(lib) }
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
+}
+'''
+F['web/build.gradle.kts']=F['web/build.gradle.kts'].replace('    alias(libs.plugins.kotlin.jvm)\n','    id("house.conventions")\n').replace('alias(libs.plugins.kotlin.spring)','id("org.jetbrains.kotlin.plugin.spring")').replace('kotlin { jvmToolchain(21) }\n','')+'''
+val stamp = tasks.register<Stamp>("stamp") { from = layout.projectDirectory.file("data/names.txt"); into = layout.buildDirectory.dir("generated/stamp") }
+kotlin.sourceSets.main { kotlin.srcDir(stamp) }
+'''
+F['web/src/main/kotlin/Web.kt']=F['web/src/main/kotlin/Web.kt'].replace('listOf("x", "y")','NAMES')
+# Transformed resources, a custom archive and a task that only prints: all Gradle's, in the middle of the build.
+F['web/build.gradle.kts']+="""
+tasks.processResources { filesMatching("application.properties") { expand("release" to project.version) } }
+val bundle = tasks.register<Zip>("bundle") { from(sourceSets.main.get().output.classesDirs); from("data"); archiveFileName = "bundle.zip"; destinationDirectory = layout.buildDirectory.dir("bundle") }
+tasks.assemble { dependsOn(bundle) }
+"""
+F['web/src/main/resources/application.properties']='shop.release=${release}\n'
+def main():
+    import re,shutil,subprocess,time,zipfile
+    S=X.S; g,b=S+'/im-g',S+'/im-b'; W=S+'/sp-java3-w'
+    for d in g,b: X.put(d,F); shutil.copytree(W,d,dirs_exist_ok=True)
+    E=dict(os.environ,BLOODLE_HOME=S+'/home')
+    def step(name,edit=None,args=('build',),alone=True):
+        if edit:
+            f,o,n=edit
+            for d in g,b:
+                p=f'{d}/{f}'; t=open(p).read() if os.path.exists(p) else ''; assert o in t; open(p,'w').write(t.replace(o,n) if o else n)
+        time.sleep(2); t=time.time(); G=subprocess.run([g+'/gradlew','--console=plain',*args],cwd=g,capture_output=True,text=True); t1=time.time()
+        L=subprocess.run([X.B,*args],cwd=b,env=E,capture_output=True,text=True); t2=time.time(); bad=[]
+        if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append(L.stderr[:300])
+        if G.returncode!=L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-60:]} {(L.stdout+L.stderr)[-900:]}')
+        if not G.returncode:
+            p,q=X.tree(g),X.tree(b); bad+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]+X.jars(g,b)
+            z=[sorted((i.filename,i.CRC) for i in zipfile.ZipFile(d+'/web/build/bundle/bundle.zip').infolist()) for d in (g,b)]
+            if z[0]!=z[1]: bad.append('bundle.zip differs')
+        if X.tests(g)!=X.tests(b): bad.append((X.tests(g),X.tests(b)))
+        print('DIFF' if bad else 'OK  ',f'{name:32}',f'{t1-t:.2f}s/{t2-t1:.2f}s','' if alone else 'through Gradle',*bad,flush=True)
+    step('first build',alone=None); step('no change'); step('no change again')
+    step('one line in the web module',('web/src/main/kotlin/Web.kt','"/item"','"/items"'))
+    step('one line in the library',('core/src/main/kotlin/Item.kt','joinToString(","' if False else 'Joiner.on(",")','Joiner.on(","  ).skipNulls()'))
+    step('input of the generator',('web/data/names.txt','y\n','y\n\n')); step('new input file',('web/data/more.txt','','hello'))
+    step('expanded resource',('web/src/main/resources/application.properties','shop','shop.x=1\nshop'))
+    step('generated code breaks a test',('web/data/names.txt','y\n','z\n')); step('repaired',('web/data/names.txt','z\n','y\n'))
+    step('convention plugin changes',('buildSrc/src/main/kotlin/house.conventions.gradle.kts','"-Xjsr305=strict"','"-Xjsr305=warn"'),alone=False); step('then alone again')
+    step('one task only',('web/src/main/kotlin/Web.kt','"/items"','"/item"'),('test',),alone=None); step('one task only, again',('web/src/main/kotlin/Web.kt','"/item"','"/things"'),('test',))
+if __name__=='__main__': main()

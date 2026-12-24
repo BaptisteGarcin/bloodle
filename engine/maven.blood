@@ -190,6 +190,14 @@ pub struct Repo {
     level: u64,
     poms: Map<str, Pom>,
     fetched: u64 = 0,
+    /// `io.spring.dependency-management`: BOMs whose versions replace what any dependency asks for.
+    managed: Managed = Managed {},
+}
+
+pub struct Managed {
+    boms: Vec<str> = [],
+    versions: Vec<(str, str)> = [],
+    props: Map<str, str> = Map.new(),
 }
 
 fn repo_path(group: str, name: str, version: str, file: str) -> str { "${group.replace(".", "/")}/$name/$version/$file" }
@@ -224,7 +232,8 @@ fn fetch(mut r: Repo, paths: Vec<str>) needs { std.sys.Fs, std.sys.Process } fai
             let want = (std.sys.Fs.read_text(sum) catch { _ => "" }).trim().clone()
             let got = std.enc.hex_str(std.crypto.sha1(std.sys.Fs.read(part)?))
             std.sys.Fs.remove(sum)?
-            if !want.starts_with(got) {
+            // Some publishers write it in capitals.
+            if !std.text.ascii_lower_str(want).starts_with(got) {
                 std.sys.Fs.remove_tree(dir)?
                 fail ResolveError { what: "checksum mismatch for $url/$p" }
             }
@@ -279,6 +288,7 @@ fn effective(mut r: Repo, raw: Map<str, Pom>, gav: str, depth: u64) needs { std.
         for d in up.deps { pom.deps.push(d.clone()) }
         for d in up.managed { pom.managed.push(d.clone()) }
     }
+    if r.managed.boms.contains(gav) { r.managed.props.for_each({ k, v => if pom.props.contains(k) { pom.props.insert(k.clone(), v.clone()) } }) }
     let managed: Vec<PomDep> = []
     let imports: Vec<str> = []
     for m in pom.managed {
@@ -415,12 +425,38 @@ fn consumers_first(met: Vec<str>, incoming: Map<str, Vec<str>>) -> Vec<str> {
     out
 }
 
+struct Forced { versions: Map<str, str>, excludes: Map<str, Vec<str>> }
+
+/// Versions set by dependency management. A version written on a direct dependency wins over them.
+fn forced_versions(mut r: Repo, roots: Vec<Root>) -> Forced needs { std.sys.Fs, std.sys.Process } fails { ResolveError, std.sys.IoError } {
+    let f = Forced { versions: Map.new(), excludes: Map.new() }
+    let boms = r.managed.boms.clone()
+    if boms.len() + r.managed.versions.len() == 0 { return f }
+    load_poms(mut r, boms)?
+    // A later BOM wins over an earlier one; inside one BOM, the first entry does.
+    for b in boms {
+        let seen: Set<str> = Set.new()
+        if r.poms.get_view(b) is .Some(p) {
+            for d in p.managed {
+                let ga = "${d.group}:${d.name}"
+                if d.classifier != "" || d.version == "" || !seen.insert(ga.clone()) { continue }
+                f.versions.insert(ga.clone(), d.version.clone())
+                if d.exclude.len() > 0 { f.excludes.insert(ga, d.exclude.clone()) }
+            }
+        }
+    }
+    for v in r.managed.versions { f.versions.insert(v.0.clone(), v.1.clone()) }
+    for x in roots { if x.version != "" && !x.platform { let _ = f.versions.remove("${x.group}:${x.name}") } }
+    f
+}
+
 /// Resolves roots to jar paths, in Gradle's order. `runtime` also follows runtime-only dependencies.
 ///
 /// Each round walks the graph with the versions the previous round asked for. When a round asks for
 /// exactly what it walked, that is the answer: a version wanted only by a module that lost its own
 /// conflict no longer counts, as in Gradle.
 pub fn resolve(mut r: Repo, roots: Vec<Root>, runtime: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { ResolveError, std.sys.IoError } {
+    let forced = forced_versions(mut r, roots)?
     let chosen: Map<str, str> = Map.new()
     let known: Map<str, Component> = Map.new()
     for _round in 0..64u64 {
@@ -434,7 +470,7 @@ pub fn resolve(mut r: Repo, roots: Vec<Root>, runtime: bool) -> Vec<str> needs {
         let level: Vec<Visit> = []
         for x in roots {
             let ga = "${x.group}:${x.name}"
-            raise(mut asked, ga, x.version)
+            raise(mut asked, ga, forced.versions.lookup(ga) ?? x.version)
             level.push(Visit { ga, platform: x.platform, exclude: x.exclude.clone() })
         }
         while level.len() > 0 {
@@ -472,13 +508,14 @@ pub fn resolve(mut r: Repo, roots: Vec<Root>, runtime: bool) -> Vec<str> needs {
                 for d in c.deps {
                     let p = d.ga.split(":")
                     if excluded(v.exclude, p[0], p[1]) { continue }
-                    raise(mut asked, d.ga, d.version)
+                    raise(mut asked, d.ga, forced.versions.lookup(d.ga) ?? d.version)
                     append(mut incoming, d.ga, v.ga)
                     let ex = v.exclude.clone()
                     for e in d.exclude { if !ex.contains(e) { ex.push(e.clone()) } }
+                    for e in forced.excludes.lookup(d.ga) ?? [] { if !ex.contains(e) { ex.push(e.clone()) } }
                     next.push(Visit { ga: d.ga.clone(), platform: d.platform, exclude: ex })
                 }
-                for k in c.constraints { raise(mut limits, k.ga, k.version); append(mut incoming, k.ga, v.ga) }
+                for k in c.constraints { raise(mut limits, k.ga, forced.versions.lookup(k.ga) ?? k.version); append(mut incoming, k.ga, v.ga) }
             }
             level = next
         }
@@ -496,6 +533,7 @@ pub fn resolve(mut r: Repo, roots: Vec<Root>, runtime: bool) -> Vec<str> needs {
             for node in order {
                 let c = known.lookup(node) ?? Component {}
                 for x in c.provides { if used.contains(x) { fail ResolveError { what: "$node and $x provide the same capability" } } }
+                for x in c.limits { if used.contains(x) { fail ResolveError { what: "$node sets a strict version of $x" } } }
                 for f in c.files { if !paths.contains(f) { paths.push(f.clone()) } }
             }
             fetch(mut r, paths)?

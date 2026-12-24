@@ -1,0 +1,80 @@
+/// `gradle/libs.versions.toml`, flattened to the names scripts use: `libs.guava`, `libs.versions.kotlin`,
+/// `libs.bundles.web`, `libs.plugins.spring.boot`.
+namespace bloodle
+
+fn accessor(alias: str) -> str { alias.replace("-", ".").replace("_", ".") }
+
+/// A version that isn't one plain text; a dependency using it is refused.
+const RICH: str = "[rich]"
+
+fn catalog_version(entry: toml.Value, versions: Map<str, str>) -> str fails { Unsupported } {
+    if entry.get_str("version") is .Some(v) { return v }
+    let .Some(t) = entry.get("version") else { return "" }
+    if t.get_str("ref") is .Some(r) {
+        if versions.lookup(r) is .Some(v) { return v }
+        fail Unsupported { what: "version catalog: no version '$r'" }
+    }
+    if t.get_str("require") is .Some(v) { return v }
+    RICH.clone()
+}
+
+pub fn read_catalog(text: str, mut out: Map<str, str>) fails { Unsupported } {
+    let doc = toml.parse(text) catch { _ => fail Unsupported { what: "gradle/libs.versions.toml" } }
+    let versions: Map<str, str> = Map.new()
+    if doc.get("versions") is .Some(table) && table is toml.Value.Table { entries } {
+        for e in entries {
+            let v = match e.value {
+                .Str { v } => v.clone(),
+                _ => if e.value.get_str("require") is .Some(r) { r } else { RICH.clone() },
+            }
+            versions.insert(e.key.clone(), v.clone())
+            out.insert("libs.versions.${accessor(e.key)}", v)
+        }
+    }
+    let libraries: Map<str, str> = Map.new()
+    if doc.get("libraries") is .Some(table) && table is toml.Value.Table { entries } {
+        for e in entries {
+            let notation = match e.value {
+                .Str { v } => v.clone(),
+                _ => {
+                    let module = e.value.get_str("module") ?? "${e.value.get_str("group") ?? ""}:${e.value.get_str("name") ?? ""}"
+                    let v = catalog_version(e.value, versions)?
+                    if v == "" { module } else { "$module:$v" }
+                },
+            }
+            libraries.insert(e.key.clone(), notation.clone())
+            out.insert("libs.${accessor(e.key)}", notation)
+        }
+    }
+    if doc.get("bundles") is .Some(table) && table is toml.Value.Table { entries } {
+        for e in entries {
+            let all: Vec<str> = []
+            if e.value is toml.Value.Array { items } {
+                for i in items {
+                    if i is toml.Value.Str { v } { if libraries.lookup(v) is .Some(n) { all.push(n) } else { fail Unsupported { what: "version catalog: no library '$v'" } } }
+                }
+            }
+            out.insert("libs.bundles.${accessor(e.key)}", std.text.join(all, "\n"))
+        }
+    }
+    if doc.get("plugins") is .Some(table) && table is toml.Value.Table { entries } {
+        for e in entries {
+            let notation = match e.value {
+                .Str { v } => v.clone(),
+                _ => "${e.value.get_str("id") ?? ""}:${catalog_version(e.value, versions)?}",
+            }
+            out.insert("libs.plugins.${accessor(e.key)}", notation)
+        }
+    }
+}
+
+test "a catalog reads every way of writing an entry" {
+    let m: Map<str, str> = Map.new()
+    read_catalog("[versions]\nk = \"2.2.20\"\nr = { strictly = \"1\" }\n[libraries]\na-b = \"g:a:1\"\nc = { module = \"g:c\", version.ref = \"k\" }\nd = { group = \"g\", name = \"d\" }\ne = { module = \"g:e\", version = { ref = \"r\" } }\n[bundles]\nall = [\"a-b\", \"c\"]\n[plugins]\nkotlin-jvm = { id = \"x.jvm\", version.ref = \"k\" }\n", mut m)?
+    assert m.get("libs.a.b")? == "g:a:1"
+    assert m.get("libs.c")? == "g:c:2.2.20"
+    assert m.get("libs.d")? == "g:d"
+    assert m.get("libs.e")? == "g:e:[rich]"
+    assert m.get("libs.bundles.all")? == "g:a:1\ng:c:2.2.20"
+    assert m.get("libs.plugins.kotlin.jvm")? == "x.jvm:2.2.20"
+}
