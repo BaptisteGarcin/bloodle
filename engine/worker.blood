@@ -38,6 +38,16 @@ fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Env, std.sys.Unix,
         .Ok(fd) => return move fd,
         .Err(_) => {},
     }
+    // Another project's worker with more room does as well, and two would take more memory than one.
+    for larger in [LEAN, 2048] {
+        if larger <= t.heap { continue }
+        let wide = Tools { home: t.home.clone(), lib: t.lib.clone(), jdk: t.jdk.clone(), heap: larger }
+        let other = try dial(wide.socket()?)
+        match move other {
+            .Ok(fd) => return move fd,
+            .Err(_) => {},
+        }
+    }
     let dir = std.path.parent(socket) ?? "/tmp"
     if !std.sys.Fs.exists(t.home)? { std.sys.Fs.make_dir_all(t.home)? }
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448)? }
@@ -95,6 +105,31 @@ pub fn worker_heap(home: str, root: str, user_home: str) -> u64 needs { std.sys.
 }
 
 const LEAN: u64 = 768
+
+/// Half the heap compiles a small project as fast, and the rest would only fill with garbage before anyone looks.
+/// By all of the project's sources, not by what this build compiles: another size is another worker.
+pub fn fitting_heap(heap: u64, plans: Vec<Plan>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if heap != LEAN { return heap }
+    let bytes: u64 = 0
+    for p in plans {
+        add_sizes(p.kotlin_main, mut bytes)?
+        add_sizes(p.java_main, mut bytes)?
+        add_sizes(p.kotlin_test, mut bytes)?
+        add_sizes(p.java_test, mut bytes)?
+        if bytes > SMALL { return heap }
+    }
+    LEAN / 2
+}
+
+fn add_sizes(files: Vec<str>, mut bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files {
+        if bytes > SMALL { return }
+        bytes += std.sys.Fs.stat(f)?.len
+    }
+}
+
+/// Bytes of source.
+const SMALL: u64 = 500_000
 
 fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(jdk_program(t.jdk, "java"))

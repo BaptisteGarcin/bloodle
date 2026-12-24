@@ -359,7 +359,7 @@ fn adopt(home: str, lib: str, root: str, start: str, c: Cli, since: i64) needs {
         for d in p.resource_test_dirs { dirs.push(d.clone()) }
     }
     if touched(dirs, since, build_dirs(all))? { return }
-    let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: jdk.clone(), heap: c.heap }
+    let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: jdk.clone(), heap: fitting_heap(c.heap, all)? }
     std.sys.Fs.make_dir_all("$home/locks")?
     let _ = std.sys.Fs.with_lock("$home/locks/${digest(root)}", .Exclusive) { execute(mut all, tasks, tools, root, mine.options)? }?
 }
@@ -428,7 +428,7 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         ResolveError { what } => return to_gradle(args, root, what, allowed)?,
         _ => ?,
     }
-    let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: ready.2.clone(), heap: c.heap }
+    let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: ready.2.clone(), heap: fitting_heap(c.heap, ready.0)? }
     // Two builds of one project take turns.
     std.sys.Fs.make_dir_all("$home/locks")?
     let report = std.sys.Fs.with_lock("$home/locks/${digest(root)}", .Exclusive) { execute(mut ready.0, ready.1, tools, root, c.options)? }?

@@ -47,17 +47,18 @@ Physical memory after a full rebuild and five edits, 14 s after the last one. Sa
 
 | | Gradle | bloodle |
 |---|---|---|
-| 300 Kotlin files, idle | 505 MB | 454 MB |
-| the same, highest | 719 MB | 1041 MB |
+| 300 Kotlin files, idle | 1412 MB | 440 MB |
+| the same, highest | 1875 MB | 1052 MB |
 | Spring Boot 3.4 with Kotlin and JPA, idle | 940 MB | 447 MB |
 | the same, highest | 1550 MB | 891 MB |
 
 - Idle, bloodle is its worker plus one JVM kept ready for the next tests (77 MB, 185 MB with Spring). That JVM goes after 10
   idle minutes, the worker after 3 hours, like Gradle's daemon.
-- Gradle's Spring figures include its Kotlin daemon, about 480 MB.
-- **Recompiling many Kotlin files at once takes more than Gradle**, because the worker, its compiler and the test JVMs overlap.
-- The worker's heap stops at 768 MB, or 2 GB if `gradle.properties` gives Gradle or its Kotlin daemon more than 768 MB. A
-  project that runs out goes to Gradle once, and gets 2 GB from then on.
+- Gradle's figures include its Kotlin daemon: 1030 MB of the 1875. An earlier version of this table had missed it for the
+  300 files.
+- The worker's heap stops at 384 MB for a project with less than 500 kB of source, at 768 MB for a larger one, and at 2 GB
+  if `gradle.properties` gives Gradle or its Kotlin daemon more than 768 MB. A project that runs out goes to Gradle once,
+  and gets 2 GB from then on. Projects share a worker, unless a larger one than the one that runs is needed.
 - A build that needs Gradle, to be described or for a task of its own, also has Gradle's daemon until 2 to 10 minutes after.
 
 ## What runs natively, and what goes to Gradle
