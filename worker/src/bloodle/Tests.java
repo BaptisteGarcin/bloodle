@@ -1,7 +1,6 @@
 package bloodle;
 
 import java.io.*;
-import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -20,7 +19,8 @@ final class Tests {
     private static final Set<String> SHELL = Set.of("_", "SHLVL", "OLDPWD", "PWD");
 
     private record Plan(List<String> command, File cwd, Map<String, String> env, Path notes, String key) {}
-    private record Spare(Plan plan, Process process) {}
+    /** `cover`: where this JVM writes its coverage, until its results are wanted. */
+    private record Spare(Plan plan, Process process, Path cover) {}
 
     private static final Map<String, Spare> SPARES = new LinkedHashMap<>();
     private static final Map<String, Plan> WANTED = new LinkedHashMap<>();
@@ -63,21 +63,38 @@ final class Tests {
         t.start();
     }
 
+    /** Mockito's agent only keeps a reference for later: it reads and writes nothing on its own. */
+    private static final Pattern QUIET_AGENT = Pattern.compile("-javaagent:(?:.*/)?(?:mockito-core|byte-buddy-agent)-[^/=]*\\.jar");
+
+    /** The JaCoCo agent the exporter keeps. It touches its file as soon as it starts, so each JVM gets one of its own. */
+    private static final Pattern COVER = Pattern.compile("(-javaagent:.*/agents/[0-9a-f]{64}\\.jar=destfile=)([^,]*)(,.*\\boutput=file\\b.*)");
+
+    /** A debugger or an agent, which must see a JVM started for it. */
+    private static boolean spied(Plan plan) {
+        return plan.command.stream().anyMatch(a -> a.startsWith("-agent") || (a.startsWith("-javaagent") && !QUIET_AGENT.matcher(a).matches() && !COVER.matcher(a).matches()) || a.startsWith("-Xrun") || a.startsWith("-Xdebug") || a.startsWith("@"));
+    }
+
     /** An agent may write its report on exit, for a later task to read. */
     private static boolean watched(Plan plan) {
-        return plan.command.stream().anyMatch(a -> a.startsWith("-agent") || a.startsWith("-javaagent") || a.startsWith("-Xrun") || a.startsWith("-Xdebug") || a.startsWith("@"))
+        return spied(plan) || plan.command.stream().anyMatch(a -> COVER.matcher(a).matches())
             || plan.env.containsKey("JAVA_TOOL_OPTIONS") || plan.env.containsKey("JDK_JAVA_OPTIONS");
     }
 
-    private static int limit() {
-        long bytes = ((com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean()).getTotalMemorySize();
-        return (int) Math.max(1, Math.min(4, bytes >> 33));
+    /** One waiting JVM is worth its memory, more are not. */
+    private static final int LIMIT = Integer.getInteger("bloodle.spares", 1);
+
+    /** Nobody has built for a while. */
+    static void rest() {
+        synchronized (SPARES) { SPARES.values().forEach(Tests::drop); SPARES.clear(); }
     }
 
     static String run(Request req, Consumer<String> log) throws Exception {
         Path reports = Path.of(req.get("reports"));
         JavaCompiler.deleteTree(reports);
         Files.createDirectories(reports);
+        String html = req.get("html", "");
+        if (!html.isEmpty()) JavaCompiler.deleteTree(Path.of(html));
+        for (String f : req.all("extra")) Files.deleteIfExists(Path.of(f));
         List<String> classpath = req.all("classpath");
         // First line: `quick`, `full` or `slow`; then the classes to load ahead.
         Path notes = home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + String.join("\n", classpath)));
@@ -87,23 +104,26 @@ final class Tests {
 
         String build = req.get("build", "");
         settle(build);
-        Process p = take(plan, classpath, known);
+        Spare s = take(plan, classpath, known);
         Path loaded = null;
-        if (p == null) {
+        if (s == null) {
             List<String> cmd = new ArrayList<>(plan.command);
             if (known.isEmpty()) {
                 loaded = Files.createTempFile("bloodle", ".log");
                 cmd.add(1, "-Xlog:class+load:file=" + loaded + "::filecount=0");
             }
-            p = start(plan, cmd);
+            s = start(plan, cmd);
         }
+        Process p = s.process;
         long from = System.nanoTime();
         String token = "bloodle-" + UUID.randomUUID() + ":";
         try (Writer w = new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8)) {
             if (!watched(plan)) w.write("token\t" + token + "\n");
             w.write("reports\t" + reports + "\n");
+            if (!html.isEmpty()) w.write("html\t" + html + "\n");
             for (String r : req.all("root")) w.write("root\t" + r + "\n");
             for (String f : req.all("filter")) w.write("filter\t" + f + "\n");
+            for (String o : req.all("option")) w.write(o + "\n");
             w.write("go\n");
         } catch (IOException gone) {
             // The JVM died at once; its output says why.
@@ -118,6 +138,15 @@ final class Tests {
         }
         if (done == null) said.close(); else close(p, build, said);
         int code = done == null ? p.waitFor() : done;
+        if (s.cover != null && Files.exists(s.cover)) {
+            for (String a : plan.command) {
+                Matcher m = COVER.matcher(a);
+                if (!m.matches()) continue;
+                Path to = Path.of(req.get("cwd")).resolve(m.group(2));
+                Files.createDirectories(to.getParent());
+                Files.move(s.cover, to, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
         double seconds = (System.nanoTime() - from) / 1e9;
         // A suite that got long without the optimizing compiler keeps it from then on.
         String next = pace.equals("slow") || (pace.equals("quick") && seconds > LONG) ? "slow" : seconds > LONG ? "full" : "quick";
@@ -175,14 +204,28 @@ final class Tests {
         return b.toString();
     }
 
-    private static Process start(Plan plan, List<String> cmd) throws IOException {
+    private static Spare start(Plan plan, List<String> wanted) throws IOException {
+        Path cover = null;
+        List<String> cmd = new ArrayList<>(wanted);
+        for (int i = 0; i < cmd.size(); i++) {
+            Matcher m = COVER.matcher(cmd.get(i));
+            if (!m.matches()) continue;
+            Files.createDirectories(home.resolve("cover"));
+            cover = Files.createTempFile(home.resolve("cover"), "", ".exec");
+            cmd.set(i, m.group(1) + cover + m.group(3));
+        }
         ProcessBuilder b = new ProcessBuilder(cmd).directory(plan.cwd).redirectErrorStream(true);
         b.environment().clear();
         b.environment().putAll(plan.env);
-        return b.start();
+        return new Spare(plan, b.start(), cover);
     }
 
-    private static Process take(Plan plan, List<String> classpath, List<String> known) throws IOException {
+    private static void drop(Spare s) {
+        s.process.destroyForcibly();
+        if (s.cover != null) s.process.onExit().thenRun(() -> { try { Files.deleteIfExists(s.cover); } catch (IOException e) { /* a stray empty file */ } });
+    }
+
+    private static Spare take(Plan plan, List<String> classpath, List<String> known) throws IOException {
         Spare s;
         synchronized (SPARES) { s = SPARES.remove(plan.key); }
         if (s == null || !s.process.isAlive()) return null;
@@ -195,30 +238,30 @@ final class Tests {
                 for (Path f : (Iterable<Path>) walk::iterator) {
                     String n = dir.relativize(f).toString();
                     if (n.endsWith(".class") && names.contains(n.substring(0, n.length() - 6).replace(File.separatorChar, '.'))) {
-                        s.process.destroyForcibly();
+                        drop(s);
                         return null;
                     }
                 }
             }
         }
-        return s.process;
+        return s;
     }
 
     /** Called when no build is running, so that spares never slow one down. */
     static void refill() {
         synchronized (SPARES) {
-            for (Plan plan : WANTED.values()) {
-                // A debugger or an agent must see a JVM started for it.
-                if (plan.command.stream().anyMatch(a -> a.startsWith("-agent") || a.startsWith("-javaagent") || a.startsWith("-Xrunjdwp") || a.startsWith("-Xdebug"))) continue;
+            // Only the last ones asked for: starting others just to stop them helps nobody.
+            var plans = WANTED.values().stream().filter(p -> !spied(p)).toList();
+            for (Plan plan : plans.subList(Math.max(0, plans.size() - LIMIT), plans.size())) {
                 Spare old = SPARES.remove(plan.key);
                 if (old != null && old.process.isAlive()) { SPARES.put(plan.key, old); continue; }
                 // Another classpath or setting for the same module: the older spare is no use any more.
-                SPARES.values().removeIf(s -> { if (!s.plan.cwd.equals(plan.cwd)) return false; s.process.destroyForcibly(); return true; });
-                try { SPARES.put(plan.key, new Spare(plan, start(plan, plan.command))); } catch (IOException e) { System.err.println("spare: " + e); }
+                SPARES.values().removeIf(s -> { if (!s.plan.cwd.equals(plan.cwd)) return false; drop(s); return true; });
+                try { SPARES.put(plan.key, start(plan, plan.command)); } catch (IOException e) { System.err.println("spare: " + e); }
             }
             WANTED.clear();
             var it = SPARES.values().iterator();
-            for (int extra = SPARES.size() - limit(); extra > 0; extra--) { it.next().process.destroyForcibly(); it.remove(); }
+            for (int extra = SPARES.size() - LIMIT; extra > 0; extra--) { drop(it.next()); it.remove(); }
         }
     }
 

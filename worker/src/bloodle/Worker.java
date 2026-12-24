@@ -1,6 +1,7 @@
 package bloodle;
 
 import java.io.*;
+import java.lang.management.ManagementFactory;
 import java.net.*;
 import java.nio.channels.*;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +17,27 @@ public final class Worker {
     private static final Map<String, BiFunction<Map<String, List<String>>, Consumer<String>, String>> KOTLIN = new ConcurrentHashMap<>();
     private static Path driverJar;
 
+    /** After this long without a build, memory goes back to the system. */
+    private static final long QUIET = 8000;
+
+    /** After this long, JVMs kept ready for tests go too. */
+    private static final long REST = 600_000;
+
+    /** The compiler leaves a gigabyte of garbage and needs 40 MB of it. Its compiled code stays, so the next build is as fast. */
+    private static void tidy() {
+        var vm = ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
+        try {
+            vm.setVMOption("MinHeapFreeRatio", "10");
+            vm.setVMOption("MaxHeapFreeRatio", "20");
+            System.gc();
+            // During a build, a heap that shrinks only has to grow again.
+            vm.setVMOption("MaxHeapFreeRatio", "100");
+            vm.setVMOption("MinHeapFreeRatio", "40");
+        } catch (IllegalArgumentException e) {
+            System.err.println("heap: " + e.getMessage());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Path socket = Path.of(args[0]);
         driverJar = Path.of(args[1]);
@@ -23,14 +45,24 @@ public final class Worker {
         long idleMillis = Long.parseLong(args[2]) * 1000;
         Files.createDirectories(socket.getParent(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         Files.deleteIfExists(socket);
-        AtomicLong lastUse = new AtomicLong(System.currentTimeMillis());
-        AtomicInteger busy = new AtomicInteger();
+        AtomicLong lastUse = LAST_USE;
+        AtomicInteger busy = BUSY;
+        lastUse.set(System.currentTimeMillis());
         ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
         server.bind(UnixDomainSocketAddress.of(socket));
         Files.setPosixFilePermissions(socket, PosixFilePermissions.fromString("rw-------"));
         Thread reaper = new Thread(() -> {
+            long tidied = lastUse.get();
+            boolean resting = false;
             while (true) {
-                try { Thread.sleep(Math.min(idleMillis, 5000)); } catch (InterruptedException e) { return; }
+                try { Thread.sleep(Math.min(idleMillis, 1000)); } catch (InterruptedException e) { return; }
+                long used = lastUse.get();
+                if (busy.get() == 0 && used != tidied && System.currentTimeMillis() - used > QUIET) {
+                    tidied = used;
+                    tidy();
+                }
+                if (busy.get() == 0 && !resting && System.currentTimeMillis() - used > REST) { resting = true; Tests.rest(); Detekt.rest(); }
+                if (System.currentTimeMillis() - used < REST) resting = false;
                 if (busy.get() == 0 && System.currentTimeMillis() - lastUse.get() > idleMillis) {
                     try { Files.deleteIfExists(socket); } catch (IOException ignored) { }
                     System.exit(0);
@@ -109,6 +141,11 @@ public final class Worker {
             case "snapshot" -> snapshot(req, log);
             case "test" -> Tests.run(req, log);
             case "ksp" -> Ksp.run(req, log);
+            case "kapt" -> Kapt.run(req, log).equals("ok") ? snapshot(req, log) : "failed";
+            case "kaptdone" -> { Kapt.done(req); yield snapshot(req, log); }
+            case "coverage" -> Coverage.run(req, log);
+            case "detekt" -> Detekt.run(req, log);
+            case "ktlint" -> Ktlint.run(req, log);
             case "adopt" -> { warm(req); yield snapshot(req, log); }
             case "gradle" -> GradleTasks.run(req, log);
             case "archive" -> Archives.later(req);
@@ -117,13 +154,27 @@ public final class Worker {
         };
     }
 
+    private static final AtomicLong LAST_USE = new AtomicLong();
+    private static final AtomicInteger BUSY = new AtomicInteger();
+
+    /** Runs something nobody waits for. It counts as work: memory is only given back once it is over. */
+    static void aside(Runnable work) {
+        BUSY.incrementAndGet();
+        Thread t = new Thread(() -> {
+            try { work.run(); } finally { LAST_USE.set(System.currentTimeMillis()); BUSY.decrementAndGet(); }
+        }, "aside");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
     /** Kotlin compilers that have compiled something, and so are fast. */
     private static final Set<String> WARM = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** After a build Gradle did, compiles one module for nothing, so that the first edit meets a warm compiler. */
     private static void warm(Request req) {
         if (!WARM.add(String.join("\n", req.all("compiler")))) return;
-        Thread t = new Thread(() -> {
+        aside(() -> {
             Path dir = null;
             try {
                 dir = Files.createTempDirectory("bloodle-warm");
@@ -137,10 +188,7 @@ public final class Worker {
             } finally {
                 try { if (dir != null) JavaCompiler.deleteTree(dir); } catch (IOException e) { /* a temporary folder */ }
             }
-        }, "warm");
-        t.setDaemon(true);
-        t.setPriority(Thread.MIN_PRIORITY);
-        t.start();
+        });
     }
 
     /** Each Kotlin version gets its own class loader, so projects on different versions can share a worker. */

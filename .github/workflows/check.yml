@@ -1,0 +1,66 @@
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: macos-15, target: '' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      BLOOD_TARGET: ${{ matrix.target }}
+      BLOOD_CPU: ${{ matrix.target != '' && 'generic' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          # The last one is the default.
+          java-version: |
+            25
+            21
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy clang lld gcc git musl-dev
+      - name: Blood
+        run: |
+          [ -n "$BLOOD_CPU" ] || unset BLOOD_CPU
+          sh ci/blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: build
+        run: |
+          [ -n "$BLOOD_CPU" ] || unset BLOOD_CPU
+          [ -z "$BLOOD_TARGET" ] || export BLOOD_CC="$PWD/ci/musl-cc.sh"
+          (cd engine && blood pkg fetch)
+          ./build.sh
+          file dist/bin/bloodle
+      - name: unit tests
+        run: cd engine && env -u BLOOD_CPU -u BLOOD_TARGET blood test
+      - name: against Gradle, Java 21
+        run: |
+          mkdir -p "$RUNNER_TEMP/w"
+          # The scenarios run Gradle offline.
+          cp -R fixtures/multi "$RUNNER_TEMP/prime" && (cd "$RUNNER_TEMP/prime" && ./gradlew --console=plain -q build && ./gradlew --stop)
+          sh ci/check.sh refusals "$RUNNER_TEMP/w"
+          sh ci/check.sh scenarios "$RUNNER_TEMP/w" 1
+          sh ci/check.sh scenarios "$RUNNER_TEMP/w" 2
+          sh ci/check.sh spring "$RUNNER_TEMP/w" java3 multi
+          sh ci/check.sh clean "$RUNNER_TEMP/w"
+      - name: test JVMs, Java 21
+        run: |
+          sh ci/check.sh closing "$RUNNER_TEMP/w"
+          sh ci/check.sh isolation "$RUNNER_TEMP/w"
+      - name: test JVMs, Java 25
+        run: |
+          export JAVA_HOME="${JAVA_HOME_25_X64:-$JAVA_HOME_25_ARM64}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sh ci/check.sh closing "$RUNNER_TEMP/w"
+          sh ci/check.sh isolation "$RUNNER_TEMP/w"

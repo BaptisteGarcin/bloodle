@@ -31,6 +31,15 @@ pub enum Job {
     Other,
     KspMain,
     KspTest,
+    KaptStubs,
+    KaptTestStubs,
+    KaptMain,
+    KaptTest,
+    /// Done here when nothing stands in the way, by Gradle otherwise.
+    Coverage,
+    Lint,
+    LintReport,
+    Detekt,
 }
 
 pub struct Task {
@@ -38,19 +47,60 @@ pub struct Task {
     module: u64,
     job: Job,
     needs_tasks: Vec<u64> = [],
+    /// Of those, the ones it follows even if they failed (`finalizedBy`).
+    closes: Vec<u64> = [],
     /// For `Other`: what it reads and writes. Without outputs it always runs.
     reads: Vec<str> = [],
     writes: Vec<str> = [],
+    /// For a test task left to Gradle: nothing to do while these folders hold no file.
+    sources: Vec<str> = [],
     ksp: KspCall = KspCall {},
+    own: OwnCall = OwnCall {},
+    /// For `Test` tasks a model describes. Otherwise the module's own settings count.
+    call: Option<TestCall> = .None,
+    /// Gradle has `doFirst` actions to run before this task.
+    first: bool = false,
+    /// Those only set values: once is enough for as long as the model holds.
+    steady: bool = false,
+    /// Files those read.
+    first_reads: Vec<str> = [],
 }
 
-/// One KSP run: `sets` are `name=value` pairs for its configuration.
-pub struct KspCall { sets: Vec<str> = [], tool: Vec<str> = [], processors: Vec<str> = [], sources: Vec<str> = [], outputs: Vec<str> = [], classes: str = "" }
+/// One test run: its JVM, classpath and JUnit options.
+pub struct TestCall {
+    name: str = "test",
+    jdk: str = "",
+    args: Vec<str> = [],
+    assertions: bool = true,
+    env: Vec<str> = [],
+    /// `tag\t+fast`, `engine\t-legacy`.
+    options: Vec<str> = [],
+    modules: Vec<u64> = [],
+    jars: Vec<str> = [],
+    /// Folder of the HTML report: the usual one, or none.
+    html: str = "usual",
+    /// Written by the JVM besides the reports: coverage data. Deleted first.
+    extra: Vec<str> = [],
+}
+
+/// A coverage report or a ktlint check. `files`: coverage data, or what the last check found. `folders` hold what is read, `flat` ones only at their top.
+pub struct OwnCall { sets: Vec<str> = [], tool: Vec<str> = [], files: Vec<str> = [], folders: Vec<str> = [], flat: Vec<str> = [], config: Vec<str> = [] }
+
+/// One KSP run: `sets` are `name=value` pairs for its configuration. For kapt, `kind:name=value`; for its stubs, compiler arguments, and `classes` is their folder.
+pub struct KspCall { sets: Vec<str> = [], tool: Vec<str> = [], processors: Vec<str> = [], sources: Vec<str> = [], outputs: Vec<str> = [], classes: str = "", jdk: str = "" }
 
 /// A module with every path and classpath worked out.
 pub struct Plan {
     module: Module,
     build_dir: str,
+    /// Kapt runs here, and may leave classes and resources of its own.
+    kapt: bool = false,
+    kapt_test: bool = false,
+    /// For a source set of its own (`integrationTest`): its name. The plan then holds that set where others hold `main`, and no tests' folder.
+    set: str = "",
+    /// Modules whose `internal` declarations each compile may use, besides a test's own module.
+    friends: Vec<u64> = [],
+    test_friends: Vec<u64> = [],
     kotlin_main: Vec<str> = [],
     java_main: Vec<str> = [],
     kotlin_test: Vec<str> = [],
@@ -93,11 +143,15 @@ pub struct Plan {
     kotlin_test_name: str = "",
     test_jdk: str = "",
     test_assertions: bool = true,
+    /// How `bootRun` starts, when a model says it.
+    boot_args: Vec<str> = [],
+    boot_env: Vec<str> = [],
+    boot_app_args: Vec<str> = [],
     /// `NAME=value`, over the caller's environment.
     test_env: Vec<str> = [],
 }
 
-const JOBS: [(str, Job); 24] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest)]
+const JOBS: [(str, Job); 28] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest)]
 
 pub fn job_named(name: str) -> Option<Job> {
     for j in JOBS { if j.0 == name { return .Some(j.1) } }
@@ -111,7 +165,7 @@ fn job_name(job: Job) -> str {
 
 fn has_job(p: Plan, job: Job) -> bool {
     match job {
-        .KspMain | .KspTest | .Group | .Other => false,
+        .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Coverage | .Lint | .LintReport | .Detekt => false,
         .KotlinMain | .KotlinTest => p.module.kotlin != "",
         .Scripts | .DistZip | .DistTar | .Install | .Run => p.module.application,
         .MainName | .BootRun => p.module.boot != "",
@@ -404,6 +458,58 @@ fn jdk_level(jdk: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Unsu
 }
 
 /// A JDK of exactly `want`, or the one Gradle itself would run on when `want` is 0.
+/// Every JDK found on this machine, the caller's own first.
+fn installed_jdks() -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    if std.sys.Env.var_non_empty("JAVA_HOME") is .Some(j) { out.push(j) }
+    // Set by build servers: JAVA_HOME_25_X64, JDK_25.
+    for v in std.sys.Env.vars() { if v.0.starts_with("JAVA_HOME_") || v.0.starts_with("JDK_") { out.push(v.1.clone()) } }
+    let user = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
+    let gradle = std.sys.Env.var_non_empty("GRADLE_USER_HOME") ?? "$user/.gradle"
+    let sdkman = std.sys.Env.var_non_empty("SDKMAN_DIR") ?? "$user/.sdkman"
+    for dir in ["$user/Library/Java/JavaVirtualMachines", "/Library/Java/JavaVirtualMachines", "/usr/lib/jvm", "/opt/java", "$sdkman/candidates/java", "$gradle/jdks", "$user/.jdks", "$user/.asdf/installs/java", "$user/.local/share/mise/installs/java"] {
+        if !std.sys.Fs.exists(dir)? { continue }
+        let names: Vec<str> = []
+        for e in std.sys.Fs.list(dir) catch { _ => [] } { names.push(e.name.clone()) }
+        names.sort()
+        for n in names { out.push("$dir/$n/Contents/Home"); out.push("$dir/$n") }
+    }
+    // A container often has one JDK, on the PATH only.
+    for d in (std.sys.Env.var_non_empty("PATH") ?? "").split(":") {
+        if d == "" || d == "/usr/bin" && std.sys.Fs.exists("/usr/libexec/java_home")? { continue }
+        if std.sys.Fs.exists("$d/javac")? {
+            let real = std.sys.Fs.resolve("$d/javac") catch { _ => continue }
+            out.push(std.path.parent(std.path.parent(real) ?? "/") ?? "/")
+        }
+    }
+    out
+}
+
+fn usable_level(jdk: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$jdk/bin/javac")? { return 0 }
+    jdk_level(jdk) catch { Unsupported { .. } => 0, _ => ? }
+}
+
+/// The JDK for the worker, which must know every Java version it compiles for: a project's own when newer than 21.
+pub fn worker_jdk(plans: Vec<Plan>, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Unsupported } {
+    if std.sys.Env.var_non_empty("BLOODLE_JAVA_HOME") is .Some(j) { return j }
+    let best = ""
+    let top: u64 = 0
+    let asked: u64 = 0
+    for p in plans {
+        if p.level > asked { asked = p.level }
+        if p.jdk == "" || p.jdk == best { continue }
+        let l = usable_level(p.jdk)?
+        if l > top { top = l; best = p.jdk.clone() }
+    }
+    if top > 21 { return best }
+    let usual = find_jdk(21, home) catch { Unsupported { .. } => "", _ => ? }
+    if usual != "" { return usual }
+    if top >= 17 && top >= asked { return best }
+    for j in installed_jdks()? { if usable_level(j)? >= 17 && usable_level(j)? >= asked { return j.clone() } }
+    fail Unsupported { what: "no JDK 17 or later found for bloodle itself" }
+}
+
 pub fn find_jdk(want: u64, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Unsupported } {
     let env = std.sys.Env.var_non_empty("JAVA_HOME") ?? ""
     let memo = "$home/jdks/${digest("$want $env ${std.sys.Env.var_non_empty("PATH") ?? ""}")}"
@@ -427,9 +533,11 @@ pub fn find_jdk(want: u64, home: str) -> str needs { std.sys.Fs, std.sys.Process
         let out = std.sys.Process.run_status(cmd)?
         for line in out.stderr.lines() { if line.trim().starts_with("java.home = ") { candidates.push(line.trim()[12..].clone()) } }
     }
+    if want > 0 { for j in installed_jdks()? { candidates.push(j.clone()) } }
     for c in candidates {
-        if !std.sys.Fs.exists("$c/bin/javac")? { continue }
-        if want == 0 || jdk_level(c)? == want {
+        let level = usable_level(c)?
+        if level == 0 { continue }
+        if want == 0 || level == want {
             std.sys.Fs.make_dir_all("$home/jdks")?
             std.sys.Fs.write_atomic(memo, std.bytes.of_str(c))?
             return c.clone()

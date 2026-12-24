@@ -41,11 +41,14 @@ public final class Driver implements BiFunction<Map<String, List<String>>, Consu
         var config = service.makeJvmCompilationConfiguration().useLogger(new Log(log));
         File cache = new File(one(req, "cache"));
         cache.mkdirs();
+        // Kapt's stubs are an output next to the classes.
+        List<File> outputs = new ArrayList<>(files(req, "out"));
+        outputs.add(cache);
         boolean full = one(req, "full").equals("true");
         var ic = config.makeClasspathSnapshotBasedIncrementalCompilationConfiguration()
             .setRootProjectDir(new File(one(req, "root")))
             .setBuildDir(cache.getParentFile())
-            .useOutputDirs(List.of(new File(one(req, "out")), cache))
+            .useOutputDirs(outputs)
             .usePreciseCompilationResultsBackup(true)
             .keepIncrementalCompilationCachesInMemory(true)
             .forceNonIncrementalMode(full);

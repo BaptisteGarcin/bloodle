@@ -3,7 +3,7 @@
 namespace bloodle
 
 @derive(std.Json)
-struct ModelFile { path: str, size: u64 = 0, hash: str = "" }
+struct ModelFile { path: str, size: u64 = 0, hash: str = "", first: bool = false }
 
 @derive(std.Json)
 struct ModelEnv { name: str, value: str = "" }
@@ -20,6 +20,7 @@ struct ModelModule {
     boot: str = "",
     kotlin: str = "",
     compiler: Vec<str> = [],
+    set: str = "",
 }
 
 /// Every task's own settings side by side; each kind fills only some.
@@ -39,6 +40,7 @@ struct ModelData {
     options: Vec<str> = [],
     ea: bool = true,
     env: Vec<str> = [],
+    friends: Vec<str> = [],
     file: str = "",
     loader: str = "",
     attributes: Vec<Vec<str>> = [],
@@ -56,8 +58,11 @@ struct ModelTask {
     data: ModelData,
     inputs: Vec<str> = [],
     outputs: Vec<str> = [],
-    after: Vec<str> = [],
+    after: Vec<str> = [], closes: Vec<str> = [],
     interactive: bool = false,
+    first: bool = false,
+    steady: bool = false,
+    read: Vec<str> = [],
 }
 
 @derive(std.Json)
@@ -96,6 +101,21 @@ fn touched(paths: Vec<str>, since: i64, builds: Vec<str>) -> bool needs { std.sy
     false
 }
 
+/// Files a `doFirst` or `doLast` action wrote next to a build script during that build are results, not settings.
+/// Scripts themselves always count.
+fn note_written(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let m = std.json.decode_bytes<Model>(std.sys.Fs.read(path)?) catch { _ => return }
+    let first = false
+    for t in m.tasks { if t.first || t.id.contains(":bloodleLast_") { first = true } }
+    if !first { return }
+    let out = ""
+    for f in m.files {
+        if f.hash == "" || !f.first || f.path.ends_with(".gradle") || f.path.ends_with(".kts") || f.path.ends_with(".toml") || f.path.ends_with(".properties") { continue }
+        if !std.sys.Fs.exists(f.path)? || std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(f.path)?)) != f.hash { out.push("${f.path}\n") }
+    }
+    if out != "" { std.sys.Fs.write_atomic("$path.written", std.bytes.of_str(out))? } else if std.sys.Fs.exists("$path.written")? { std.sys.Fs.remove("$path.written")? }
+}
+
 /// The saved description, if nothing it was made from has changed.
 fn read_model(path: str) -> Option<Model> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(path)? { return .None }
@@ -103,7 +123,10 @@ fn read_model(path: str) -> Option<Model> needs { std.sys.Fs, std.sys.Env, std.s
     if std.sys.Clock.wall().ns - made > MODEL_LIFE { return .None }
     let m = std.json.decode_bytes<Model>(std.sys.Fs.read(path)?) catch { _ => return .None }
     for e in m.env { if (std.sys.Env.var_non_empty(e.name) ?? "") != e.value { return .None } }
+    let written: Set<str> = Set.new()
+    if std.sys.Fs.exists("$path.written")? { for l in (std.sys.Fs.read_text("$path.written") catch { _ => "" }).lines() { let _ = written.insert(l.clone()) } }
     for f in m.files {
+        if written.contains(f.path) { continue }
         let there = std.sys.Fs.exists(f.path)?
         if f.hash == "" { if there { return .None }; continue }
         if !there { return .None }
@@ -138,7 +161,29 @@ fn kotlin_task_args(d: ModelData) -> Vec<str> {
 fn kind_job(kind: str) -> Job {
     if kind == "group" { return .Group }
     if kind == "other" { return .Other }
+    if kind == "coverage" { return .Coverage }
+    if kind == "lint" { return .Lint }
+    if kind == "lintReport" { return .LintReport }
+    if kind == "detekt" { return .Detekt }
     job_named(kind) ?? Job.Other
+}
+
+/// What bloodle may do itself but Gradle can take over.
+fn apart(job: Job) -> bool { job == Job.Coverage || job == Job.Lint || job == Job.LintReport || job == Job.Detekt }
+
+fn test_call(d: ModelData, used: Vec<u64>) -> TestCall {
+    TestCall { name: d.file.clone(), jdk: d.jdk.clone(), args: d.args.clone(), assertions: d.ea, env: d.env.clone(), options: d.options.clone(), modules: used.clone(), jars: d.jars.clone(), extra: d.outputs.clone(), html: d.main_class.clone() }
+}
+
+fn boot_call(mut p: Plan, d: ModelData, used: Vec<u64>) {
+    p.jdk = d.jdk.clone()
+    p.runtime_modules = used.clone()
+    p.dev_jars = d.jars.clone()
+    if p.runtime_jars.len() == 0 { p.runtime_jars = d.jars.clone() }
+    p.boot_args = d.args.clone()
+    if d.ea { p.boot_args.push("-ea") }
+    p.boot_env = d.env.clone()
+    p.boot_app_args = d.call.clone()
 }
 
 /// Turns the description into the plans and tasks bloodle runs for builds it reads itself.
@@ -154,7 +199,7 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         module.java = true
         if x.kotlin != "" && !x.kotlin.starts_with("2.") { fail Unsupported { what: "Kotlin ${x.kotlin}" } }
         if x.kotlin != "" && x.compiler.len() == 0 { fail Unsupported { what: "${x.path}: no Kotlin build tools" } }
-        let p = Plan { module, build_dir: x.build.clone() }
+        let p = Plan { module, build_dir: x.build.clone(), set: x.set.clone() }
         p.compiler = x.compiler.clone()
         plans.push(move p)
     }
@@ -174,21 +219,33 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         match job {
             .JavaMain => { same_level(mut plans[at], d.level)?; plans[at].jdk = d.jdk.clone(); plans[at].java_dirs = d.java_dirs.clone(); plans[at].java_args = d.args.clone(); plans[at].processors = d.processors.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
             .JavaTest => { same_level(mut plans[at], d.level)?; plans[at].jdk = d.jdk.clone(); plans[at].java_test_dirs = d.java_dirs.clone(); plans[at].java_test_args = d.args.clone(); plans[at].test_processors = d.processors.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
-            .KotlinMain => { same_level(mut plans[at], d.level)?; plans[at].kotlin_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_args = kotlin_task_args(d); plans[at].kotlin_name = d.module_name.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
-            .KotlinTest => { same_level(mut plans[at], d.level)?; plans[at].kotlin_test_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_test_args = kotlin_task_args(d); plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
+            .KotlinMain => { same_level(mut plans[at], d.level)?; plans[at].kotlin_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_args = kotlin_task_args(d); plans[at].kotlin_name = d.module_name.clone(); plans[at].friends = module_indexes(m, d.friends); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
+            .KotlinTest => { same_level(mut plans[at], d.level)?; plans[at].kotlin_test_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_test_args = kotlin_task_args(d); plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_friends = module_indexes(m, d.friends); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
+            .KaptStubs => { same_level(mut plans[at], d.level)?; plans[at].kotlin_name = d.module_name.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
+            .KaptTestStubs => { same_level(mut plans[at], d.level)?; plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
+            .KaptMain => { plans[at].kapt = true; if plans[at].jdk == "" { plans[at].jdk = d.jdk.clone() } },
+            .KaptTest => { plans[at].kapt_test = true; if plans[at].jdk == "" { plans[at].jdk = d.jdk.clone() } },
             .Resources => plans[at].resource_dirs = d.dirs.clone(),
             .TestResources => plans[at].resource_test_dirs = d.dirs.clone(),
-            .Test => { plans[at].test_jdk = d.jdk.clone(); plans[at].module.test_jvm_args = d.args.clone(); plans[at].test_assertions = d.ea; plans[at].test_env = d.env.clone(); plans[at].test_runtime_modules = used; plans[at].test_runtime_jars = d.jars.clone() },
+            .Test => if plans[at].test_jdk == "" { plans[at].test_jdk = d.jdk.clone() },
             .Jar => { plans[at].module.jar_name = d.file.clone(); for a in d.attributes { plans[at].module.manifest.push((a[0].clone(), a[1].clone())) } },
             .MainName => plans[at].module.boot_main = d.main_class.clone(),
             .BootJar => { plans[at].module.boot_jar_name = d.file.clone(); plans[at].loader = d.loader.clone(); plans[at].runtime_modules = used; plans[at].runtime_jars = d.jars.clone(); if plans[at].dev_jars.len() == 0 { plans[at].dev_jars = d.jars.clone() } },
-            .BootRun => { plans[at].jdk = d.jdk.clone(); plans[at].runtime_modules = used; plans[at].dev_jars = d.jars.clone(); if plans[at].runtime_jars.len() == 0 { plans[at].runtime_jars = d.jars.clone() } },
+            .BootRun => boot_call(mut plans[at], d, used),
             _ => {},
         }
         let made = Task { id: t.id.clone(), module: at, job }
         for a in t.after { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.needs_tasks.push(i) } } }
-        if job == Job.Other { made.reads = t.inputs.clone(); made.writes = t.outputs.clone() }
+        for a in t.closes { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.closes.push(i) } } }
+        if apart(job) { made.reads = t.inputs.clone(); made.writes = t.outputs.clone(); made.own = OwnCall { sets: d.call.clone(), tool: d.plugins.clone(), files: d.outputs.clone(), folders: d.dirs.clone(), flat: d.java_dirs.clone(), config: d.jars.clone() } }
+        if job == Job.Other { made.reads = t.inputs.clone(); made.writes = t.outputs.clone(); made.sources = d.dirs.clone() }
+        made.first = t.first
+        made.steady = t.steady
+        made.first_reads = t.read.clone()
+        if job == Job.Test { made.call = .Some(test_call(d, module_indexes(m, d.modules))) }
         if job == Job.KspMain || job == Job.KspTest { made.ksp = KspCall { sets: d.call.clone(), tool: d.plugins.clone(), processors: d.processors.clone(), sources: d.dirs.clone(), outputs: d.outputs.clone(), classes: d.main_class.clone() } }
+        if job == Job.KaptStubs || job == Job.KaptTestStubs { made.ksp = KspCall { sets: kotlin_task_args(d), sources: d.kotlin_dirs.clone(), outputs: d.outputs.clone(), classes: d.main_class.clone() } }
+        if job == Job.KaptMain || job == Job.KaptTest { made.ksp = KspCall { sets: d.call.clone(), tool: d.plugins.clone(), processors: d.processors.clone(), sources: d.dirs.clone(), outputs: d.outputs.clone(), classes: d.main_class.clone(), jdk: d.jdk.clone() } }
         tasks.push(move made)
     }
     if !known { fail Unsupported { what: "nothing here bloodle would do faster" } }
@@ -199,7 +256,6 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
     }
     for p in mut plans {
         if p.jdk == "" { p.jdk = p.test_jdk.clone() }
-        if p.level > 21 { fail Unsupported { what: "Java ${p.level}" } }
         list_sources(mut p)?
     }
     for p in plans {

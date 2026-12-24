@@ -219,10 +219,12 @@ fn fetch(mut r: Repo, paths: Vec<str>) needs { std.sys.Fs, std.sys.Process } fai
         }
         let list = "$dir/list"
         std.sys.write_text(list, conf)?
-        let cmd = std.sys.command("/usr/bin/curl")
+        let cmd = std.sys.command(if std.sys.Fs.exists("/usr/bin/curl")? { "/usr/bin/curl" } else { "curl" })
         for a in ["-q", "-sSL", "--fail", "--parallel", "--parallel-max", "16", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "20", "--max-time", "600", "--config"] { cmd.args.push(a.clone()) }
         cmd.args.push(list.clone())
-        let _ = std.sys.Process.run_status(cmd)?
+        // Without it, Gradle does the whole build.
+        let ran = try std.sys.Process.run_status(cmd)
+        if ran.is_err() { fail ResolveError { what: "curl is not installed" } }
         let still: Vec<str> = []
         for i in 0..missing.len() {
             let p = missing[i].clone()

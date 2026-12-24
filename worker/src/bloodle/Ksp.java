@@ -6,22 +6,29 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /** Runs KSP 2 in this JVM. Everything goes through reflection: each project brings its own version. */
 final class Ksp {
-    private static final Map<String, ClassLoader> LOADERS = new ConcurrentHashMap<>();
+    private record Loaded(String stamp, ClassLoader loader) {}
+    private static final Map<String, Loaded> LOADERS = new HashMap<>();
     private static final String API = "com.google.devtools.ksp.processing.";
 
-    private static ClassLoader loader(List<String> jars, ClassLoader parent) {
-        StringBuilder key = new StringBuilder(parent == null ? "" : System.identityHashCode(parent) + "\n");
-        for (String j : jars) { File f = new File(j); key.append(j).append(' ').append(f.length()).append(' ').append(f.lastModified()).append('\n'); }
-        return LOADERS.computeIfAbsent(key.toString(), k -> {
-            URL[] urls = jars.stream().map(j -> { try { return Path.of(j).toUri().toURL(); } catch (IOException e) { throw new UncheckedIOException(e); } }).toArray(URL[]::new);
-            return new URLClassLoader(urls, parent == null ? ClassLoader.getPlatformClassLoader() : parent);
-        });
+    /** A processor of the same build gets a new jar with each edit: the classes of the one before are let go. */
+    static synchronized ClassLoader loader(List<String> jars, ClassLoader parent) {
+        String owner = parent == null ? "" : System.identityHashCode(parent) + "\n", paths = owner + String.join("\n", jars);
+        StringBuilder stamp = new StringBuilder();
+        for (String j : jars) { File f = new File(j); stamp.append(f.length()).append(' ').append(f.lastModified()).append('\n'); }
+        Loaded had = LOADERS.get(paths);
+        if (had != null && had.stamp.contentEquals(stamp)) return had.loader;
+        URL[] urls = jars.stream().map(j -> { try { return Path.of(j).toUri().toURL(); } catch (IOException e) { throw new UncheckedIOException(e); } }).toArray(URL[]::new);
+        ClassLoader made = new URLClassLoader(urls, parent == null ? ClassLoader.getPlatformClassLoader() : parent);
+        LOADERS.put(paths, new Loaded(stamp.toString(), made));
+        return made;
     }
+
+    /** Lets go of a tool no longer used. */
+    static synchronized void forget(List<String> jars) { LOADERS.remove(String.join("\n", jars)); }
 
     static String run(Request req, Consumer<String> log) throws Exception {
         ClassLoader tool = loader(req.all("tool"), null), processors = loader(req.all("processor"), tool);

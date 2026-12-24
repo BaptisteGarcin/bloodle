@@ -21,7 +21,7 @@ C['house']=(dict(F,**{'house/settings.gradle.kts':'rootProject.name = "house"\n'
 def one(name):
     F,o,n=C[name]; S=X.S; g,b=f'{S}/pr-{name}-g',f'{S}/pr-{name}-b'; out=[]
     for d in g,b: X.put(d,F); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
-    def step(label,edit=None,alone=name!='kapt'):
+    def step(label,edit=None,alone=True):
         if edit:
             for d in g,b: p=d+'/'+(edit[2] if len(edit)>2 else 'src/main/kotlin/A.kt'); t=open(p).read(); assert edit[0] in t; open(p,'w').write(t.replace(*edit[:2]))
         time.sleep(2); t=time.time(); G=subprocess.run([g+'/gradlew','--console=plain','build'],cwd=g,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,'build'],cwd=b,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True); t2=time.time(); bad=[]

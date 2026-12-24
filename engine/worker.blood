@@ -16,10 +16,11 @@ fn Request.add(mut r: Request, key: str, value: str) {
 
 fn Request.add_all(mut r: Request, key: str, values: Vec<str>) { for v in values { r.add(key, v) } }
 
-pub struct Tools { home: str, lib: str, jdk: str }
+/// `heap`: megabytes the worker may use.
+pub struct Tools { home: str, lib: str, jdk: str, heap: u64 }
 
 fn Tools.socket(t: Tools) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let id = t.jdk.clone()
+    let id = "${t.jdk} ${t.heap}"
     for j in ["worker", "driver"] {
         let st = std.sys.Fs.stat("${t.lib}/$j.jar")?
         id.push(" ${t.lib}/$j.jar ${st.len} ${st.modified.ns}")
@@ -30,6 +31,8 @@ fn Tools.socket(t: Tools) -> str needs { std.sys.Fs } fails { std.sys.IoError } 
 /// Connects to the worker, starting one if none answers. A lock keeps two builds from starting two.
 fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let socket = t.socket()?
+    // The system's limit for a socket's path: 103 bytes on macOS, 107 on Linux.
+    if socket.len() > 103 { fail std.sys.IoError { kind: .Invalid, path: "BLOODLE_HOME is too long: $socket" } }
     let first = try std.sys.Unix.connect(socket)
     match move first {
         .Ok(fd) => return move fd,
@@ -52,13 +55,56 @@ fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net,
             .Err(_) => std.sys.Clock.sleep(std.time.millis(25)),
         }
     }
-    fail std.sys.IoError { kind: .TimedOut, path: "bloodle worker" }
+    let said = std.sys.Fs.read_text("$socket.log") catch { _ => "" }
+    fail std.sys.IoError { kind: .TimedOut, path: "the worker did not start on ${t.jdk}\n${said.trim()}" }
 }
+
+/// Projects that ran out of memory once get more from then on.
+pub fn roomy_mark(home: str, root: str) -> str { "$home/roomy/${digest(root)}" }
+
+/// Megabytes for the worker's heap. A project that gives Gradle more than its usual 512 MB needs more here too. Never
+/// over half of a small machine or container.
+pub fn worker_heap(home: str, root: str, user_home: str) -> u64 needs { std.sys.Fs } {
+    let heap: u64 = LEAN
+    if std.sys.Fs.exists(roomy_mark(home, root)) catch { _ => false } { heap = 2048 }
+    for file in ["$user_home/gradle.properties", "$root/gradle.properties"] {
+        let text = std.sys.Fs.read_text(file) catch { _ => "" }
+        for line in text.lines() {
+            if !line.contains("jvmargs") || line.trim().starts_with("#") { continue }
+            let parts = line.split("-Xmx")
+            if parts.len() < 2 { continue }
+            let size = parts[1].split(" ")[0].clone().replace("G", "g").replace("M", "m")
+            let n = std.num.parse_u64(size.clone().replace("g", "").replace("m", "").trim()) ?? 0
+            if size.contains("g") { n *= 1024 }
+            if n > LEAN { heap = 2048 }
+        }
+    }
+    let meminfo = std.sys.Fs.read_text("/proc/meminfo") catch { _ => "" }
+    for line in meminfo.lines() {
+        if !line.starts_with("MemTotal:") { continue }
+        let size = line.clone().replace("MemTotal:", "").replace("kB", "")
+        let kb = std.num.parse_u64(size.trim()) ?? 0
+        if kb > 0 && kb / 2048 < heap { heap = kb / 2048 }
+    }
+    for f in ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"] {
+        let text = std.sys.Fs.read_text(f) catch { _ => "" }
+        let bytes = std.num.parse_u64(text.trim()) ?? 0
+        if bytes > 0 && bytes / 2_097_152 < heap { heap = bytes / 2_097_152 }
+    }
+    if heap < 384 { 384 } else { heap }
+}
+
+const LEAN: u64 = 768
 
 fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("${t.jdk}/bin/java")
+    // G1 gives memory back between builds. Pauses may be long, as nobody waits on one, and marking in the background
+    // only takes time from the compiler: what it would find is dead anyway.
     // On a GraalVM, the classic compiler warms the Kotlin compiler up a third faster than Graal.
-    for a in ["-Xmx2g", "-XX:+UseParallelGC", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:-UseJVMCICompiler", "-Dfile.encoding=UTF-8", "-cp"] { cmd.args.push(a.clone()) }
+    for a in ["-Xmx${t.heap}m", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=1000", "-XX:G1NewSizePercent=30", "-XX:-G1UseAdaptiveIHOP", "-XX:InitiatingHeapOccupancyPercent=90", "-XX:-UseJVMCICompiler", "-Dfile.encoding=UTF-8"] { cmd.args.push(a.clone()) }
+    // Kapt works on the inside of the Java compiler.
+    for p in ["api", "code", "comp", "file", "jvm", "main", "model", "parser", "processing", "tree", "util"] { cmd.args.push("--add-opens=jdk.compiler/com.sun.tools.javac.$p=ALL-UNNAMED") }
+    cmd.args.push("-cp")
     // Not in the project: it may be deleted while the worker lives.
     cmd.cwd = t.home.clone()
     cmd.args.push("${t.lib}/worker.jar")

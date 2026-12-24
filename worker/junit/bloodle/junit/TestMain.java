@@ -21,14 +21,60 @@ public final class TestMain implements TestExecutionListener {
     private final Map<String, Long> started = new HashMap<>();
     private int failures;
 
+    /** What tests print, by class: standard output, then errors. */
+    private final Map<String, StringBuilder[]> printed = new HashMap<>();
+    private volatile String current;
+
+    /** Passes everything on, and keeps what the running class prints for its report. */
+    private final class Tee extends OutputStream {
+        private final PrintStream to;
+        private final int kind;
+        private final ByteArrayOutputStream part = new ByteArrayOutputStream();
+        Tee(PrintStream to, int kind) { this.to = to; this.kind = kind; }
+
+        @Override public synchronized void write(int b) { to.write(b); part.write(b); if (b == '\n') keep(); }
+
+        @Override public synchronized void write(byte[] b, int from, int count) {
+            to.write(b, from, count);
+            part.write(b, from, count);
+            if (count > 0 && b[from + count - 1] == '\n') keep();
+        }
+
+        @Override public void flush() { to.flush(); }
+
+        synchronized void keep() {
+            String type = current;
+            if (type != null && part.size() > 0) synchronized (printed) { said(type)[kind].append(part.toString(java.nio.charset.Charset.defaultCharset())); }
+            part.reset();
+        }
+    }
+
+    private StringBuilder[] said(String type) { return printed.computeIfAbsent(type, k -> new StringBuilder[] {new StringBuilder(), new StringBuilder()}); }
+
+    private Tee[] tees;
+
+    private void listen() {
+        tees = new Tee[] {new Tee(System.out, 0), new Tee(System.err, 1)};
+        System.setOut(new PrintStream(tees[0], true, java.nio.charset.Charset.defaultCharset()));
+        System.setErr(new PrintStream(tees[1], true, java.nio.charset.Charset.defaultCharset()));
+    }
+
+    private void now(TestIdentifier t) {
+        String type = t.getSource().map(s -> s instanceof MethodSource m ? m.getClassName() : sourceName(s)).orElse(null);
+        if (type == null || type.equals(current)) return;
+        for (Tee e : tees) e.keep();
+        current = type;
+    }
+
     public static void main(String[] args) throws Exception {
         // Tests may replace it.
         PrintStream out = System.out;
         String token = "";
         prepare(Path.of(args[0]));
-        Path reports = null;
+        Path reports = null, html = null;
         Set<Path> roots = new LinkedHashSet<>();
         List<String> filters = new ArrayList<>();
+        Map<String, List<String>> options = new HashMap<>();
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
         for (String line; ; ) {
             // The worker is gone, or no longer needs this JVM.
@@ -36,13 +82,23 @@ public final class TestMain implements TestExecutionListener {
             if (line.equals("go")) break;
             String value = line.substring(line.indexOf('\t') + 1);
             if (line.startsWith("reports\t")) reports = Path.of(value);
+            else if (line.startsWith("html\t")) html = Path.of(value);
             else if (line.startsWith("token\t")) token = value;
             else if (line.startsWith("root\t")) roots.add(Path.of(value));
-            else filters.add(value);
+            else if (line.startsWith("filter\t")) filters.add(value);
+            // tag or engine, then + or - and its name.
+            else options.computeIfAbsent(line.substring(0, line.indexOf('\t') + 2), k -> new ArrayList<>()).add(value.substring(1));
         }
         TestMain main = new TestMain();
         var request = LauncherDiscoveryRequestBuilder.request().selectors(DiscoverySelectors.selectClasspathRoots(roots))
             .filters(ClassNameFilter.includeClassNamePatterns(".*"));
+        options.forEach((kind, names) -> request.filters(switch (kind) {
+            case "tag\t+" -> TagFilter.includeTags(names);
+            case "tag\t-" -> TagFilter.excludeTags(names);
+            case "engine\t+" -> EngineFilter.includeEngines(names);
+            case "engine\t-" -> EngineFilter.excludeEngines(names);
+            default -> throw new IllegalArgumentException(kind);
+        }));
         if (!filters.isEmpty()) {
             request.filters((PostDiscoveryFilter) d -> {
                 String id = d.getSource().map(TestMain::sourceName).orElse(null);
@@ -55,8 +111,14 @@ public final class TestMain implements TestExecutionListener {
         Launcher launcher = LauncherFactory.create();
         TestPlan plan = launcher.discover(request.build());
         long count = plan.countTestIdentifiers(TestIdentifier::isTest);
+        PrintStream err = System.err;
+        main.listen();
         launcher.execute(plan, main);
-        main.write(reports);
+        for (Tee e : main.tees) e.keep();
+        // What exit hooks print belongs to no class.
+        main.current = null;
+        main.write(out, reports);
+        if (html != null) Page.write(html, main.pages);
         int code = !filters.isEmpty() && count == 0 && main.suites.isEmpty() ? 3 : main.failures > 0 ? 1 : 0;
         // The result is final here. Exit hooks can take long: Spring Boot stops each test's web server in turn, 2 s each.
         System.out.flush();
@@ -89,7 +151,7 @@ public final class TestMain implements TestExecutionListener {
         return id.matches(prefix + regex + "([.$].*)?");
     }
 
-    @Override public void executionStarted(TestIdentifier t) { synchronized (this) { started.put(t.getUniqueId(), System.nanoTime()); } }
+    @Override public void executionStarted(TestIdentifier t) { now(t); synchronized (this) { started.put(t.getUniqueId(), System.nanoTime()); } }
 
     @Override public void executionSkipped(TestIdentifier t, String reason) { add(t, null, reason); }
 
@@ -113,10 +175,15 @@ public final class TestMain implements TestExecutionListener {
         }
     }
 
-    private void write(Path dir) throws IOException {
+    /** For the HTML report. */
+    record Suite(String name, List<Row> rows, double seconds, String out, String err) {}
+    record Row(String name, double seconds, String state, String trace) {}
+    private final List<Suite> pages = new ArrayList<>();
+
+    private void write(PrintStream out, Path dir) throws IOException {
         int total = suites.values().stream().mapToInt(List::size).sum();
         long skipped = suites.values().stream().flatMap(List::stream).filter(c -> c.skipped != null).count();
-        System.out.println("tests: " + total + " run, " + failures + " failed, " + skipped + " skipped");
+        out.println("tests: " + total + " run, " + failures + " failed, " + skipped + " skipped");
         String host = InetAddress.getLoopbackAddress().getHostName();
         String now = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString().replace("Z", "");
         for (var e : suites.entrySet()) {
@@ -126,22 +193,42 @@ public final class TestMain implements TestExecutionListener {
             x.append(String.format(Locale.ROOT, "<testsuite name=\"%s\" tests=\"%d\" skipped=\"%d\" failures=\"%d\" errors=\"0\" timestamp=\"%s\" hostname=\"%s\" time=\"%.3f\">\n",
                 escape(e.getKey()), cases.size(), cases.stream().filter(c -> c.skipped != null).count(), failed, now, host,
                 cases.stream().mapToDouble(Case::seconds).sum()));
+            x.append("  <properties/>\n");
+            List<Row> rows = new ArrayList<>();
             for (Case c : cases) {
                 x.append(String.format(Locale.ROOT, "  <testcase name=\"%s\" classname=\"%s\" time=\"%.3f\"", escape(c.name), escape(c.type), c.seconds));
                 Throwable t = c.result == null ? null : c.result.getThrowable().orElse(null);
+                String shown = "";
                 if (c.skipped != null) x.append(">\n    <skipped/>\n  </testcase>\n");
                 else if (c.result.getStatus() == TestExecutionResult.Status.FAILED && t != null) {
                     StringWriter trace = new StringWriter();
                     t.printStackTrace(new PrintWriter(trace));
+                    shown = trace.toString();
                     x.append(">\n    <failure message=\"").append(escape(t.toString())).append("\" type=\"").append(escape(t.getClass().getName()))
                         .append("\">").append(escape(trace.toString())).append("</failure>\n  </testcase>\n");
                 } else x.append("/>\n");
+                rows.add(new Row(c.name, c.seconds, c.skipped != null ? "skipped" : shown.isEmpty() ? "passed" : "failed", shown));
             }
+            StringBuilder[] said = said(e.getKey());
+            x.append("  <system-out><![CDATA[").append(cdata(said[0])).append("]]></system-out>\n  <system-err><![CDATA[").append(cdata(said[1])).append("]]></system-err>\n");
+            pages.add(new Suite(e.getKey(), rows, cases.stream().mapToDouble(Case::seconds).sum(), said[0].toString(), said[1].toString()));
             Files.writeString(dir.resolve("TEST-" + e.getKey() + ".xml"), x.append("</testsuite>\n"));
         }
     }
 
-    private static String escape(String s) {
+    /** Characters XML does not allow become `?`, as in Gradle's files. */
+    private static String cdata(CharSequence s) {
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean pair = Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1));
+            if (pair) b.append(c).append(s.charAt(++i));
+            else b.append(c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && !Character.isSurrogate(c) && c < 0xFFFE) ? c : '?');
+        }
+        return b.toString().replace("]]>", "]]]]><![CDATA[>");
+    }
+
+    static String escape(String s) {
         StringBuilder b = new StringBuilder();
         for (char c : s.toCharArray()) {
             switch (c) {

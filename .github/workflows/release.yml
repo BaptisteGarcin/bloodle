@@ -1,0 +1,64 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+  build:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x86_64, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, target: aarch64-unknown-linux-musl }
+          - { os: macos-15, name: macos-arm64, target: '' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy clang lld gcc git musl-dev
+      - run: sh ci/blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ -n "$TARGET" ]; then export BLOOD_TARGET="$TARGET" BLOOD_CPU=generic BLOOD_CC="$PWD/ci/musl-cc.sh"; fi
+          (cd engine && blood pkg fetch)
+          ./build.sh
+          sh ci/package.sh "${{ matrix.name }}" out
+      - name: install the archive somewhere bare
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            docker run --rm -v "$PWD/out:/out:ro" alpine:3 sh -c 'tar -xzf /out/*.tar.gz -C /tmp && sh /tmp/bloodle-*/install.sh && /root/.local/bin/bloodle --stop'
+          else
+            tar -xzf out/*.tar.gz -C "$RUNNER_TEMP" && HOME="$RUNNER_TEMP" sh "$RUNNER_TEMP"/bloodle-*/install.sh && "$RUNNER_TEMP/.local/bin/bloodle" --stop
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: out/*.tar.gz
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - run: |
+          cd out
+          sha256sum *.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tar.gz SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
