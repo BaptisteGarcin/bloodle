@@ -33,6 +33,7 @@ Correctness is also checked with **Gradle 9.1.0** and Java 25, but its speed was
 | Spring Boot 3.4, one line, 8 different contexts | 22.5 s | 3.2 s |
 | Spring Boot 4.2, one line, one context | 7.6 s | 1.8 s |
 | Spring Boot 4.2, one line, 8 different contexts | 23.3 s | 3.6 s |
+| Spring Boot 4.2 with KSP, ktlint, JaCoCo and a `doFirst` that acts, one line (JDK 22) | 4.9 s | 1.4 s |
 | `clean build`, same sources (300 Kotlin files) | 8.0 s | 0.7 s |
 | the same, everything recompiled, warm | 8.2-9.0 s | 6.0-7.6 s |
 | the same, everything recompiled, nothing running yet | 29 s | 18 s |
