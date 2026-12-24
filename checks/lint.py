@@ -45,7 +45,7 @@ A='src/main/kotlin/a/A.kt'; S=X.S; D={w:f'{S}/lint-{w}' for w in 'gb'}; OK=True
 def report(d):
     """Every report but its date, with this folder's name taken out."""
     out={}
-    for f in sorted(glob.glob(d+'/build/reports/detekt/*')): out[os.path.basename(f)]=re.sub(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d( UTC)?','',open(f).read().replace(d,'D'))
+    for f in sorted(glob.glob(d+'/build/reports/detekt/*')): out[os.path.basename(f)]=re.sub(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d( UTC)?','',host.without(open(f).read(),d))
     return out
 def said(d): return sorted((os.path.basename(f),r.findtext('system-out'),r.findtext('system-err')) for f in glob.glob(d+'/build/test-results/test/*.xml') for r in [ET.parse(f).getroot()])
 def edit(p,a,b):

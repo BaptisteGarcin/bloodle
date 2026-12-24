@@ -262,5 +262,5 @@ if __name__=='__main__':
     try: main()
     finally:
         # Only the daemons this run started carry its mark.
-        subprocess.run(['pkill','-f','--',MARK+'( |$)'])
+        host.stop_marked(MARK)
     sys.exit(0 if OK else 1)

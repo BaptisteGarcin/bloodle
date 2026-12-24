@@ -19,7 +19,11 @@ def compare(name,through=False):
 def during(edit):
     """Runs the build in Gradle and calls `edit` once the library is compiled, while the rest still runs."""
     both(CONV,'\n// again\n'); since=time.time(); p=subprocess.Popen([X.B,'build'],cwd=b,env=E,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-    def compiled(): return any(os.path.getmtime(f)>=since for f in glob.glob(b+'/core/build/classes/kotlin/main/**/*.class',recursive=True))
+    def made(f):
+        # Gradle may be replacing it right now.
+        try: return os.path.getmtime(f)>=since
+        except FileNotFoundError: return False
+    def compiled(): return any(made(f) for f in glob.glob(b+'/core/build/classes/kotlin/main/**/*.class',recursive=True))
     while p.poll() is None and not compiled(): time.sleep(.01)
     running=p.poll() is None; edit(); out,err=p.communicate(); print('     edited while Gradle ran:',running and 'using Gradle' in err,'exit',p.returncode,flush=True)
 bloodle(); 
