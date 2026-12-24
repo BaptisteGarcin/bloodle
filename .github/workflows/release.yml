@@ -44,7 +44,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             docker run --rm -v "$PWD/out:/out:ro" alpine:3 sh -c 'tar -xzf /out/*.tar.gz -C /tmp && sh /tmp/bloodle-*/install.sh && /root/.local/bin/bloodle --stop'
           elif [ "$RUNNER_OS" = Windows ]; then
-            unzip -q out/*.zip -d "$RUNNER_TEMP"
+            "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w out/*.zip)" -C "$(cygpath -w "$RUNNER_TEMP")"
             powershell -NoProfile -ExecutionPolicy Bypass -File "$RUNNER_TEMP/bloodle-windows-x86_64/install.ps1"
             "$LOCALAPPDATA/Programs/bloodle/bin/bloodle.exe" --stop
           else

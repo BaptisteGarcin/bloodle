@@ -17,7 +17,8 @@ curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$file" "https:/
 # Read from stdin: a name with a backslash in it would change what is printed.
 if command -v sha256sum >/dev/null; then got=$(sha256sum <"$file"); else got=$(shasum -a 256 <"$file"); fi
 [ "${got%% *}" = "$sum" ] || { echo "checksum mismatch: Blood $version for $name" >&2; exit 1; }
-if [ $pack = zip ]; then unzip -q "$file" -d "$1"; else tar -xzf "$file" -C "$1"; fi
+# Git Bash may have no unzip, and its own tar cannot read a zip. The one Windows comes with can.
+if [ $pack = zip ]; then "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$file")" -C "$(cygpath -w "$1")"; else tar -xzf "$file" -C "$1"; fi
 rm "$file"
 tool=$(find "$1" \( -name blood -o -name blood.exe \) -type f | head -1)
 [ -n "$tool" ] || { echo "no blood program in the archive" >&2; exit 1; }

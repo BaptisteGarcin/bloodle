@@ -6,6 +6,10 @@ on:
   workflow_call:
 permissions:
   contents: read
+# A newer push makes the checks of the one before pointless. A release's own are left alone.
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 jobs:
   check:
     strategy:
