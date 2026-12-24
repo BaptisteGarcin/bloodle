@@ -1,0 +1,219 @@
+/// The shape shared by both DSLs: names, calls, blocks, assignments. Control flow is refused.
+namespace bloodle
+
+@derive(Copy, Eq)
+pub enum Op {
+    Text,
+    Template,
+    Number,
+    /// `text`, on `recv[0]` when there is one: `java.toolchain`.
+    Prop,
+    /// `text(args) { block }`, on `recv[0]` when there is one.
+    Call,
+    /// `args[0] = args[1]`; `text` is `=` or `+=`.
+    Assign,
+    /// `text: args[0]` or `text = args[0]` inside a call.
+    Named,
+    /// `args[0] text args[1]`, as in `id("x") version "1"`.
+    Infix,
+    List,
+}
+
+pub struct Node {
+    op: Op,
+    text: str,
+    line: u64,
+    recv: Vec<Node> = [],
+    args: Vec<Node> = [],
+    block: Vec<Node> = [],
+    has_block: bool = false,
+}
+
+struct Parser {
+    toks: Vec<Tok>,
+    at: u64,
+}
+
+const REFUSED: [str; 21] = ["if", "for", "while", "when", "try", "def", "val", "var", "fun", "class", "object", "import", "return", "throw", "switch", "do", "by", "is", "as", "else", "new"]
+
+fn bad(p: Parser, what: str) -> Unsupported {
+    let t = p.toks[p.at]
+    Unsupported { what: "$what at line ${t.line}" }
+}
+
+fn peek_is(p: Parser, text: str) -> bool {
+    let t = p.toks[p.at]
+    t.kind == Kind.Punct && t.text == text
+}
+
+fn eat(mut p: Parser, text: str) -> bool {
+    if peek_is(p, text) { p.at += 1; true } else { false }
+}
+
+fn expect(mut p: Parser, text: str) fails { Unsupported } {
+    if !eat(mut p, text) { fail bad(p, "expected $text") }
+}
+
+fn skip_newlines(mut p: Parser) {
+    while p.toks[p.at].kind == Kind.Newline || peek_is(p, ";") { p.at += 1 }
+}
+
+pub fn parse_script(src: str) -> Vec<Node> fails { Unsupported } {
+    let p = Parser { toks: lex(src)?, at: 0 }
+    let out = parse_body(mut p, true)?
+    out
+}
+
+fn parse_body(mut p: Parser, top: bool) -> Vec<Node> fails { Unsupported } {
+    let out: Vec<Node> = []
+    loop {
+        skip_newlines(mut p)
+        if p.toks[p.at].kind == Kind.End {
+            if !top { fail bad(p, "unclosed block") }
+            break
+        }
+        if peek_is(p, "}") {
+            if top { fail bad(p, "unexpected }") }
+            p.at += 1
+            break
+        }
+        out.push(parse_statement(mut p)?)
+        let t = p.toks[p.at]
+        let ended = t.kind == Kind.Newline || t.kind == Kind.End || peek_is(p, "}") || peek_is(p, ";")
+        if !ended { fail bad(p, "unexpected '${t.text}'") }
+    }
+    out
+}
+
+fn parse_statement(mut p: Parser) -> Node fails { Unsupported } {
+    let first = p.toks[p.at]
+    if first.kind == Kind.Name {
+        for r in REFUSED { if first.text == r { fail bad(p, "'$r'") } }
+    }
+    let left = parse_infix(mut p, true)?
+    if peek_is(p, "=") || peek_is(p, "+=") {
+        let op = p.toks[p.at].text.clone()
+        let line = p.toks[p.at].line
+        p.at += 1
+        skip_newlines(mut p)
+        let right = parse_infix(mut p, false)?
+        return Node { op: .Assign, text: op, line, args: [move left, move right] }
+    }
+    left
+}
+
+/// `a word b`: `id("x") version "1" apply false`, `"key" to value`.
+fn parse_infix(mut p: Parser, statement: bool) -> Node fails { Unsupported } {
+    let left = parse_chain(mut p, statement)?
+    loop {
+        let t = p.toks[p.at]
+        if t.kind != Kind.Name { break }
+        if t.text != "version" && t.text != "apply" && t.text != "to" { break }
+        let word = t.text.clone()
+        let line = t.line
+        p.at += 1
+        let right = parse_chain(mut p, false)?
+        left = Node { op: .Infix, text: word, line, args: [move left, move right] }
+    }
+    left
+}
+
+fn starts_argument(p: Parser) -> bool {
+    let t = p.toks[p.at]
+    match t.kind {
+        .Text | .Template | .Number => true,
+        .Name => t.text != "version" && t.text != "apply" && t.text != "to",
+        .Punct => t.text == "[",
+        _ => false,
+    }
+}
+
+fn parse_chain(mut p: Parser, statement: bool) -> Node fails { Unsupported } {
+    let t = p.toks[p.at]
+    let line = t.line
+    let text = t.text.clone()
+    let node = match t.kind {
+        .Text => { p.at += 1; Node { op: .Text, text, line } },
+        .Template => { p.at += 1; Node { op: .Template, text, line } },
+        .Number => { p.at += 1; Node { op: .Number, text, line } },
+        .Name => { p.at += 1; parse_suffix(mut p, Node { op: .Prop, text, line }, statement)? },
+        .Punct => {
+            if text != "[" { fail bad(p, "unexpected '$text'") }
+            p.at += 1
+            Node { op: .List, text: "", line, args: parse_args(mut p, "]")? }
+        },
+        _ => fail bad(p, "unexpected end of line"),
+    }
+    loop {
+        // A chained call may start the next line with its dot.
+        let save = p.at
+        while p.toks[p.at].kind == Kind.Newline { p.at += 1 }
+        if !eat(mut p, ".") { p.at = save; break }
+        let name = p.toks[p.at]
+        if name.kind != Kind.Name { fail bad(p, "expected a name after '.'") }
+        let call = Node { op: .Prop, text: name.text.clone(), line: name.line, recv: [move node] }
+        p.at += 1
+        node = parse_suffix(mut p, move call, statement)?
+    }
+    node
+}
+
+fn parse_suffix(mut p: Parser, move node: Node, statement: bool) -> Node fails { Unsupported } {
+    if peek_is(p, "<") {
+        // `withType<JavaCompile>`: keep the type as an argument.
+        p.at += 1
+        let t = p.toks[p.at]
+        if t.kind != Kind.Name { fail bad(p, "generic type") }
+        node.args.push(Node { op: .Prop, text: t.text.clone(), line: t.line })
+        p.at += 1
+        expect(mut p, ">")?
+        node.op = .Call
+    }
+    if eat(mut p, "(") {
+        node.op = .Call
+        for a in move parse_args(mut p, ")")? { node.args.push(move a) }
+    } else if statement && starts_argument(p) {
+        // Groovy: `implementation 'a:b:1'`, `exclude group: 'x', module: 'y'`.
+        node.op = .Call
+        loop {
+            node.args.push(parse_arg(mut p)?)
+            if !eat(mut p, ",") { break }
+            skip_newlines(mut p)
+        }
+    }
+    if eat(mut p, "{") {
+        node.op = .Call
+        node.has_block = true
+        node.block = parse_body(mut p, false)?
+    }
+    move node
+}
+
+fn parse_args(mut p: Parser, close: str) -> Vec<Node> fails { Unsupported } {
+    let out: Vec<Node> = []
+    loop {
+        skip_newlines(mut p)
+        if eat(mut p, close) { break }
+        out.push(parse_arg(mut p)?)
+        skip_newlines(mut p)
+        if !eat(mut p, ",") {
+            expect(mut p, close)?
+            break
+        }
+    }
+    out
+}
+
+fn parse_arg(mut p: Parser) -> Node fails { Unsupported } {
+    let t = p.toks[p.at]
+    if t.kind == Kind.Name {
+        let after = p.toks[p.at + 1]
+        if after.kind == Kind.Punct && (after.text == ":" || after.text == "=") {
+            let text = t.text.clone()
+            let line = t.line
+            p.at += 2
+            return Node { op: .Named, text, line, args: [parse_infix(mut p, false)?] }
+        }
+    }
+    parse_infix(mut p, false)?
+}

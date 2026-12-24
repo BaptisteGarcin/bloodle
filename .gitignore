@@ -1,0 +1,9 @@
+.DS_Store
+build/
+.gradle/
+.kotlin/
+.blood/
+/dist/
+/worker/dist/
+/worker/lib/
+/worker/out/

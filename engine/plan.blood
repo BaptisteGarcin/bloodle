@@ -1,0 +1,323 @@
+/// Turns a build into resolved modules and a task graph.
+namespace bloodle
+
+@derive(Copy, Eq)
+pub enum Job {
+    Clean,
+    KotlinMain,
+    JavaMain,
+    Resources,
+    Classes,
+    KotlinTest,
+    JavaTest,
+    TestResources,
+    TestClasses,
+    Test,
+    Jar,
+    Scripts,
+    DistZip,
+    DistTar,
+    Install,
+    Assemble,
+    Check,
+    Build,
+    Run,
+}
+
+pub struct Task {
+    id: str,
+    module: u64,
+    job: Job,
+    needs_tasks: Vec<u64> = [],
+}
+
+/// A module with every path and classpath worked out.
+pub struct Plan {
+    module: Module,
+    build_dir: str,
+    kotlin_main: Vec<str> = [],
+    java_main: Vec<str> = [],
+    kotlin_test: Vec<str> = [],
+    java_test: Vec<str> = [],
+    resources: Vec<str> = [],
+    test_resources: Vec<str> = [],
+    jdk: str = "",
+    level: u64 = 0,
+    /// Jars from repositories.
+    compile_jars: Vec<str> = [],
+    runtime_jars: Vec<str> = [],
+    test_compile_jars: Vec<str> = [],
+    test_runtime_jars: Vec<str> = [],
+    processors: Vec<str> = [],
+    compiler: Vec<str> = [],
+    /// Modules on each classpath, by index.
+    compile_modules: Vec<u64> = [],
+    runtime_modules: Vec<u64> = [],
+    test_compile_modules: Vec<u64> = [],
+    test_runtime_modules: Vec<u64> = [],
+}
+
+const JOBS: [(str, Job); 21] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("-", Job.Build), ("-", Job.Build)]
+
+pub fn job_named(name: str) -> Option<Job> {
+    for j in JOBS { if j.0 == name && name != "-" { return .Some(j.1) } }
+    .None
+}
+
+fn job_name(job: Job) -> str {
+    for j in JOBS { if j.1 == job { return j.0.clone() } }
+    ""
+}
+
+fn has_job(p: Plan, job: Job) -> bool {
+    match job {
+        .KotlinMain | .KotlinTest => p.module.kotlin != "",
+        .Scripts | .DistZip | .DistTar | .Install | .Run => p.module.application,
+        _ => p.module.java,
+    }
+}
+
+fn add_unique(mut v: Vec<u64>, x: u64) { if !v.contains(x) { v.push(x) } }
+
+fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, job: Job) -> Option<u64> {
+    if !has_job(plans[module], job) { return .None }
+    let path = plans[module].module.path.clone()
+    let id = if path == ":" { ":${job_name(job)}" } else { "$path:${job_name(job)}" }
+    for s in skip { if s == id || s == job_name(job) { return .None } }
+    for i in 0..tasks.len() { if tasks[i].id == id { return .Some(i) } }
+    let deps: Vec<u64> = []
+    let local: Vec<Job> = match job {
+        .JavaMain => [Job.KotlinMain],
+        .Classes => [Job.JavaMain, Job.KotlinMain, Job.Resources],
+        .KotlinTest => [Job.KotlinMain, Job.JavaMain],
+        .JavaTest => [Job.KotlinTest, Job.KotlinMain, Job.JavaMain],
+        .TestClasses => [Job.JavaTest, Job.KotlinTest, Job.TestResources],
+        .Test => [Job.TestClasses, Job.Classes],
+        .Jar => [Job.Classes],
+        .Scripts => [Job.Jar],
+        .DistZip | .DistTar | .Install => [Job.Scripts, Job.Jar],
+        .Assemble => [Job.Jar, Job.Scripts, Job.DistZip, Job.DistTar],
+        .Check => [Job.Test],
+        .Build => [Job.Assemble, Job.Check],
+        .Run => [Job.Classes],
+        _ => [],
+    }
+    for l in local { if add_job(mut tasks, plans, skip, module, l) is .Some(t) { add_unique(mut deps, t) } }
+    // What a task reads from other modules.
+    let p = plans[module]
+    match job {
+        .KotlinMain | .JavaMain => for m in p.compile_modules { for j in [Job.KotlinMain, Job.JavaMain] { if add_job(mut tasks, plans, skip, m, j) is .Some(t) { add_unique(mut deps, t) } } },
+        .KotlinTest | .JavaTest => for m in p.test_compile_modules { for j in [Job.KotlinMain, Job.JavaMain] { if add_job(mut tasks, plans, skip, m, j) is .Some(t) { add_unique(mut deps, t) } } },
+        .Test => for m in p.test_runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Classes) is .Some(t) { add_unique(mut deps, t) } },
+        .Run => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Classes) is .Some(t) { add_unique(mut deps, t) } },
+        .DistZip | .DistTar | .Install => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Jar) is .Some(t) { add_unique(mut deps, t) } },
+        _ => {},
+    }
+    tasks.push(Task { id, module, job, needs_tasks: deps })
+    .Some(tasks.len() - 1)
+}
+
+fn with_suffix(files: Vec<str>, suffix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files { if f.ends_with(suffix) { out.push(f.clone()) } }
+    out
+}
+
+/// Finds a module's sources, refusing layouts bloodle doesn't compile the way Gradle would.
+fn sources(mut p: Plan) needs { std.sys.Fs } fails { std.sys.IoError, Unsupported } {
+    let dir = p.module.dir.clone()
+    if !p.module.java { return }
+    for set in ["main", "test"] {
+        let kt = files_below("$dir/src/$set/kotlin")?
+        let jv = files_below("$dir/src/$set/java")?
+        for f in jv { if f.ends_with("/module-info.java") { fail Unsupported { what: "module-info.java" } } }
+        if p.module.kotlin != "" {
+            if with_suffix(kt, ".java").len() > 0 { fail Unsupported { what: "Java files in src/$set/kotlin" } }
+            let all = with_suffix(kt, ".kt")
+            for f in with_suffix(jv, ".kt") { all.push(f.clone()) }
+            all.sort()
+            if set == "main" { p.kotlin_main = all } else { p.kotlin_test = all }
+        }
+        let java = with_suffix(jv, ".java")
+        let res = files_below("$dir/src/$set/resources")?
+        if set == "main" { p.java_main = java; p.resources = res } else { p.java_test = java; p.test_resources = res }
+    }
+}
+
+fn is_test_conf(c: str) -> bool { c.starts_with("test") }
+
+/// Modules reached from `start` through project dependencies; `exported` keeps only `api` past the first step.
+fn reach(b: Build, start: u64, confs: Vec<str>, exported: bool) -> Vec<u64> fails { Unsupported } {
+    let out: Vec<u64> = []
+    let todo: Vec<(u64, bool)> = [(start, true)]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? (0, false)
+        for d in b.modules[at.0].deps {
+            let follow = if at.1 { confs.contains(d.conf) } else if exported { d.conf == "api" } else { d.conf == "api" || d.conf == "implementation" || d.conf == "runtimeOnly" }
+            if !follow { continue }
+            if d.target is .Project(path) {
+                let found = b.modules.len()
+                for i in 0..b.modules.len() { if b.modules[i].path == path { found = i } }
+                if found == b.modules.len() { fail Unsupported { what: "project $path is not in the build" } }
+                if !out.contains(found) { out.push(found); todo.push((found, false)) }
+            }
+        }
+    }
+    out
+}
+
+fn external_roots(mut out: Vec<Root>, m: Module, confs: Vec<str>) fails { Unsupported } {
+    for d in m.deps {
+        if !confs.contains(d.conf) { continue }
+        if d.target is .External(n) {
+            let p = n.split(":")
+            let root = Root { group: p[0].clone(), name: p[1].clone(), version: if p.len() > 2 { p[2].clone() } else { "" }, platform: d.platform, exclude: d.exclude.clone() }
+            if root.group == "org.jetbrains.kotlin" && root.name == "kotlin-test" {
+                if !m.junit_platform { fail Unsupported { what: "${m.path}: kotlin-test without useJUnitPlatform()" } }
+                out.push(Root { group: root.group.clone(), name: "kotlin-test-junit5", version: root.version.clone(), platform: false, exclude: [] })
+            }
+            out.push(move root)
+        }
+    }
+    if m.kotlin != "" && confs.contains("api") { out.push(Root { group: "org.jetbrains.kotlin", name: "kotlin-stdlib", version: m.kotlin.clone(), platform: false, exclude: [] }) }
+}
+
+/// Resolves, remembering the answer: fixed versions always resolve to the same jars.
+fn jars(mut r: Repo, roots: Vec<Root>, runtime: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { ResolveError, std.sys.IoError } {
+    if roots.len() == 0 { return [] }
+    let key = "4 ${r.level} $runtime ${std.text.join(r.urls, " ")}"
+    for x in roots { key.push("\n${x.group}:${x.name}:${x.version} ${x.platform} ${std.text.join(x.exclude, ",")}") }
+    let memo = "${r.home}/../resolved/${digest(key)}"
+    if std.sys.Fs.exists(memo)? {
+        let known = (std.sys.Fs.read_text(memo) catch { _ => "" }).lines()
+        let all = true
+        for k in known { if !std.sys.Fs.exists(k)? { all = false } }
+        if all { return known }
+    }
+    if r.urls.len() == 0 { fail ResolveError { what: "no repositories" } }
+    let out = resolve(mut r, roots, runtime)?
+    std.sys.Fs.make_dir_all("${r.home}/../resolved")?
+    std.sys.Fs.write_atomic(memo, std.bytes.of_str(std.text.join(out, "\n")))?
+    out
+}
+
+fn platform_version(jars: Vec<str>) -> str {
+    for j in jars {
+        let at = j.find("/org/junit/platform/junit-platform-engine/") catch { NotFound { .. } => continue }
+        return j[at + 42..].clone().split("/")[0].clone()
+    }
+    ""
+}
+
+pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Unsupported, ResolveError, std.sys.IoError } {
+    let plans: Vec<Plan> = []
+    let found: Map<u64, str> = Map.new()
+    for i in 0..b.modules.len() {
+        let m = b.modules[i].clone()
+        let p = Plan { module: m, build_dir: "${b.modules[i].dir}/build" }
+        if p.module.java {
+            sources(mut p)?
+            let want = p.module.toolchain
+            if found.lookup(want) is .Some(j) { p.jdk = j } else {
+                p.jdk = find_jdk(want, home)?
+                found.insert(want, p.jdk.clone())
+            }
+            p.level = if p.module.target_level > 0 { p.module.target_level } else if p.module.source_level > 0 { p.module.source_level } else { jdk_level(p.jdk)? }
+            let r = Repo { home: "$home/m2", urls: p.module.repos.clone(), offline, level: p.level, poms: Map.new() }
+            let main: Vec<str> = ["api", "implementation", "compileOnly"]
+            let run: Vec<str> = ["api", "implementation", "runtimeOnly"]
+            let test_confs: Vec<str> = ["api", "implementation", "testImplementation", "testCompileOnly"]
+            let test_run: Vec<str> = ["api", "implementation", "runtimeOnly", "testImplementation", "testRuntimeOnly"]
+            p.compile_modules = reach(b, i, main, true)?
+            p.runtime_modules = reach(b, i, run, false)?
+            p.test_compile_modules = reach(b, i, test_confs, true)?
+            p.test_runtime_modules = reach(b, i, test_run, false)?
+            let roots: Vec<Root> = []
+            external_roots(mut roots, p.module, main)?
+            for x in p.compile_modules { external_roots(mut roots, b.modules[x], ["api"])? }
+            p.compile_jars = jars(mut r, roots, false)?
+            roots = []
+            external_roots(mut roots, p.module, run)?
+            for x in p.runtime_modules { external_roots(mut roots, b.modules[x], run)? }
+            p.runtime_jars = jars(mut r, roots, true)?
+            let has_tests = p.kotlin_test.len() + p.java_test.len() > 0
+            if has_tests {
+                if !p.module.junit_platform { fail Unsupported { what: "${p.module.path}: tests without useJUnitPlatform()" } }
+                roots = []
+                external_roots(mut roots, p.module, test_confs)?
+                for x in p.test_compile_modules { external_roots(mut roots, b.modules[x], ["api"])? }
+                p.test_compile_jars = jars(mut r, roots, false)?
+                roots = []
+                external_roots(mut roots, p.module, test_run)?
+                for x in p.test_runtime_modules { external_roots(mut roots, b.modules[x], run)? }
+                p.test_runtime_jars = jars(mut r, roots, true)?
+                let junit = platform_version(p.test_runtime_jars)
+                if junit == "" { fail Unsupported { what: "${p.module.path}: no JUnit Platform engine on the test classpath" } }
+                // Gradle supplies the launcher itself when a build does not.
+                roots.push(Root { group: "org.junit.platform", name: "junit-platform-launcher", version: junit, platform: false, exclude: [] })
+                p.test_runtime_jars = jars(mut r, roots, true)?
+            }
+            roots = []
+            external_roots(mut roots, p.module, ["annotationProcessor"])?
+            p.processors = jars(mut r, roots, true)?
+            if p.module.kotlin != "" {
+                if !p.module.kotlin.starts_with("2.") { fail Unsupported { what: "Kotlin ${p.module.kotlin}" } }
+                let tool = Repo { home: "$home/m2", urls: [CENTRAL.clone()], offline, level: 21, poms: Map.new() }
+                p.compiler = jars(mut tool, [Root { group: "org.jetbrains.kotlin", name: "kotlin-build-tools-impl", version: p.module.kotlin.clone(), platform: false, exclude: [] }], true)?
+            }
+            if p.module.source_level > 0 && p.module.target_level > 0 && p.module.source_level != p.module.target_level { fail Unsupported { what: "different source and target levels" } }
+            if p.module.kotlin != "" && p.module.jvm_target > 0 && p.module.jvm_target != p.level { fail Unsupported { what: "jvmTarget ${p.module.jvm_target} differs from Java ${p.level}" } }
+        }
+        plans.push(move p)
+    }
+    plans
+}
+
+fn jdk_level(jdk: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Unsupported } {
+    let text = std.sys.Fs.read_text("$jdk/release") catch { _ => fail Unsupported { what: "$jdk is not a JDK" } }
+    for line in text.lines() {
+        if line.starts_with("JAVA_VERSION=\"") {
+            let v = line[14..].clone()
+            if v.starts_with("1.") { return std.num.parse_u64(v[2..3].clone()) ?? 0 }
+            let end: u64 = 0
+            while end < v.len() && is_digit(v.byte(end)) { end += 1 }
+            return std.num.parse_u64(v[0..end].clone()) ?? 0
+        }
+    }
+    fail Unsupported { what: "$jdk/release has no version" }
+}
+
+/// A JDK of exactly `want`, or the one Gradle itself would run on when `want` is 0.
+pub fn find_jdk(want: u64, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Unsupported } {
+    let env = std.sys.Env.var_non_empty("JAVA_HOME") ?? ""
+    let memo = "$home/jdks/${digest("$want $env ${std.sys.Env.var_non_empty("PATH") ?? ""}")}"
+    if std.sys.Fs.exists(memo)? {
+        let known = std.sys.Fs.read_text(memo) catch { _ => "" }
+        if known != "" && std.sys.Fs.exists("$known/bin/javac")? { return known }
+    }
+    let candidates: Vec<str> = []
+    if env != "" { candidates.push(env) }
+    if want > 0 {
+        let cmd = std.sys.command("/usr/libexec/java_home")
+        cmd.args.push("-v")
+        cmd.args.push(if want == 8 { "1.8" } else { "$want" })
+        if std.sys.Fs.exists("/usr/libexec/java_home")? {
+            let out = std.sys.Process.run_status(cmd)?
+            if out.stdout.trim() != "" { candidates.push(out.stdout.trim().clone()) }
+        }
+    } else {
+        let cmd = std.sys.command("java")
+        for a in ["-XshowSettings:properties", "-version"] { cmd.args.push(a.clone()) }
+        let out = std.sys.Process.run_status(cmd)?
+        for line in out.stderr.lines() { if line.trim().starts_with("java.home = ") { candidates.push(line.trim()[12..].clone()) } }
+    }
+    for c in candidates {
+        if !std.sys.Fs.exists("$c/bin/javac")? { continue }
+        if want == 0 || jdk_level(c)? == want {
+            std.sys.Fs.make_dir_all("$home/jdks")?
+            std.sys.Fs.write_atomic(memo, std.bytes.of_str(c))?
+            return c.clone()
+        }
+    }
+    fail Unsupported { what: "no JDK $want found" }
+}

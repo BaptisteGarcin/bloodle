@@ -1,0 +1,510 @@
+/// Maven dependency resolution: POMs, parents, BOM imports, exclusions, highest version wins.
+namespace bloodle
+
+pub struct PomDep {
+    group: str = "",
+    name: str = "",
+    version: str = "",
+    scope: str = "",
+    kind: str = "",
+    classifier: str = "",
+    optional: str = "",
+    exclude: Vec<str> = [],
+}
+
+pub struct Pom {
+    group: str = "",
+    name: str = "",
+    version: str = "",
+    packaging: str = "jar",
+    /// `group:name:version` of the parent, or empty.
+    parent: str = "",
+    props: Map<str, str>,
+    deps: Vec<PomDep> = [],
+    managed: Vec<PomDep> = [],
+    relocated: str = "",
+    /// Published with Gradle, which then reads the `.module` file instead.
+    gradle: bool = false,
+}
+
+pub struct ResolveError { what: str }
+
+pub fn parse_pom(bytes: [u8]) -> Pom fails { ResolveError } {
+    let s = xml.Scanner.new()
+    s.push(bytes)
+    s.finish()
+    let pom = Pom { props: Map.new() }
+    let path: Vec<str> = []
+    let text = ""
+    let dep = PomDep {}
+    let ex_group = ""
+    let ex_name = ""
+    let parent = PomDep {}
+    let moved = PomDep {}
+    loop {
+        let step = s.next() catch { _ => fail ResolveError { what: "malformed POM" } }
+        match step {
+            .Token { token } => match token.kind {
+                .StartTag => {
+                    path.push(std.text.from_utf8_slice(token.local(s.buffer())) ?? "")
+                    text = ""
+                },
+                .Text | .Cdata => {
+                    if token.kind is .Text { text.push(xml.decode(token.content(s.buffer()))) } else { text.push(std.text.from_utf8_slice(token.content(s.buffer())) ?? "") }
+                },
+                .EndTag => {
+                    let at = std.text.join(path, "/")
+                    let v = text.trim().clone()
+                    text = ""
+                    let leaf = path.pop() ?? ""
+                    match at {
+                        "project/groupId" => pom.group = v,
+                        "project/artifactId" => pom.name = v,
+                        "project/version" => pom.version = v,
+                        "project/packaging" => pom.packaging = v,
+                        "project/parent/groupId" => parent.group = v,
+                        "project/parent/artifactId" => parent.name = v,
+                        "project/parent/version" => parent.version = v,
+                        "project/distributionManagement/relocation/groupId" => moved.group = v,
+                        "project/distributionManagement/relocation/artifactId" => moved.name = v,
+                        "project/distributionManagement/relocation/version" => moved.version = v,
+                        "project/distributionManagement/relocation" => pom.relocated = "${moved.group}:${moved.name}:${moved.version}",
+                        "project/dependencies/dependency" => { pom.deps.push(move dep); dep = PomDep {} },
+                        "project/dependencyManagement/dependencies/dependency" => { pom.managed.push(move dep); dep = PomDep {} },
+                        _ => {
+                            if path.len() == 2 && path[1] == "properties" {
+                                pom.props.insert(leaf, v)
+                            } else if at.starts_with("project/dependencies/dependency/") || at.starts_with("project/dependencyManagement/dependencies/dependency/") {
+                                if at.ends_with("/exclusions/exclusion/groupId") { ex_group = v } else if at.ends_with("/exclusions/exclusion/artifactId") { ex_name = v } else if leaf == "exclusion" { dep.exclude.push("$ex_group:$ex_name") } else {
+                                    match leaf {
+                                        "groupId" => dep.group = v,
+                                        "artifactId" => dep.name = v,
+                                        "version" => dep.version = v,
+                                        "scope" => dep.scope = v,
+                                        "type" => dep.kind = v,
+                                        "classifier" => dep.classifier = v,
+                                        "optional" => dep.optional = v,
+                                        _ => {},
+                                    }
+                                }
+                            }
+                        },
+                    }
+                },
+                _ => {},
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if pom.name == "" { fail ResolveError { what: "not a POM" } }
+    if parent.name != "" { pom.parent = "${parent.group}:${parent.name}:${parent.version}" }
+    pom
+}
+
+fn fill(s: str, pom: Pom) -> str {
+    let out = s.clone()
+    for _round in 0..8u64 {
+        let from = out.find("$${") catch { NotFound { .. } => return out }
+        let end = out.find_from("}", from) catch { NotFound { .. } => return out }
+        let key = out[from + 2..end].clone()
+        let value = match key {
+            "project.groupId" | "pom.groupId" | "groupId" => pom.group.clone(),
+            "project.version" | "pom.version" | "version" => pom.version.clone(),
+            "project.artifactId" => pom.name.clone(),
+            "project.parent.version" => { let p = pom.parent.split(":"); if p.len() == 3 { p[2].clone() } else { "" } },
+            "project.parent.groupId" => { let p = pom.parent.split(":"); if p.len() == 3 { p[0].clone() } else { "" } },
+            _ => pom.props.lookup(key) ?? "",
+        }
+        if value == "" { return out }
+        out = "${out[0..from]}$value${out[end + 1..]}"
+    }
+    out
+}
+
+/// Gradle's version order: numbers beat words; dev < words < rc < snapshot < final < ga < release < sp.
+pub fn newer(a: str, b: str) -> bool {
+    let xs = version_parts(a)
+    let ys = version_parts(b)
+    let n = std.num.max(xs.len(), ys.len())
+    for i in 0..n {
+        if i >= xs.len() { return !is_number(ys[i]) }
+        if i >= ys.len() { return is_number(xs[i]) }
+        let x = xs[i]
+        let y = ys[i]
+        if x == y { continue }
+        let xn = is_number(x)
+        let yn = is_number(y)
+        if xn && yn { return (std.num.parse_u64(x) ?? 0) > (std.num.parse_u64(y) ?? 0) }
+        if xn != yn { return xn }
+        let rx = word_rank(x)
+        let ry = word_rank(y)
+        return if rx != ry { rx > ry } else { x > y }
+    }
+    false
+}
+
+fn is_number(s: str) -> bool { s.len() > 0 && is_digit(s.byte(0)) }
+
+fn word_rank(s: str) -> u64 {
+    match s {
+        "dev" => 0,
+        "rc" => 2,
+        "snapshot" => 3,
+        "final" => 4,
+        "ga" => 5,
+        "release" => 6,
+        "sp" => 7,
+        _ => 1,
+    }
+}
+
+fn version_parts(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let digit = false
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        let sep = c == '.' || c == '-' || c == '_' || c == '+'
+        if sep || (cur.len() > 0 && is_digit(c) != digit) {
+            if cur.len() > 0 { out.push(move cur) }
+            cur = ""
+        }
+        if !sep {
+            digit = is_digit(c)
+            let lower = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+            cur.push(std.text.from_utf8_slice([lower]) ?? "")
+        }
+    }
+    if cur.len() > 0 { out.push(move cur) }
+    out
+}
+
+/// One download: tried in repository order until one has it.
+struct Want { path: str }
+
+pub struct Repo {
+    home: str,
+    urls: Vec<str>,
+    offline: bool,
+    /// Java level of the consumer, which picks variants.
+    level: u64,
+    poms: Map<str, Pom>,
+    fetched: u64 = 0,
+}
+
+fn repo_path(group: str, name: str, version: str, file: str) -> str { "${group.replace(".", "/")}/$name/$version/$file" }
+
+/// Downloads what is missing, in parallel, checking each file's published SHA-1.
+fn fetch(mut r: Repo, paths: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { ResolveError, std.sys.IoError } {
+    let missing: Vec<str> = []
+    for p in paths { if !std.sys.Fs.exists("${r.home}/$p")? && !missing.contains(p) { missing.push(p.clone()) } }
+    if missing.len() == 0 { return }
+    if r.offline { fail ResolveError { what: "${missing[0]} is not cached and --offline is set" } }
+    // Names no other bloodle uses: several builds may fill this cache at once.
+    let dir = "${r.home}/tmp/${std.sys.Fs.temp_seed("fetch").1}"
+    std.sys.Fs.make_dir_all(dir)?
+    for url in r.urls {
+        if missing.len() == 0 { break }
+        let conf = ""
+        for i in 0..missing.len() {
+            for ext in ["", ".sha1"] { conf.push("url = \"$url/${missing[i]}$ext\"\noutput = \"$dir/$i$ext\"\n") }
+        }
+        let list = "$dir/list"
+        std.sys.write_text(list, conf)?
+        let cmd = std.sys.command("/usr/bin/curl")
+        for a in ["-q", "-sSL", "--fail", "--parallel", "--parallel-max", "16", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "20", "--max-time", "600", "--config"] { cmd.args.push(a.clone()) }
+        cmd.args.push(list.clone())
+        let _ = std.sys.Process.run_status(cmd)?
+        let still: Vec<str> = []
+        for i in 0..missing.len() {
+            let p = missing[i].clone()
+            let part = "$dir/$i"
+            let sum = "$part.sha1"
+            if !std.sys.Fs.exists(part)? || !std.sys.Fs.exists(sum)? { still.push(p); continue }
+            let want = (std.sys.Fs.read_text(sum) catch { _ => "" }).trim().clone()
+            let got = std.enc.hex_str(std.crypto.sha1(std.sys.Fs.read(part)?))
+            std.sys.Fs.remove(sum)?
+            if !want.starts_with(got) {
+                std.sys.Fs.remove_tree(dir)?
+                fail ResolveError { what: "checksum mismatch for $url/$p" }
+            }
+            std.sys.Fs.make_dir_all(std.path.parent("${r.home}/$p") ?? r.home)?
+            std.sys.Fs.rename(part, "${r.home}/$p")?
+            r.fetched += 1
+        }
+        missing = still
+    }
+    std.sys.Fs.remove_tree(dir)?
+    if missing.len() > 0 { fail ResolveError { what: "could not find ${missing[0]} in ${std.text.join(r.urls, ", ")}" } }
+}
+
+fn pom_path(gav: str) -> str {
+    let p = gav.split(":")
+    repo_path(p[0], p[1], p[2], "${p[1]}-${p[2]}.pom")
+}
+
+/// Loads POMs with their parents and imported BOMs, a level at a time so downloads run in parallel.
+fn load_poms(mut r: Repo, gavs: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { ResolveError, std.sys.IoError } {
+    let raw: Map<str, Pom> = Map.new()
+    let level: Vec<str> = []
+    for g in gavs { if !r.poms.contains(g) && !level.contains(g) { level.push(g.clone()) } }
+    let wanted = level.clone()
+    while level.len() > 0 {
+        let paths: Vec<str> = []
+        for g in level { paths.push(pom_path(g)) }
+        fetch(mut r, paths)?
+        let next: Vec<str> = []
+        for g in level {
+            let bytes = std.sys.Fs.read("${r.home}/${pom_path(g)}")?
+            let pom = parse_pom(bytes)?
+            pom.gradle = (std.text.from_utf8_slice(bytes) ?? "").contains("published-with-gradle-metadata")
+            if pom.parent != "" && !raw.contains(pom.parent) && !r.poms.contains(pom.parent) && !next.contains(pom.parent) && !level.contains(pom.parent) { next.push(pom.parent.clone()) }
+            raw.insert(g.clone(), pom)
+        }
+        level = next
+    }
+    for g in wanted { effective(mut r, raw, g, 0)? }
+}
+
+fn effective(mut r: Repo, raw: Map<str, Pom>, gav: str, depth: u64) needs { std.sys.Fs, std.sys.Process } fails { ResolveError, std.sys.IoError } {
+    if r.poms.contains(gav) { return }
+    if depth > 32 { fail ResolveError { what: "POM cycle at $gav" } }
+    let .Some(pom) = raw.lookup(gav) else { fail ResolveError { what: "missing POM $gav" } }
+    if pom.parent != "" {
+        effective(mut r, raw, pom.parent, depth + 1)?
+        let up = r.poms.lookup(pom.parent) ?? Pom { props: Map.new() }
+        if pom.group == "" { pom.group = up.group.clone() }
+        if pom.version == "" { pom.version = up.version.clone() }
+        up.props.for_each({ k, v => if !pom.props.contains(k) { pom.props.insert(k.clone(), v.clone()) } })
+        for d in up.deps { pom.deps.push(d.clone()) }
+        for d in up.managed { pom.managed.push(d.clone()) }
+    }
+    let managed: Vec<PomDep> = []
+    let imports: Vec<str> = []
+    for m in pom.managed {
+        let d = m.clone()
+        d.group = fill(m.group, pom)
+        d.name = fill(m.name, pom)
+        d.version = fill(m.version, pom)
+        if d.scope == "import" { imports.push("${d.group}:${d.name}:${d.version}") } else { managed.push(move d) }
+    }
+    if imports.len() > 0 {
+        load_poms(mut r, imports)?
+        for i in imports { if r.poms.get_view(i) is .Some(bom) { for d in bom.managed { managed.push(d.clone()) } } }
+    }
+    pom.managed = managed
+    // Dependencies stay unfilled until here so a child's properties can override its parent's.
+    r.poms.insert(gav.clone(), pom)
+}
+
+/// The dependencies a consumer sees, with versions and scopes filled from the POM's own management.
+fn visible(pom: Pom) -> Vec<PomDep> {
+    let out: Vec<PomDep> = []
+    let seen: Set<str> = Set.new()
+    for raw in pom.deps {
+        let d = raw.clone()
+        d.group = fill(raw.group, pom)
+        d.name = fill(raw.name, pom)
+        d.version = fill(raw.version, pom)
+        if !seen.insert("${d.group}:${d.name}:${d.classifier}:${d.kind}") { continue }
+        for m in pom.managed {
+            if m.group == d.group && m.name == d.name && m.classifier == d.classifier {
+                if d.version == "" { d.version = m.version.clone() }
+                if d.scope == "" { d.scope = m.scope.clone() }
+                for e in m.exclude { d.exclude.push(e.clone()) }
+                break
+            }
+        }
+        if d.scope == "" { d.scope = "compile" }
+        if d.optional == "true" || (d.scope != "compile" && d.scope != "runtime") { continue }
+        // A version range such as `[1.0,2.0)` or a pinned `[1.0]`.
+        if d.version.starts_with("[") && d.version.ends_with("]") && !d.version.contains(",") { d.version = d.version[1..d.version.len() - 1].clone() }
+        out.push(move d)
+    }
+    out
+}
+
+pub struct Root { group: str, name: str, version: str, platform: bool, exclude: Vec<str> }
+
+struct Visit { ga: str, platform: bool, exclude: Vec<str> }
+
+fn excluded(list: Vec<str>, group: str, name: str) -> bool {
+    for e in list { if e == "$group:$name" || e == "$group:*" || e == "*:$name" || e == "*:*" { return true } }
+    false
+}
+
+/// A module read from its POM alone.
+fn from_pom(pom: Pom, gav: str, platform: bool, runtime: bool) -> Component fails { ResolveError } {
+    let c = Component {}
+    if platform {
+        // The first entry for a module wins, as in Maven.
+        let seen: Set<str> = Set.new()
+        for d in pom.managed {
+            if d.classifier != "" || !seen.insert("${d.group}:${d.name}") { continue }
+            c.constraints.push(Edge { ga: "${d.group}:${d.name}", version: d.version.clone() })
+        }
+        return c
+    }
+    if pom.relocated != "" { fail ResolveError { what: "$gav is relocated" } }
+    for d in visible(pom) {
+        if d.scope == "runtime" && !runtime { continue }
+        let ga = "${d.group}:${d.name}"
+        if d.classifier != "" || (d.kind != "" && d.kind != "jar" && d.kind != "bundle" && d.kind != "pom") { fail ResolveError { what: "$ga with a classifier or type" } }
+        c.deps.push(Edge { ga, version: d.version.clone(), exclude: d.exclude.clone() })
+    }
+    if pom.packaging != "pom" {
+        let p = gav.split(":")
+        c.files.push(repo_path(p[0], p[1], p[2], "${p[1]}-${p[2]}.jar"))
+    }
+    c
+}
+
+fn module_path(gav: str) -> str {
+    let p = gav.split(":")
+    repo_path(p[0], p[1], p[2], "${p[1]}-${p[2]}.module")
+}
+
+/// Raises the version recorded for `ga` to at least `version`.
+fn raise(mut into: Map<str, str>, ga: str, version: str) {
+    let had = into.lookup(ga)
+    if had is .Some(h) { if h != "" && (version == "" || !newer(version, h)) { return } }
+    into.insert(ga.clone(), version.clone())
+}
+
+fn append(mut into: Map<str, Vec<str>>, key: str, value: str) {
+    let list = into.lookup(key) ?? []
+    if list.contains(value) { return }
+    list.push(value.clone())
+    into.insert(key.clone(), list)
+}
+
+fn highest(asked: Map<str, str>, limits: Map<str, str>, ga: str) -> str {
+    let a = asked.lookup(ga) ?? ""
+    let l = limits.lookup(ga) ?? ""
+    if a == "" || (l != "" && newer(l, a)) { l } else { a }
+}
+
+/// Orders modules so that each comes after everything that depends on it, walking consumers depth first
+/// in the order modules were met. This is Gradle's classpath order, which decides which of two jars
+/// holding the same class wins.
+fn consumers_first(met: Vec<str>, incoming: Map<str, Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    // Absent: not seen. False: its consumers are being placed. True: placed.
+    let state: Map<str, bool> = Map.new()
+    for start in met {
+        let stack: Vec<str> = [start.clone()]
+        while stack.len() > 0 {
+            let top = stack[stack.len() - 1].clone()
+            match state.lookup(top) {
+                .None => {
+                    state.insert(top.clone(), false)
+                    let from = incoming.lookup(top) ?? []
+                    let i = from.len()
+                    while i > 0 {
+                        i -= 1
+                        if !state.contains(from[i]) { stack.push(from[i].clone()) }
+                    }
+                },
+                .Some(placed) => {
+                    let _ = try stack.pop()
+                    if !placed { state.insert(top.clone(), true); out.push(top) }
+                },
+            }
+        }
+    }
+    out
+}
+
+/// Resolves roots to jar paths, in Gradle's order. `runtime` also follows runtime-only dependencies.
+///
+/// Each round walks the graph with the versions the previous round asked for. When a round asks for
+/// exactly what it walked, that is the answer: a version wanted only by a module that lost its own
+/// conflict no longer counts, as in Gradle.
+pub fn resolve(mut r: Repo, roots: Vec<Root>, runtime: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { ResolveError, std.sys.IoError } {
+    let chosen: Map<str, str> = Map.new()
+    let known: Map<str, Component> = Map.new()
+    for _round in 0..64u64 {
+        let asked: Map<str, str> = Map.new()
+        let limits: Map<str, str> = Map.new()
+        let used: Map<str, str> = Map.new()
+        let met: Vec<str> = []
+        let nodes: Map<str, Vec<str>> = Map.new()
+        let incoming: Map<str, Vec<str>> = Map.new()
+        let seen: Set<str> = Set.new()
+        let level: Vec<Visit> = []
+        for x in roots {
+            let ga = "${x.group}:${x.name}"
+            raise(mut asked, ga, x.version)
+            level.push(Visit { ga, platform: x.platform, exclude: x.exclude.clone() })
+        }
+        while level.len() > 0 {
+            let gavs: Vec<str> = []
+            for v in level {
+                if !used.contains(v.ga) {
+                    let pick = chosen.lookup(v.ga) ?? highest(asked, limits, v.ga)
+                    // A version may still come from a platform seen later; the next round will know.
+                    if pick == "" { continue }
+                    if pick.contains("[") || pick.contains("(") || pick.contains("$$") || pick.contains("+") || pick.starts_with("latest.") || pick.ends_with("-SNAPSHOT") { fail ResolveError { what: "version '$pick' of ${v.ga}" } }
+                    used.insert(v.ga.clone(), pick)
+                }
+                gavs.push("${v.ga}:${used.lookup(v.ga) ?? ""}")
+            }
+            load_poms(mut r, gavs)?
+            let modules: Vec<str> = []
+            for g in gavs { if r.poms.get_view(g) is .Some(p) { if p.gradle { modules.push(module_path(g)) } } }
+            fetch(mut r, modules)?
+            let next: Vec<Visit> = []
+            for v in level {
+                let .Some(version) = used.lookup(v.ga) else { continue }
+                let sorted = v.exclude.clone()
+                sorted.sort()
+                if !seen.insert("${v.ga}|${v.platform}|${std.text.join(sorted, ",")}") { continue }
+                let gav = "${v.ga}:$version"
+                let node = "$gav|${v.platform}"
+                if !known.contains(node) {
+                    let .Some(pom) = r.poms.lookup(gav) else { fail ResolveError { what: "missing POM $gav" } }
+                    let made = if pom.gradle { from_module(std.sys.Fs.read("${r.home}/${module_path(gav)}")?, gav, v.platform, runtime, r.level)? } else { from_pom(pom, gav, v.platform, runtime)? }
+                    known.insert(node.clone(), made)
+                }
+                if !met.contains(v.ga) { met.push(v.ga.clone()) }
+                append(mut nodes, v.ga, node)
+                let c = known.lookup(node) ?? Component {}
+                for d in c.deps {
+                    let p = d.ga.split(":")
+                    if excluded(v.exclude, p[0], p[1]) { continue }
+                    raise(mut asked, d.ga, d.version)
+                    append(mut incoming, d.ga, v.ga)
+                    let ex = v.exclude.clone()
+                    for e in d.exclude { if !ex.contains(e) { ex.push(e.clone()) } }
+                    next.push(Visit { ga: d.ga.clone(), platform: d.platform, exclude: ex })
+                }
+                for k in c.constraints { raise(mut limits, k.ga, k.version); append(mut incoming, k.ga, v.ga) }
+            }
+            level = next
+        }
+        let settled = true
+        let result: Map<str, str> = Map.new()
+        for ga in asked.keys() {
+            let v = highest(asked, limits, ga)
+            if (used.lookup(ga) ?? "") != v || v == "" { settled = false }
+            result.insert(ga.clone(), v)
+        }
+        if settled {
+            let paths: Vec<str> = []
+            let order: Vec<str> = []
+            for ga in consumers_first(met, incoming) { for n in nodes.lookup(ga) ?? [] { order.push(n.clone()) } }
+            for node in order {
+                let c = known.lookup(node) ?? Component {}
+                for x in c.provides { if used.contains(x) { fail ResolveError { what: "$node and $x provide the same capability" } } }
+                for f in c.files { if !paths.contains(f) { paths.push(f.clone()) } }
+            }
+            fetch(mut r, paths)?
+            let out: Vec<str> = []
+            for p in paths { out.push("${r.home}/$p") }
+            return out
+        }
+        for ga in result.keys() { if (result.lookup(ga) ?? "") == "" { fail ResolveError { what: "no version for $ga" } } }
+        chosen = result
+    }
+    fail ResolveError { what: "versions did not settle" }
+}

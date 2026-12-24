@@ -1,0 +1,573 @@
+/// Runs the task graph: decides what is stale, sends compiles and tests to the worker, does the rest here.
+namespace bloodle
+
+@derive(Copy, Eq)
+pub enum Outcome { Executed, UpToDate, NoSource, Failed, Lifecycle }
+
+pub struct Options {
+    rerun: bool = false,
+    quiet: bool = false,
+    keep_going: bool = false,
+    filters: Vec<str> = [],
+    run_args: Vec<str> = [],
+}
+
+/// Work sent to the worker, with the state to record if it succeeds.
+struct Pending { task: u64, state: State, state_file: str, outputs: Vec<str> }
+
+enum Start { Done { how: Outcome }, Sent { work: Pending } }
+
+/// `intact`: the outputs are exactly what the last run left. Otherwise nothing incremental can be trusted.
+struct Prep { state: State, old: State, file: str, fresh: bool, intact: bool }
+
+fn classes_dir(p: Plan, lang: str, set: str) -> str { "${p.build_dir}/classes/$lang/$set" }
+
+fn abi_file(p: Plan, lang: str) -> str { "${p.build_dir}/bloodle/abi-$lang.bin" }
+
+/// Class directories a module offers to others. Empty languages are left out.
+fn main_dirs(p: Plan) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.java_main.len() > 0 { out.push(classes_dir(p, "java", "main")) }
+    if p.kotlin_main.len() > 0 { out.push(classes_dir(p, "kotlin", "main")) }
+    out
+}
+
+fn main_abis(p: Plan) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.java_main.len() > 0 { out.push(abi_file(p, "java")) }
+    if p.kotlin_main.len() > 0 { out.push(abi_file(p, "kotlin")) }
+    out
+}
+
+fn hash_files(paths: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = ""
+    for p in paths {
+        if std.sys.Fs.exists(p)? { all.push(std.enc.hex_32(std.hash.blake3(std.sys.Fs.read(p)?))) }
+        all.push("\n")
+    }
+    digest(all)
+}
+
+/// Compares a task's inputs and outputs with its last successful run.
+fn prepare(p: Plan, name: str, key: str, classpath: str, inputs: Vec<str>, o: Options) -> Prep needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let file = "${p.build_dir}/bloodle/$name.state"
+    let old = read_state(file)
+    let now = std.sys.Clock.wall().ns
+    let marks = mark_inputs(inputs, old)?
+    let state = State { key: digest(key), classpath: classpath.clone(), inputs: marks, written: now }
+    let intact = old.outputs.len() > 0
+    for f in old.outputs {
+        if !std.sys.Fs.exists(f.path)? { intact = false; break }
+        let st = std.sys.Fs.stat(f.path)?
+        if st.len != f.size || st.modified.ns != f.modified { intact = false; break }
+    }
+    let fresh = intact && !o.rerun && old.key == state.key && old.classpath == state.classpath && same_inputs(old.inputs, state.inputs)
+    Prep { state, old, file, fresh, intact }
+}
+
+fn finish(mut s: State, file: str, outputs: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    s.outputs = mark_outputs(outputs)?
+    write_state(file, s)?
+}
+
+/// A module's classpath seen from a compile: directories first, then jars, with one ABI hash for all of it.
+struct Classpath { entries: Vec<str>, abis: Vec<str>, hash: str }
+
+fn compile_classpath(plans: Vec<Plan>, me: u64, for_test: bool) -> Classpath needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = plans[me]
+    let entries: Vec<str> = []
+    let abis: Vec<str> = []
+    if for_test {
+        for d in main_dirs(p) { entries.push(d.clone()) }
+        for a in main_abis(p) { abis.push(a.clone()) }
+    }
+    let modules = if for_test { p.test_compile_modules.clone() } else { p.compile_modules.clone() }
+    for m in modules {
+        for d in main_dirs(plans[m]) { entries.push(d.clone()) }
+        for a in main_abis(plans[m]) { abis.push(a.clone()) }
+    }
+    let jars = if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() }
+    for j in jars { entries.push(j.clone()) }
+    Classpath { entries, abis, hash: digest("${hash_files(abis)?}\n${std.text.join(jars, "\n")}") }
+}
+
+/// Jar ABI snapshots are shared by every project and made once.
+fn jar_snapshot(home: str, kotlin: str, jar: str) -> str { "$home/snapshots/$kotlin/${digest(jar)}.bin" }
+
+fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, root: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let p = plans[t.module]
+    let for_test = t.job == Job.KotlinTest
+    let set = if for_test { "test" } else { "main" }
+    let kotlin = if for_test { p.kotlin_test.clone() } else { p.kotlin_main.clone() }
+    let java = if for_test { p.java_test.clone() } else { p.java_main.clone() }
+    let dest = classes_dir(p, "kotlin", set)
+    let file = "${p.build_dir}/bloodle/kotlin-$set.state"
+    if kotlin.len() == 0 {
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)?; std.sys.Fs.remove_tree(dest)? }
+        return .Done(.NoSource)
+    }
+    let cp = compile_classpath(plans, t.module, for_test)?
+    let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", if p.level == 8 { "1.8" } else { "${p.level}" }, "-module-name", if for_test { "${p.module.name}_test" } else { p.module.name.clone() }, "-d", dest.clone()]
+    for a in p.module.kotlin_args { args.push(a.clone()) }
+    if for_test { args.push("-Xfriend-paths=${std.text.join(main_dirs(p), ",")}") }
+    let sources = kotlin.clone()
+    for j in java { sources.push(j.clone()) }
+    let prep = prepare(p, "kotlin-$set", "kotlin ${p.module.kotlin} ${std.text.join(args, " ")}", cp.hash, sources, o)?
+    if prep.fresh { return .Done(.UpToDate) }
+    let diff = changes(prep.old.inputs, prep.state.inputs)
+    // Snapshots tell the Kotlin compiler what changed on the classpath, so only options force a full build.
+    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key
+    let r = Request.new("kotlinc", id)
+    r.add_all("compiler", p.compiler)
+    r.add_all("source", kotlin)
+    // Java is only read here. Incremental rounds find it through its root, not through the source list.
+    if java.len() > 0 { r.add("option", "-Xjava-source-roots=${p.module.dir}/src/$set/java") }
+    r.add_all("changed", diff.changed)
+    r.add_all("removed", diff.removed)
+    r.add_all("option", args)
+    r.add("option", "-classpath")
+    r.add("option", std.text.join(cp.entries, ":"))
+    r.add_all("snapshot", cp.abis)
+    let jars = if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() }
+    for j in jars { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)) }
+    r.add("out", dest)
+    r.add("cache", "${p.build_dir}/bloodle/kotlin-$set-cache")
+    r.add("root", root)
+    r.add("full", if full { "true" } else { "false" })
+    if !for_test { r.add("input", dest); r.add("to", abi_file(p, "kotlin")) }
+    std.sys.Fs.make_dir_all(dest)?
+    out = r.text.clone()
+    let outputs: Vec<str> = [dest.clone()]
+    if !for_test { outputs.push(abi_file(p, "kotlin")) }
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs })
+}
+
+fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let p = plans[t.module]
+    let for_test = t.job == Job.JavaTest
+    let set = if for_test { "test" } else { "main" }
+    let java = if for_test { p.java_test.clone() } else { p.java_main.clone() }
+    let kotlin = if for_test { p.kotlin_test.len() } else { p.kotlin_main.len() }
+    let dest = classes_dir(p, "java", set)
+    let file = "${p.build_dir}/bloodle/java-$set.state"
+    if java.len() == 0 {
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)?; std.sys.Fs.remove_tree(dest)? }
+        return .Done(.NoSource)
+    }
+    let cp = compile_classpath(plans, t.module, for_test)?
+    let own = ""
+    if kotlin > 0 {
+        // Java sees this module's Kotlin classes.
+        cp.entries.push(classes_dir(p, "kotlin", set))
+        own = if for_test { hash_files(files_below(classes_dir(p, "kotlin", set))?)? } else { hash_files([abi_file(p, "kotlin")])? }
+    }
+    let args: Vec<str> = ["-g", "-encoding", "UTF-8", "--release", "${p.level}"]
+    for a in p.module.java_args { args.push(a.clone()) }
+    let prep = prepare(p, "java-$set", "java ${std.text.join(args, " ")} ${std.text.join(p.processors, " ")}", digest("${cp.hash} $own"), java, o)?
+    if prep.fresh { return .Done(.UpToDate) }
+    let diff = changes(prep.old.inputs, prep.state.inputs)
+    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key || prep.old.classpath != prep.state.classpath
+    let r = Request.new("javac", id)
+    r.add_all("source", java)
+    r.add_all("changed", diff.changed)
+    r.add_all("removed", diff.removed)
+    r.add_all("option", args)
+    r.add_all("classpath", cp.entries)
+    r.add_all("processor", p.processors)
+    r.add("generated", "${p.build_dir}/generated/sources/annotationProcessor/java/$set")
+    r.add("out", dest)
+    r.add("state", "${p.build_dir}/bloodle/java-$set.classes")
+    r.add("full", if full { "true" } else { "false" })
+    let outputs: Vec<str> = [dest.clone()]
+    if !for_test {
+        // With Kotlin around, its richer snapshot format serves both languages.
+        r.add_all("compiler", p.compiler)
+        r.add("input", dest)
+        r.add("to", abi_file(p, "java"))
+        outputs.push(abi_file(p, "java"))
+    }
+    if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
+    out = r.text.clone()
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs })
+}
+
+fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = plans[me]
+    let out: Vec<str> = []
+    if for_test {
+        for l in ["java", "kotlin"] { out.push(classes_dir(p, l, "test")) }
+        out.push("${p.build_dir}/resources/test")
+    }
+    let own: Vec<u64> = [me]
+    let modules = if for_test { p.test_runtime_modules.clone() } else { p.runtime_modules.clone() }
+    for m in modules { if m != me { own.push(m) } }
+    for m in own {
+        for d in main_dirs(plans[m]) { out.push(d.clone()) }
+        out.push("${plans[m].build_dir}/resources/main")
+    }
+    let live: Vec<str> = []
+    for d in out { if std.sys.Fs.exists(d)? { live.push(d.clone()) } }
+    for j in if for_test { p.test_runtime_jars.clone() } else { p.runtime_jars.clone() } { live.push(j.clone()) }
+    live
+}
+
+fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let p = plans[t.module]
+    if p.kotlin_test.len() + p.java_test.len() == 0 { return .Done(.NoSource) }
+    let entries = runtime_entries(plans, t.module, true)?
+    let inputs: Vec<str> = []
+    for e in entries { if !e.ends_with(".jar") { for f in files_below(e)? { if !f.ends_with(".kotlin_module") { inputs.push(f.clone()) } } } }
+    inputs.sort()
+    let reports = "${p.build_dir}/test-results/test"
+    let key = "test ${p.jdk} ${std.text.join(p.module.test_jvm_args, " ")} ${std.text.join(o.filters, " ")} ${std.text.join(entries, ":")}"
+    let prep = prepare(p, "test", key, "", inputs, o)?
+    if prep.fresh { return .Done(.UpToDate) }
+    let r = Request.new("test", id)
+    r.add("java", p.jdk)
+    r.add("cwd", p.module.dir)
+    r.add("reports", reports)
+    r.add("jvmarg", "-ea")
+    let heap = false
+    for a in p.module.test_jvm_args { if a.starts_with("-Xmx") { heap = true } }
+    if !heap { r.add("jvmarg", "-Xmx512m") }
+    r.add_all("jvmarg", p.module.test_jvm_args)
+    r.add("classpath", "$lib/junit.jar")
+    r.add_all("classpath", entries)
+    for l in ["java", "kotlin"] { let d = classes_dir(p, l, "test"); if std.sys.Fs.exists(d)? { r.add("root", d) } }
+    r.add_all("filter", o.filters)
+    if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
+    out = r.text.clone()
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: [reports] })
+}
+
+fn copy_resources(p: Plan, set: str, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let files = if set == "main" { p.resources.clone() } else { p.test_resources.clone() }
+    let dest = "${p.build_dir}/resources/$set"
+    let from = "${p.module.dir}/src/$set/resources"
+    let prep = prepare(p, "resources-$set", "resources", "", files, o)?
+    if files.len() == 0 {
+        if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)?; std.sys.Fs.remove_tree(dest)? }
+        return .NoSource
+    }
+    if prep.fresh { return .UpToDate }
+    if std.sys.Fs.exists(dest)? { std.sys.Fs.remove_tree(dest)? }
+    for f in files {
+        let to = "$dest${f[from.len()..]}"
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? dest)?
+        let _ = std.sys.Fs.copy_file(f, to)?
+    }
+    finish(mut prep.state, prep.file, [dest])?
+    .Executed
+}
+
+fn archive_name(p: Plan) -> str {
+    if p.module.version == "unspecified" || p.module.version == "" { p.module.name.clone() } else { "${p.module.name}-${p.module.version}" }
+}
+
+fn jar_path(p: Plan) -> str { "${p.build_dir}/libs/${archive_name(p)}.jar" }
+
+fn parents(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..name.len() { if name.byte(i) == '/' { out.push(name[0..i + 1].clone()) } }
+    out
+}
+
+fn make_jar(p: Plan, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, zip.Error } {
+    let roots: Vec<str> = [classes_dir(p, "java", "main"), classes_dir(p, "kotlin", "main"), "${p.build_dir}/resources/main"]
+    let inputs: Vec<str> = []
+    for r in roots { for f in files_below(r)? { inputs.push(f.clone()) } }
+    let path = jar_path(p)
+    let prep = prepare(p, "jar", "jar $path", "", inputs, o)?
+    if prep.fresh { return .UpToDate }
+    let a = zip.Archive.new()
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert("META-INF/")
+    a.put("META-INF/", [], .Stored)?
+    a.put("META-INF/MANIFEST.MF", std.bytes.of_str("Manifest-Version: 1.0\r\n\r\n"), .Deflated)?
+    for r in roots {
+        for f in files_below(r)? {
+            let name = f[r.len() + 1..].clone()
+            for d in parents(name) { if seen.insert(d.clone()) { a.put(d, [], .Stored)? } }
+            a.put(name, std.sys.Fs.read(f)?, .Deflated)?
+        }
+    }
+    std.sys.Fs.make_dir_all("${p.build_dir}/libs")?
+    std.sys.Fs.write_atomic(path, zip.Archive.to_bytes(a))?
+    finish(mut prep.state, prep.file, [path])?
+    .Executed
+}
+
+const UNIX_START: str = r#"#!/bin/sh
+# Start script generated by bloodle.
+app=$0
+while [ -h "$app" ]; do
+  link=$(readlink "$app")
+  case $link in /*) app=$link ;; *) app=$(dirname "$app")/$link ;; esac
+done
+APP_HOME=$(cd "$(dirname "$app")/.." && pwd -P) || exit 1
+if [ -n "$JAVA_HOME" ]; then java=$JAVA_HOME/bin/java; else java=java; fi
+exec "$java" $JAVA_OPTS $@OPTS@ -classpath "@CLASSPATH@" @MAIN@ "$@"
+"#
+
+const WINDOWS_START: str = r#"@echo off
+rem Start script generated by bloodle.
+setlocal
+set APP_HOME=%~dp0..
+if defined JAVA_HOME (set "JAVA_EXE=%JAVA_HOME%\bin\java.exe") else (set JAVA_EXE=java.exe)
+"%JAVA_EXE%" %JAVA_OPTS% %@OPTS@% -classpath "@CLASSPATH@" @MAIN@ %*
+exit /b %ERRORLEVEL%
+"#
+
+/// Everything in a distribution: `(name inside, file on disk, executable)`.
+fn distribution(plans: Vec<Plan>, me: u64) -> Vec<(str, str, bool)> {
+    let p = plans[me]
+    let name = p.module.name.clone()
+    let out: Vec<(str, str, bool)> = [("lib/${archive_name(p)}.jar", jar_path(p), false)]
+    for m in p.runtime_modules { out.push(("lib/${archive_name(plans[m])}.jar", jar_path(plans[m]), false)) }
+    for j in p.runtime_jars { let leaf = j.split("/"); out.push(("lib/${leaf[leaf.len() - 1]}", j.clone(), false)) }
+    out.push(("bin/$name", "${p.build_dir}/scripts/$name", true))
+    out.push(("bin/$name.bat", "${p.build_dir}/scripts/$name.bat", true))
+    out
+}
+
+fn upper(s: str) -> str {
+    let b: Vec<u8> = []
+    for c in std.bytes.of_str(s) {
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c)
+        b.push(if !word { '_' } else if c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    std.text.from_utf8(b) ?? "APP"
+}
+
+fn start_scripts(plans: Vec<Plan>, me: u64, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let p = plans[me]
+    let names: Vec<str> = []
+    for e in distribution(plans, me) { if e.0.starts_with("lib/") { names.push(e.0.clone()) } }
+    let prep = prepare(p, "scripts", "scripts 1 ${p.module.main_class} ${std.text.join(names, " ")}", "", [], o)?
+    if prep.fresh { return .UpToDate }
+    let dir = "${p.build_dir}/scripts"
+    std.sys.Fs.make_dir_all(dir)?
+    let unix: Vec<str> = []
+    let windows: Vec<str> = []
+    for n in names { unix.push("$$APP_HOME/$n"); windows.push("%APP_HOME%\\${n.replace("/", "\\")}") }
+    let opts = "${upper(p.module.name)}_OPTS"
+    let path = "$dir/${p.module.name}"
+    std.sys.write_text(path, UNIX_START.replace("@OPTS@", opts).replace("@CLASSPATH@", std.text.join(unix, ":")).replace("@MAIN@", p.module.main_class))?
+    std.sys.write_text("$path.bat", WINDOWS_START.replace("@OPTS@", opts).replace("@CLASSPATH@", std.text.join(windows, ";")).replace("@MAIN@", p.module.main_class).replace("\n", "\r\n"))?
+    make_executable([path])?
+    finish(mut prep.state, prep.file, [dir])?
+    .Executed
+}
+
+fn make_executable(paths: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/chmod")
+    cmd.args.push("755")
+    for p in paths { cmd.args.push(p.clone()) }
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
+fn package_dist(plans: Vec<Plan>, me: u64, job: Job, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, zip.Error, tar.Error } {
+    let p = plans[me]
+    let content = distribution(plans, me)
+    let inputs: Vec<str> = []
+    for e in content { inputs.push(e.1.clone()) }
+    let name = archive_name(p)
+    let what = match job { .DistZip => "zip", .DistTar => "tar", _ => "install" }
+    let dest = if what == "install" { "${p.build_dir}/install/${p.module.name}" } else { "${p.build_dir}/distributions/$name.$what" }
+    let prep = prepare(p, "dist-$what", "dist 2 $dest", "", inputs, o)?
+    if prep.fresh { return .UpToDate }
+    std.sys.Fs.make_dir_all("${p.build_dir}/distributions")?
+    match job {
+        .DistZip => {
+            let a = zip.Archive.new()
+            for d in ["", "lib/", "bin/"] { a.put("$name/$d", [], .Stored)? }
+            for e in content {
+                a.put("$name/${e.0}", std.sys.Fs.read(e.1)?, .Deflated)?
+            }
+            // Unix modes, so that scripts stay executable once unpacked.
+            let runnable: Set<str> = Set.new()
+            for e in content { if e.2 { let _ = runnable.insert("$name/${e.0}") } }
+            let out = zip.Archive.new()
+            for e in move zip.Archive.into_entries(move a) {
+                let entry = e
+                let mode: u32 = if entry.path.ends_with("/") { 16877 } else if runnable.contains(entry.path) { 33261 } else { 33188 }
+                entry.version_made_by = 788
+                entry.external_attrs = mode * 65536
+                out.put_entry(move entry)?
+            }
+            std.sys.Fs.write_atomic(dest, zip.Archive.to_bytes(out))?
+        },
+        .DistTar => {
+            let w = tar.Writer.new()
+            let bytes: Vec<u8> = []
+            for d in ["", "lib/", "bin/"] { let h = tar.Header.dir("$name/$d"); h.mode = 493; w.write_entry(h, [], mut bytes)? }
+            for e in content {
+                let data = std.sys.Fs.read(e.1)?
+                let h = tar.Header.file("$name/${e.0}", data.len())
+                if e.2 { h.mode = 493 }
+                w.write_entry(h, data, mut bytes)?
+            }
+            tar.Writer.finish(move w, mut bytes)?
+            std.sys.Fs.write_atomic(dest, bytes)?
+        },
+        _ => {
+            if std.sys.Fs.exists(dest)? { std.sys.Fs.remove_tree(dest)? }
+            let scripts: Vec<str> = []
+            for e in content {
+                std.sys.Fs.make_dir_all(std.path.parent("$dest/${e.0}") ?? dest)?
+                let _ = std.sys.Fs.copy_file(e.1, "$dest/${e.0}")?
+                if e.2 { scripts.push("$dest/${e.0}") }
+            }
+            make_executable(scripts)?
+        },
+    }
+    finish(mut prep.state, prep.file, [dest])?
+    .Executed
+}
+
+fn clean(p: Plan) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(p.build_dir)? { return .UpToDate }
+    // Never follow a link out of the project.
+    if std.sys.Fs.lstat(p.build_dir)?.kind is .Symlink { std.sys.Fs.remove(p.build_dir)? } else { std.sys.Fs.remove_tree(p.build_dir)? }
+    .Executed
+}
+
+pub struct Report { executed: u64 = 0, fresh: u64 = 0, failed: Vec<(str, Vec<str>)> = [] }
+
+fn say(o: Options, line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !o.quiet { std.sys.Stdio.write_out("$line\n")? }
+}
+
+/// Jars on a Kotlin task's classpath whose ABI snapshot does not exist yet.
+fn missing_snapshots(p: Plan, job: Job, home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for j in if job == Job.KotlinTest { p.test_compile_jars.clone() } else { p.compile_jars.clone() } {
+        if !std.sys.Fs.exists(jar_snapshot(home, p.module.kotlin, j))? { out.push(j.clone()) }
+    }
+    out
+}
+
+struct Engine {
+    done: Vec<bool>,
+    started: Vec<bool>,
+    waiting: Vec<Pending>,
+    /// Requests ready to send.
+    outbox: str,
+    /// Snapshot files asked for and not yet written.
+    snapshots: Vec<str>,
+    report: Report,
+}
+
+const SNAPSHOT_ID: u64 = 1_000_000
+
+fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, o: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let id = tasks[i].id.clone()
+    match how {
+        .Executed => { e.report.executed += 1; say(o, "> Task $id")? },
+        .UpToDate => { e.report.fresh += 1; say(o, "> Task $id UP-TO-DATE")? },
+        .NoSource => say(o, "> Task $id NO-SOURCE")?,
+        .Lifecycle => {},
+        .Failed => say(o, "\n> Task $id FAILED")?,
+    }
+    for l in log {
+        // The worker's own progress notes only matter when asked for.
+        if l.starts_with("java: ") { continue }
+        if how == Outcome.Failed || l.starts_with("w: ") || l.contains(": warning:") { std.sys.Stdio.write_out("$l\n")? }
+    }
+    if how == Outcome.Failed { e.report.failed.push((id, log.clone())) } else { e.done[i] = true }
+}
+
+/// Starts every task whose dependencies are done, until nothing more can start without a reply.
+fn start_ready(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, zip.Error, tar.Error } {
+    loop {
+        let progress = false
+        for i in 0..tasks.len() {
+            if e.started[i] || (e.report.failed.len() > 0 && !o.keep_going) { continue }
+            let ready = true
+            for d in tasks[i].needs_tasks { if !e.done[d] { ready = false } }
+            if !ready { continue }
+            let t = tasks[i].clone()
+            if t.job == Job.KotlinMain || t.job == Job.KotlinTest {
+                let p = plans[t.module]
+                let missing = missing_snapshots(p, t.job, tools.home)?
+                for j in missing {
+                    let to = jar_snapshot(tools.home, p.module.kotlin, j)
+                    if e.snapshots.contains(to) { continue }
+                    let r = Request.new("snapshot", SNAPSHOT_ID)
+                    r.add_all("compiler", p.compiler)
+                    r.add("input", j)
+                    r.add("to", to)
+                    e.outbox.push("${r.text}\n")
+                    e.snapshots.push(to)
+                }
+                if missing.len() > 0 { continue }
+            }
+            e.started[i] = true
+            progress = true
+            let request = ""
+            let start: Start = match t.job {
+                .KotlinMain | .KotlinTest => start_kotlin(mut request, plans, i, t, tools.home, root, o)?,
+                .JavaMain | .JavaTest => start_java(mut request, plans, i, t, o)?,
+                .Test => start_test(mut request, plans, i, t, tools.lib, o)?,
+                .Resources => .Done(copy_resources(plans[t.module], "main", o)?),
+                .TestResources => .Done(copy_resources(plans[t.module], "test", o)?),
+                .Jar => .Done(make_jar(plans[t.module], o)?),
+                .Scripts => .Done(start_scripts(plans, t.module, o)?),
+                .DistZip | .DistTar | .Install => .Done(package_dist(plans, t.module, t.job, o)?),
+                .Clean => .Done(clean(plans[t.module])?),
+                _ => .Done(.Lifecycle),
+            }
+            match move start {
+                .Done(how) => settle(mut e, tasks, i, how, [], o)?,
+                .Sent(p) => {
+                    e.outbox.push("$request\n")
+                    let w = p
+                    w.task = i
+                    e.waiting.push(move w)
+                },
+            }
+        }
+        if !progress { break }
+    }
+}
+
+pub fn execute(plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, zip.Error, tar.Error } {
+    let e = Engine { done: [], started: [], waiting: [], outbox: "", snapshots: [], report: Report {} }
+    for _t in tasks { e.done.push(false); e.started.push(false) }
+    start_ready(mut e, plans, tasks, tools, root, o)?
+    // An up-to-date build never needs the JVM.
+    if e.outbox == "" { return std.mem.replace(mut e.report, Report {}) }
+    let fd = connect(tools)?
+    defer std.sys.Net.close_quiet(move fd)
+    let buf = ""
+    loop {
+        if e.outbox != "" {
+            std.sys.Net.send(fd, std.bytes.of_str(e.outbox))?
+            e.outbox = ""
+        }
+        if e.waiting.len() == 0 && e.snapshots.len() == 0 { break }
+        let reply = next_reply(fd, mut buf)?
+        if reply.id == SNAPSHOT_ID {
+            if reply.result != "ok" { fail std.sys.IoError { kind: .Invalid, path: "ABI snapshot: ${std.text.join(reply.log, " ")}" } }
+            let left: Vec<str> = []
+            for s in e.snapshots { if !std.sys.Fs.exists(s)? { left.push(s.clone()) } }
+            e.snapshots = left
+        } else {
+            let at: u64 = 0
+            while at < e.waiting.len() && e.waiting[at].task != reply.id { at += 1 }
+            if at == e.waiting.len() { fail std.sys.IoError { kind: .Invalid, path: "bloodle worker reply" } }
+            let w = e.waiting[at].clone()
+            let _ = try e.waiting.swap_remove(at)
+            if reply.result == "ok" {
+                finish(mut w.state, w.state_file, w.outputs)?
+                settle(mut e, tasks, w.task, .Executed, reply.log, o)?
+            } else {
+                let log = reply.log.clone()
+                if reply.result == "nomatch" { log.push("No tests found for given includes: ${std.text.join(o.filters, ", ")}") }
+                settle(mut e, tasks, w.task, .Failed, log, o)?
+            }
+        }
+        start_ready(mut e, plans, tasks, tools, root, o)?
+    }
+    std.mem.replace(mut e.report, Report {})
+}

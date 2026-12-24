@@ -1,0 +1,14 @@
+namespace bloodle
+
+test "a jar comes after everything that depends on it" {
+    // netty-handler's real graph.
+    let met: Vec<str> = ["handler", "common", "resolver", "buffer", "transport", "unix", "codec"]
+    let incoming: Map<str, Vec<str>> = Map.new()
+    incoming.insert("common", ["handler", "resolver", "buffer", "transport", "unix", "codec"])
+    incoming.insert("resolver", ["handler", "transport"])
+    incoming.insert("buffer", ["handler", "transport", "unix", "codec"])
+    incoming.insert("transport", ["handler", "unix", "codec"])
+    incoming.insert("unix", ["handler"])
+    incoming.insert("codec", ["handler"])
+    assert consumers_first(met, incoming) == ["handler", "unix", "codec", "transport", "resolver", "buffer", "common"]
+}

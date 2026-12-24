@@ -1,0 +1,41 @@
+namespace bloodle
+
+fn files(settings: str, root: str, core: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    m.insert("/p/settings.gradle.kts", settings.clone())
+    m.insert("/p/build.gradle.kts", root.clone())
+    m.insert("/p/core/build.gradle.kts", core.clone())
+    m
+}
+
+test "a kotlin module takes its version from the root" {
+    let b = load("/p", files("rootProject.name = \"x\"\ninclude(\"core\")", "plugins { kotlin(\"jvm\") version \"2.2.20\" apply false }\nallprojects { group = \"g\"\n version = \"1.0\"\n repositories { mavenCentral() } }", "plugins { kotlin(\"jvm\") }\nkotlin { jvmToolchain(21) }\ndependencies { testImplementation(kotlin(\"test\")) }\ntasks.test { useJUnitPlatform() }"))?
+    assert b.name == "x"
+    assert b.modules.len() == 2
+    let m = b.modules[1]
+    assert m.path == ":core" && m.kotlin == "2.2.20" && m.toolchain == 21 && m.junit_platform
+    assert m.version == "1.0" && m.repos.len() == 1
+    assert m.deps[0].target == Target.External("org.jetbrains.kotlin:kotlin-test:2.2.20")
+    assert b.modules[0].kotlin == ""
+}
+
+test "an unknown plugin or block goes to gradle" {
+    let one = try load("/p", files("include(\"core\")", "", "plugins { id(\"com.android.library\") }"))
+    assert one.is_err()
+    let two = try load("/p", files("include(\"core\")", "", "plugins { java }\nsourceSets { }"))
+    assert two.is_err()
+    let three = try load("/p", files("include(\"core\")", "", "plugins { java }\ndependencies { implementation(\"a:b:1.+\") }"))
+    assert three.is_err()
+}
+
+test "groovy scripts read the same way" {
+    let m: Map<str, str> = Map.new()
+    m.insert("/p/gradle.properties", "guavaVersion=33.4.0-jre\norg.gradle.parallel=true\n")
+    m.insert("/p/build.gradle", "plugins { id 'java' }\nrepositories { mavenCentral() }\nsourceCompatibility = JavaVersion.VERSION_17\ndependencies {\n implementation \"com.google.guava:guava:$$guavaVersion\"\n testImplementation(platform('org.junit:junit-bom:5.10.2'))\n implementation('a:b:1') { exclude group: 'x', module: 'y' }\n}\ntest { useJUnitPlatform() }\n")
+    let b = load("/p", m)?
+    let r = b.modules[0]
+    assert r.java && r.source_level == 17 && r.junit_platform
+    assert r.deps[0].target == Target.External("com.google.guava:guava:33.4.0-jre")
+    assert r.deps[1].platform
+    assert r.deps[2].exclude[0] == "x:y"
+}

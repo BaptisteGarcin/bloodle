@@ -1,0 +1,149 @@
+/// Gradle Module Metadata: what a library published with Gradle says about itself, beyond its POM.
+/// Gradle prefers it to the POM, and versions can differ between the two, so bloodle must too.
+namespace bloodle
+
+@derive(std.Json)
+@std.Json(transparent)
+struct RawValue { @std.Json(raw) text: str }
+
+@derive(std.Json)
+struct RichVersion { @std.Json(rename: "requires") wanted: str = "", strictly: str = "", prefers: str = "", rejects: Vec<str> = [] }
+
+@derive(std.Json)
+struct ModuleExclude { group: str = "*", module: str = "*" }
+
+@derive(std.Json)
+struct ModuleCapability { group: str, name: str }
+
+@derive(std.Json)
+struct ModuleDep {
+    group: str,
+    module: str,
+    version: RichVersion = RichVersion {},
+    attributes: Map<str, RawValue> = Map.new(),
+    excludes: Vec<ModuleExclude> = [],
+    @std.Json(rename: "requestedCapabilities") requested: Vec<ModuleCapability> = [],
+}
+
+@derive(std.Json)
+struct ModuleAt { group: str, module: str, version: str }
+
+@derive(std.Json)
+struct ModuleFile { url: str }
+
+@derive(std.Json)
+struct ModuleVariant {
+    name: str,
+    attributes: Map<str, RawValue> = Map.new(),
+    @std.Json(rename: "available-at") at: Option<ModuleAt>,
+    dependencies: Vec<ModuleDep> = [],
+    @std.Json(rename: "dependencyConstraints") constraints: Vec<ModuleDep> = [],
+    files: Vec<ModuleFile> = [],
+    capabilities: Vec<ModuleCapability> = [],
+}
+
+@derive(std.Json)
+pub struct ModuleFileText { variants: Vec<ModuleVariant> = [] }
+
+/// One edge of the dependency graph.
+pub struct Edge { ga: str, version: str, platform: bool = false, exclude: Vec<str> = [] }
+
+/// A module as one consumer sees it, whichever file described it.
+pub struct Component {
+    deps: Vec<Edge> = [],
+    constraints: Vec<Edge> = [],
+    /// Paths inside the repository.
+    files: Vec<str> = [],
+    /// Other modules this one replaces.
+    provides: Vec<str> = [],
+}
+
+fn attribute(m: Map<str, RawValue>, name: str) -> str {
+    if m.lookup(name) is .Some(v) { v.text.replace("\"", "") } else { "" }
+}
+
+/// How well a variant suits a JVM consumer: `.None` when it doesn't, else higher is better.
+fn suits(v: ModuleVariant, ga: str, platform: bool, runtime: bool, level: u64) -> Option<u64> {
+    let a = v.attributes
+    let category = attribute(a, "org.gradle.category")
+    if platform { if category != "platform" { return .None } } else if category != "" && category != "library" { return .None }
+    let usage = attribute(a, "org.gradle.usage")
+    let score: u64 = 0
+    if usage.starts_with("java-runtime") { score = if runtime { 1000 } else { 0 } } else if usage.starts_with("java-api") { if runtime { return .None }; score = 1000 } else if usage != "" { return .None }
+    let kotlin = attribute(a, "org.jetbrains.kotlin.platform.type")
+    if kotlin != "" && kotlin != "jvm" { return .None }
+    let elements = attribute(a, "org.gradle.libraryelements")
+    if elements != "" && elements != "jar" { return .None }
+    let env = attribute(a, "org.gradle.jvm.environment")
+    if env == "standard-jvm" { score += 500 } else if env == "non-jvm" { return .None }
+    let bundling = attribute(a, "org.gradle.dependency.bundling")
+    if bundling == "" || bundling == "external" { score += 200 }
+    let needs_level = std.num.parse_u64(attribute(a, "org.gradle.jvm.version")) ?? 0
+    if needs_level > level { return .None }
+    if v.capabilities.len() > 0 {
+        let own = false
+        for c in v.capabilities { if "${c.group}:${c.name}" == ga { own = true } }
+        // An optional feature, only for those who ask for it by name.
+        if !own { return .None }
+    }
+    .Some(score + needs_level)
+}
+
+fn module_edge(d: ModuleDep) -> Edge fails { ResolveError } {
+    let ga = "${d.group}:${d.module}"
+    if d.version.strictly != "" || d.version.rejects.len() > 0 { fail ResolveError { what: "strict version of $ga" } }
+    if d.version.wanted == "" && d.version.prefers != "" { fail ResolveError { what: "preferred version of $ga" } }
+    if d.requested.len() > 0 { fail ResolveError { what: "a feature variant of $ga" } }
+    let category = attribute(d.attributes, "org.gradle.category")
+    if category == "enforced-platform" { fail ResolveError { what: "enforced platform $ga" } }
+    let e = Edge { ga, version: d.version.wanted.clone(), platform: category == "platform" }
+    for x in d.excludes { e.exclude.push("${x.group}:${x.module}") }
+    e
+}
+
+/// Resolves `../` in a file's URL against the module's own directory.
+fn join_url(dir: str, url: str) -> str {
+    let parts = dir.split("/")
+    for s in url.split("/") { if s == ".." { let _ = try parts.pop() } else { parts.push(s.clone()) } }
+    std.text.join(parts, "/")
+}
+
+pub fn from_module(text: [u8], gav: str, platform: bool, runtime: bool, level: u64) -> Component fails { ResolveError } {
+    let m = std.json.decode_bytes<ModuleFileText>(text) catch { _ => fail ResolveError { what: "module metadata of $gav" } }
+    let p = gav.split(":")
+    let ga = "${p[0]}:${p[1]}"
+    let best: u64 = 0
+    let ties: u64 = 0
+    let at: u64 = 0
+    for i in 0..m.variants.len() {
+        if suits(m.variants[i], ga, platform, runtime, level) is .Some(s) {
+            if ties == 0 || s > best { best = s; ties = 1; at = i } else if s == best { ties += 1 }
+        }
+    }
+    if ties == 0 { fail ResolveError { what: "no JVM variant of $gav" } }
+    if ties > 1 { fail ResolveError { what: "several variants of $gav fit" } }
+    let v = m.variants[at].clone()
+    let c = Component {}
+    if v.at is .Some(a) {
+        c.deps.push(Edge { ga: "${a.group}:${a.module}", version: a.version.clone(), platform })
+        return c
+    }
+    for d in v.dependencies { c.deps.push(module_edge(d)?) }
+    for d in v.constraints { c.constraints.push(module_edge(d)?) }
+    let dir = "${p[0].replace(".", "/")}/${p[1]}/${p[2]}"
+    for f in v.files { c.files.push(join_url(dir, f.url)) }
+    for x in v.capabilities { if "${x.group}:${x.name}" != ga { c.provides.push("${x.group}:${x.name}") } }
+    c
+}
+
+test "a variant is picked for the JVM, its usage and its Java level" {
+    let text = r#"{"variants":[
+      {"name":"api","attributes":{"org.gradle.usage":"java-api","org.gradle.jvm.version":8},"dependencies":[{"group":"g","module":"x","version":{"requires":"1"}}],"files":[{"name":"a","url":"a-1.jar"}]},
+      {"name":"api17","attributes":{"org.gradle.usage":"java-api","org.gradle.jvm.version":"17"},"files":[{"name":"a","url":"../2/a-2.jar"}]},
+      {"name":"js","attributes":{"org.gradle.usage":"kotlin-api","org.jetbrains.kotlin.platform.type":"js"}}]}"#
+    let old = from_module(std.bytes.of_str(text), "g:a:1", false, false, 11)?
+    assert old.files == ["g/a/1/a-1.jar"]
+    assert old.deps[0].ga == "g:x"
+    let new = from_module(std.bytes.of_str(text), "g:a:1", false, false, 21)?
+    assert new.files == ["g/a/2/a-2.jar"]
+}

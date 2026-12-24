@@ -1,0 +1,181 @@
+package bloodle;
+
+import java.io.*;
+import java.net.*;
+import java.nio.channels.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.*;
+
+/** The warm JVM: listens on a private Unix socket and runs compilers and tests for the Blood engine. */
+public final class Worker {
+    private static final Map<String, BiFunction<Map<String, List<String>>, Consumer<String>, String>> KOTLIN = new ConcurrentHashMap<>();
+    private static Path driverJar;
+
+    public static void main(String[] args) throws Exception {
+        Path socket = Path.of(args[0]);
+        driverJar = Path.of(args[1]);
+        long idleMillis = Long.parseLong(args[2]) * 1000;
+        Files.createDirectories(socket.getParent(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Files.deleteIfExists(socket);
+        AtomicLong lastUse = new AtomicLong(System.currentTimeMillis());
+        AtomicInteger busy = new AtomicInteger();
+        ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+        server.bind(UnixDomainSocketAddress.of(socket));
+        Files.setPosixFilePermissions(socket, PosixFilePermissions.fromString("rw-------"));
+        Thread reaper = new Thread(() -> {
+            while (true) {
+                try { Thread.sleep(Math.min(idleMillis, 5000)); } catch (InterruptedException e) { return; }
+                if (busy.get() == 0 && System.currentTimeMillis() - lastUse.get() > idleMillis) {
+                    try { Files.deleteIfExists(socket); } catch (IOException ignored) { }
+                    System.exit(0);
+                }
+            }
+        });
+        reaper.setDaemon(true);
+        reaper.start();
+        ExecutorService pool = Executors.newCachedThreadPool();
+        while (true) {
+            SocketChannel client = server.accept();
+            busy.incrementAndGet();
+            pool.execute(() -> {
+                try (client) {
+                    serve(client, socket);
+                } catch (IOException e) {
+                    System.err.println("client: " + e);
+                } finally {
+                    lastUse.set(System.currentTimeMillis());
+                    busy.decrementAndGet();
+                }
+            });
+        }
+    }
+
+    /** Requests on one connection run in parallel; each reply carries the id of its request. */
+    private static void serve(SocketChannel client, Path socket) throws IOException {
+        BufferedReader in = new BufferedReader(Channels.newReader(client, StandardCharsets.UTF_8));
+        // A channel's writer and reader share one lock, so replies go through a second view of the channel.
+        ExecutorService jobs = Executors.newFixedThreadPool(Math.max(2, Runtime.getRuntime().availableProcessors()));
+        Object lock = new Object();
+        try {
+            for (Request req; (req = Request.read(in)) != null; ) {
+                Request r = req;
+                if (r.get("cmd").equals("stop")) {
+                    Files.deleteIfExists(socket);
+                    System.exit(0);
+                }
+                jobs.execute(() -> {
+                    byte[] reply = answer(r).getBytes(StandardCharsets.UTF_8);
+                    try {
+                        synchronized (lock) {
+                            var buf = java.nio.ByteBuffer.wrap(reply);
+                            while (buf.hasRemaining()) client.write(buf);
+                        }
+                    } catch (IOException e) {
+                        System.err.println("reply: " + e);
+                    }
+                });
+            }
+        } finally {
+            jobs.shutdown();
+        }
+    }
+
+    private static String answer(Request req) {
+        StringBuffer log = new StringBuffer();
+        Consumer<String> sink = s -> s.lines().forEach(l -> log.append("log\t").append(l).append('\n'));
+        String result;
+        try {
+            result = handle(req, sink);
+        } catch (Throwable t) {
+            StringWriter trace = new StringWriter();
+            t.printStackTrace(new PrintWriter(trace));
+            sink.accept(trace.toString());
+            result = "error";
+        }
+        return "id\t" + req.get("id", "0") + "\n" + log + "done\t" + result + "\n";
+    }
+
+    private static String handle(Request req, Consumer<String> log) throws Exception {
+        return switch (req.get("cmd")) {
+            case "ping", "stop" -> "ok";
+            case "javac" -> new JavaCompiler(req, log).run() ? snapshot(req, log) : "failed";
+            case "kotlinc" -> kotlin(req, log, "kotlinc").equals("ok") ? snapshot(req, log) : "failed";
+            case "snapshot" -> snapshot(req, log);
+            case "test" -> test(req, log);
+            default -> throw new IllegalArgumentException("unknown command " + req.get("cmd"));
+        };
+    }
+
+    /** Each Kotlin version gets its own class loader, so projects on different versions can share a worker. */
+    @SuppressWarnings("unchecked")
+    private static String kotlin(Request req, Consumer<String> log, String cmd) {
+        List<String> impl = req.all("compiler");
+        var driver = KOTLIN.computeIfAbsent(String.join("\n", impl), k -> {
+            try {
+                List<URL> urls = new ArrayList<>();
+                urls.add(driverJar.toUri().toURL());
+                for (String p : impl) urls.add(Path.of(p).toUri().toURL());
+                ClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+                return (BiFunction<Map<String, List<String>>, Consumer<String>, String>)
+                    loader.loadClass("bloodle.kotlin.Driver").getConstructor().newInstance();
+            } catch (Exception e) {
+                throw new IllegalStateException("cannot load the Kotlin compiler", e);
+            }
+        });
+        Map<String, List<String>> fields = new HashMap<>();
+        fields.put("cmd", List.of(cmd));
+        for (String key : List.of("source", "changed", "removed", "option", "out", "cache", "root", "snapshot", "full", "input", "to"))
+            fields.put(key, req.all(key));
+        return driver.apply(fields, log);
+    }
+
+    /** Writes the ABI file of `input` to `to`; downstream modules recompile only when it changes. */
+    private static String snapshot(Request req, Consumer<String> log) throws IOException {
+        if (req.all("to").isEmpty()) return "ok";
+        if (!req.all("compiler").isEmpty()) return kotlin(req, log, "snapshot");
+        Path to = Path.of(req.get("to"));
+        Files.createDirectories(to.getParent());
+        Files.writeString(to, abi(req.files("input")));
+        return "ok";
+    }
+
+    private static String abi(List<File> dirs) throws IOException {
+        List<String> parts = new ArrayList<>();
+        for (File dir : dirs) {
+            if (!dir.isDirectory()) continue;
+            try (var walk = Files.walk(dir.toPath())) {
+                for (Path p : (Iterable<Path>) walk::iterator) {
+                    if (!p.toString().endsWith(".class")) continue;
+                    ClassInfo c = ClassInfo.read(Files.readAllBytes(p));
+                    parts.add(c.name + " " + c.abi);
+                }
+            }
+        }
+        Collections.sort(parts);
+        return Hash.of(String.join("\n", parts));
+    }
+
+    /** Tests run in their own JVM, as in Gradle, so they cannot disturb the worker. */
+    private static String test(Request req, Consumer<String> log) throws Exception {
+        Path reports = Path.of(req.get("reports"));
+        JavaCompiler.deleteTree(reports);
+        Files.createDirectories(reports);
+        List<String> cmd = new ArrayList<>();
+        cmd.add(Path.of(req.get("java"), "bin", "java").toString());
+        cmd.addAll(req.all("jvmarg"));
+        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, req.all("classpath")), "bloodle.junit.TestMain", reports.toString()));
+        for (String r : req.all("root")) cmd.addAll(List.of("--root", r));
+        for (String f : req.all("filter")) cmd.addAll(List.of("--filter", f));
+        Process p = new ProcessBuilder(cmd).directory(new File(req.get("cwd"))).redirectErrorStream(true).start();
+        p.getOutputStream().close();
+        try (BufferedReader r = p.inputReader(StandardCharsets.UTF_8)) {
+            for (String line; (line = r.readLine()) != null; ) log.accept(line.isEmpty() ? " " : line);
+        }
+        return switch (p.waitFor()) { case 0 -> "ok"; case 3 -> "nomatch"; default -> "failed"; };
+    }
+}

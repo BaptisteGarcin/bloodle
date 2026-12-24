@@ -1,0 +1,99 @@
+/// The engine's side of the warm JVM: starting it, and many requests over one socket.
+namespace bloodle
+
+pub struct Reply { id: u64, result: str, log: Vec<str> }
+
+pub struct Request { text: str }
+
+fn Request.new(cmd: str, id: u64) -> Request { Request { text: "cmd\t$cmd\nid\t$id\n" } }
+
+fn Request.add(mut r: Request, key: str, value: str) {
+    r.text.push(key)
+    r.text.push("\t")
+    r.text.push(value)
+    r.text.push("\n")
+}
+
+fn Request.add_all(mut r: Request, key: str, values: Vec<str>) { for v in values { r.add(key, v) } }
+
+pub struct Tools { home: str, lib: str, jdk: str }
+
+fn Tools.socket(t: Tools) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = t.jdk.clone()
+    for j in ["worker", "driver"] {
+        let st = std.sys.Fs.stat("${t.lib}/$j.jar")?
+        id.push(" ${t.lib}/$j.jar ${st.len} ${st.modified.ns}")
+    }
+    "${t.home}/worker/${digest(id)[0..16]}.sock"
+}
+
+/// Connects to the worker, starting one if none answers. A lock keeps two builds from starting two.
+fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let socket = t.socket()?
+    let first = try std.sys.Unix.connect(socket)
+    match move first {
+        .Ok(fd) => return move fd,
+        .Err(_) => {},
+    }
+    let dir = std.path.parent(socket) ?? "/tmp"
+    if !std.sys.Fs.exists(t.home)? { std.sys.Fs.make_dir_all(t.home)? }
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448)? }
+    std.sys.Fs.with_lock("$socket.lock", .Exclusive) {
+        let again = try std.sys.Unix.connect(socket)
+        match move again {
+            .Ok(fd) => std.sys.Net.close_quiet(move fd),
+            .Err(_) => launch(t, socket)?,
+        }
+    }?
+    for _try in 0..400u64 {
+        let next = try std.sys.Unix.connect(socket)
+        match move next {
+            .Ok(fd) => return move fd,
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(25)),
+        }
+    }
+    fail std.sys.IoError { kind: .TimedOut, path: "bloodle worker" }
+}
+
+fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("${t.jdk}/bin/java")
+    for a in ["-Xmx2g", "-XX:+UseParallelGC", "-XX:TieredStopAtLevel=4", "-Dfile.encoding=UTF-8", "-cp"] { cmd.args.push(a.clone()) }
+    cmd.args.push("${t.lib}/worker.jar")
+    cmd.args.push("bloodle.Worker")
+    cmd.args.push(socket.clone())
+    cmd.args.push("${t.lib}/driver.jar")
+    cmd.args.push("1800")
+    let log: std.sys.Stream = .File { path: "$socket.log" }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: log, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(cmd, options)?
+    let left = std.sys.IoChild.detach(move child)
+    match move left {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error } = move e
+            std.sys.IoChild.abort(move child)
+            fail error
+        },
+    }
+}
+
+/// Pulls the next complete reply out of `buf`, reading more from the socket as needed.
+fn next_reply(fd: std.os.Fd, mut buf: str) -> Reply needs { std.sys.Net } fails { std.sys.IoError } {
+    loop {
+        let done = buf.find("\ndone\t") catch { NotFound { .. } => buf.len() }
+        if done < buf.len() {
+            let end = buf.find_from("\n", done + 1) catch { NotFound { .. } => buf.len() }
+            if end < buf.len() {
+                let r = Reply { id: 0, result: buf[done + 6..end].clone(), log: [] }
+                for line in buf[0..done].clone().lines() {
+                    if line.starts_with("id\t") { r.id = std.num.parse_u64(line[3..].clone()) ?? 0 } else if line.starts_with("log\t") { r.log.push(line[4..].clone()) }
+                }
+                buf = buf[end + 1..].clone()
+                return r
+            }
+        }
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Net.recv(fd, mut chunk)? == 0 { fail std.sys.IoError { kind: .BrokenPipe, path: "bloodle worker" } }
+        buf.push(chunk.to_str() ?? "")
+    }
+}

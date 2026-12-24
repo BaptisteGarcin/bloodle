@@ -1,0 +1,6 @@
+Package {
+    name: "bloodle"
+    version: "0.1.0"
+    entry: "bloodle.main"
+    deps: [Dep { name: "xml", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "tar", source: .Blood }]
+}

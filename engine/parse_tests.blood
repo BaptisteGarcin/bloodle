@@ -1,0 +1,32 @@
+namespace bloodle
+
+test "kotlin and groovy dependencies have the same shape" {
+    let k = parse_script("dependencies {\n  implementation(\"a:b:1\")\n}\n")?
+    let g = parse_script("dependencies {\n  implementation 'a:b:1' // why\n}\n")?
+    assert k[0].text == "dependencies"
+    assert k[0].block[0].text == "implementation"
+    assert g[0].block[0].text == "implementation"
+    assert k[0].block[0].args[0].text == "a:b:1"
+    assert g[0].block[0].args[0].text == "a:b:1"
+}
+
+test "plugins keep their version and apply flag" {
+    let s = parse_script("plugins { kotlin(\"jvm\") version \"2.2.20\" apply false }")?
+    let outer = s[0].block[0]
+    assert outer.op == Op.Infix && outer.text == "apply"
+    assert outer.args[0].text == "version"
+    assert outer.args[0].args[1].text == "2.2.20"
+}
+
+test "control flow is refused, not guessed" {
+    let r = try parse_script("if (x) { apply(plugin = \"java\") }")
+    assert r.is_err()
+}
+
+test "chains, assignments and generics" {
+    let s = parse_script("application {\n mainClass.set(\"a.B\")\n mainClass = 'x'\n}\ntasks.withType<Test> { useJUnitPlatform() }")?
+    assert s[0].block[0].text == "set"
+    assert s[0].block[0].recv[0].text == "mainClass"
+    assert s[0].block[1].op == Op.Assign
+    assert s[1].text == "withType" && s[1].args[0].text == "Test"
+}

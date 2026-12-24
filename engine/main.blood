@@ -1,0 +1,300 @@
+/// `bloodle`: takes Gradle's command line, builds what it fully understands, and hands the rest to Gradle.
+namespace bloodle
+
+struct Cli {
+    dir: str = "",
+    tasks: Vec<str> = [],
+    skip: Vec<str> = [],
+    offline: bool = false,
+    fallback: bool = true,
+    stop: bool = false,
+    /// Prints each module's resolved jars instead of building.
+    classpaths: bool = false,
+    options: Options,
+}
+
+fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
+    let c = Cli { options: Options {} }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        let value = ""
+        for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console"] {
+            if a.starts_with("$flag=") { value = a[flag.len() + 1..].clone(); a = flag.clone() }
+        }
+        let takes = a == "--tests" || a == "--args" || a == "-p" || a == "--project-dir" || a == "-x" || a == "--exclude-task" || a == "--console"
+        if takes && value == "" {
+            if i >= args.len() { fail Unsupported { what: "$a without a value" } }
+            value = args[i].clone()
+            i += 1
+        }
+        match a {
+            "--tests" => c.options.filters.push(value),
+            "--args" => c.options.run_args = words(value),
+            "-p" | "--project-dir" => c.dir = value,
+            "-x" | "--exclude-task" => c.skip.push(value),
+            "--console" | "--parallel" | "--no-parallel" | "--daemon" | "--no-daemon" | "--build-cache" | "--no-build-cache" | "--configuration-cache" | "--no-configuration-cache" | "-s" | "--stacktrace" | "--no-watch-fs" | "--watch-fs" => {},
+            "-q" | "--quiet" => c.options.quiet = true,
+            "--continue" => c.options.keep_going = true,
+            "--rerun-tasks" => c.options.rerun = true,
+            "--offline" => c.offline = true,
+            "--no-fallback" => c.fallback = false,
+            "--stop" => c.stop = true,
+            "--classpaths" => c.classpaths = true,
+            _ => {
+                if a.starts_with("-") { fail Unsupported { what: "option $a" } }
+                c.tasks.push(a)
+            },
+        }
+    }
+    c
+}
+
+/// Splits `--args` like Gradle: spaces separate, quotes group.
+fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: Vec<u8> = []
+    let open = false
+    let quote: u8 = 0
+    for c in std.bytes.of_str(s) {
+        if quote != 0 {
+            if c == quote { quote = 0 } else { cur.push(c) }
+        } else if c == '"' || c == '\'' {
+            quote = c
+            open = true
+        } else if c == ' ' {
+            if open || cur.len() > 0 { out.push(std.text.from_utf8(cur.clone()) ?? "") }
+            cur.clear()
+            open = false
+        } else { cur.push(c) }
+    }
+    if open || cur.len() > 0 { out.push(std.text.from_utf8(cur) ?? "") }
+    out
+}
+
+/// Stops every idle bloodle worker. Gradle's own daemons are left to Gradle.
+fn stop_workers(home: str) -> u8 needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 0
+    if std.sys.Fs.exists("$home/worker")? {
+        for e in std.sys.Fs.list("$home/worker")? {
+            if !e.name.ends_with(".sock") { continue }
+            let link = try std.sys.Unix.connect("$home/worker/${e.name}")
+            match move link {
+                .Ok(fd) => {
+                    let sent = try std.sys.Net.send(fd, std.bytes.of_str("cmd\tstop\n\n"))
+                    if sent.is_ok() { n += 1 }
+                    std.sys.Net.close_quiet(move fd)
+                },
+                .Err(_) => {},
+            }
+        }
+    }
+    std.sys.Stdio.write_out("$n worker${if n == 1 { "" } else { "s" }} stopped\n")?
+    0
+}
+
+fn first_existing(paths: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for p in paths { if std.sys.Fs.exists(p)? { return true } }
+    false
+}
+
+/// The nearest directory upward with a settings script, or `start` itself.
+fn find_root(start: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = start.clone()
+    loop {
+        if first_existing(["$at/settings.gradle.kts", "$at/settings.gradle"])? { return at }
+        let up = std.path.parent(at) catch { NotFound { .. } => return start.clone() }
+        if up == at || up == "" { return start.clone() }
+        at = up
+    }
+}
+
+fn read_build(root: str, user_home: str) -> Build needs { std.sys.Fs, std.sys.Env } fails { Unsupported, std.sys.IoError } {
+    for extra in ["$root/buildSrc", "$root/gradle/verification-metadata.xml", "$root/gradle.lockfile", "$user_home/init.gradle", "$user_home/init.gradle.kts", "$root/gradle/libs.versions.toml"] {
+        if std.sys.Fs.exists(extra)? { fail Unsupported { what: extra.clone() } }
+    }
+    if std.sys.Fs.exists("$user_home/init.d")? && std.sys.Fs.list("$user_home/init.d")?.len() > 0 { fail Unsupported { what: "$user_home/init.d" } }
+    if std.sys.Fs.exists("$user_home/gradle.properties")? {
+        let p = properties(std.sys.Fs.read_text("$user_home/gradle.properties") catch { std.Malformed { .. } => "", _ => ? })?
+        for k in p.keys() { if !k.starts_with("org.gradle.") { fail Unsupported { what: "$user_home/gradle.properties: $k" } } }
+    }
+    for v in std.sys.Env.vars() { if v.0.starts_with("ORG_GRADLE_PROJECT_") { fail Unsupported { what: v.0.clone() } } }
+    let sources: Map<str, str> = Map.new()
+    let paths: Vec<str> = ["$root/settings.gradle.kts", "$root/settings.gradle", "$root/build.gradle.kts", "$root/build.gradle", "$root/gradle.properties"]
+    // Module scripts are only known once settings are read, so settings are read twice.
+    for p in paths { read_source(mut sources, p)? }
+    let probe = Build { root: root.clone(), name: "", modules: [], versions: Map.new(), props: Map.new() }
+    if sources.lookup("$root/gradle.properties") is .Some(t) { probe.props = properties(t)? }
+    if script(sources, "$root/settings.gradle") is .Some(s) { settings(mut probe, parse_named(s.1, s.0)?, s.0)? }
+    for m in probe.modules {
+        for f in ["build.gradle.kts", "build.gradle"] { read_source(mut sources, "${m.dir}/$f")? }
+        for f in ["gradle.properties", "gradle.lockfile"] { if std.sys.Fs.exists("${m.dir}/$f")? { fail Unsupported { what: "${m.dir}/$f" } } }
+    }
+    load(root, sources)?
+}
+
+fn read_source(mut into: Map<str, str>, path: str) needs { std.sys.Fs } fails { Unsupported, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return }
+    let text = std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail Unsupported { what: "$path is not UTF-8" }, _ => ? }
+    into.insert(path.clone(), text)
+}
+
+/// Picks the tasks named on the command line, as Gradle would from `dir`.
+fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Unsupported } {
+    let tasks: Vec<Task> = []
+    if c.tasks.len() == 0 { fail Unsupported { what: "no task named" } }
+    for s in c.skip {
+        let parts = s.split(":")
+        if job_named(parts[parts.len() - 1]).is_none() { fail Unsupported { what: "-x $s" } }
+    }
+    for name in c.tasks {
+        let parts = name.split(":")
+        let leaf = parts[parts.len() - 1].clone()
+        let .Some(job) = job_named(leaf) else { fail Unsupported { what: "task $name" } }
+        let hits: u64 = 0
+        for i in 0..plans.len() {
+            let m = b.modules[i]
+            let wanted = if name.contains(":") {
+                let path = if name.starts_with(":") { name[0..name.len() - leaf.len() - 1].clone() } else { ":${name[0..name.len() - leaf.len() - 1]}" }
+                m.path == path || (path == "" && m.path == ":")
+            } else { m.dir == dir || m.dir.starts_with("$dir/") }
+            if !wanted || !has_job(plans[i], job) { continue }
+            hits += 1
+            let _ = add_job(mut tasks, plans, c.skip, i, job)
+        }
+        if hits == 0 { fail Unsupported { what: "task $name" } }
+    }
+    // `clean build` cleans before anything else touches a build directory.
+    let cleans: Vec<u64> = []
+    for i in 0..tasks.len() { if tasks[i].job == Job.Clean { cleans.push(i) } }
+    for t in mut tasks { if t.job != Job.Clean { for k in cleans { add_unique(mut t.needs_tasks, k) } } }
+    tasks
+}
+
+fn to_gradle(args: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !allowed {
+        std.sys.Stdio.eprintln("bloodle: not supported: $why")
+        return 2
+    }
+    std.sys.Stdio.eprintln("bloodle: using Gradle ($why)")
+    let program = if std.sys.Fs.exists("$root/gradlew")? { "$root/gradlew" } else { "gradle" }
+    let argv: Vec<std.bytes.Bytes> = [text_bytes(program)]
+    for a in args { argv.push(text_bytes(a)) }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?)
+}
+
+fn text_bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+
+fn exit_code(e: std.sys.Exit) -> u8 {
+    match e {
+        .Code { code } => code,
+        .Signal { number } => 128 + (number & 127),
+        .Unknown => 1,
+    }
+}
+
+fn run_app(plans: Vec<Plan>, me: u64, o: Options) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = plans[me]
+    let argv: Vec<std.bytes.Bytes> = [text_bytes("${p.jdk}/bin/java"), text_bytes("-cp"), text_bytes(std.text.join(runtime_entries(plans, me, false)?, ":")), text_bytes(p.module.main_class)]
+    for a in o.run_args { argv.push(text_bytes(a)) }
+    let cmd = std.sys.RawCommand.new(move argv)
+    cmd.in_dir(p.module.dir)
+    exit_code(std.sys.run_raw_inherit(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?)
+}
+
+fn elapsed(from: u64) -> str needs { std.sys.Clock } {
+    let ms = (std.sys.Clock.now() - from) / 1_000_000
+    if ms < 1000 { "${ms}ms" } else if ms < 60_000 { "${ms / 1000}s" } else { "${ms / 60_000}m ${ms / 1000 % 60}s" }
+}
+
+fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
+    let began = std.sys.Clock.now()
+    let allowed = !args.contains("--no-fallback")
+    let user = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
+    let home = std.sys.Env.var_non_empty("BLOODLE_HOME") ?? "$user/.bloodle"
+    let gradle_home = std.sys.Env.var_non_empty("GRADLE_USER_HOME") ?? "$user/.gradle"
+    let start = std.sys.Fs.resolve(".")?
+    let root = find_root(start)?
+    let c = try { parse_cli(args)? } catch { Unsupported { what } => return to_gradle(args, root, what, allowed)? }
+    if c.stop { return stop_workers(home)? }
+    if c.dir != "" {
+        start = std.sys.Fs.resolve(c.dir)?
+        root = find_root(start)?
+    }
+    let me = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+    let lib = std.sys.Env.var_non_empty("BLOODLE_LIB") ?? "${std.path.parent(std.path.parent(me) ?? "/") ?? "/"}/lib"
+    // Everything is understood and resolved before the first task runs: a build never switches halfway.
+    let ready = try {
+        let jdk = std.sys.Env.var_non_empty("BLOODLE_JAVA_HOME") ?? find_jdk(21, home)?
+        let b = read_build(root, gradle_home)?
+        let plans = plan_modules(b, home, c.offline)?
+        for p in plans { if p.level > 21 { fail Unsupported { what: "Java ${p.level}" } } }
+        if c.classpaths {
+            for p in plans {
+                for j in p.compile_jars { std.sys.Stdio.write_out("${p.module.path} compile $j\n")? }
+                for j in p.runtime_jars { std.sys.Stdio.write_out("${p.module.path} runtime $j\n")? }
+            }
+            return 0
+        }
+        let tasks = select(b, plans, c, start)?
+        for t in tasks {
+            if t.job == Job.Run && (plans[t.module].module.main_class == "" || c.tasks.len() != 1) { fail Unsupported { what: "run without a main class, or with other tasks" } }
+            if t.job == Job.Scripts && plans[t.module].module.main_class == "" { fail Unsupported { what: "startScripts without a main class" } }
+        }
+        (plans, tasks, jdk)
+    } catch {
+        Unsupported { what } => return to_gradle(args, root, what, allowed)?,
+        ResolveError { what } => return to_gradle(args, root, what, allowed)?,
+        _ => ?,
+    }
+    let tools = Tools { home: home.clone(), lib, jdk: ready.2.clone() }
+    // Two builds of one project take turns.
+    std.sys.Fs.make_dir_all("$home/locks")?
+    let report = std.sys.Fs.with_lock("$home/locks/${digest(root)}", .Exclusive) { execute(ready.0, ready.1, tools, root, c.options)? }?
+    if report.failed.len() > 0 {
+        let n = report.failed.len()
+        std.sys.Stdio.eprintln(if n == 1 { "\nFAILURE: Build failed with an exception." } else { "\nFAILURE: Build completed with $n failures." })
+        for f in report.failed { std.sys.Stdio.eprintln("\n* What went wrong:\nExecution failed for task '${f.0}'.") }
+        std.sys.Stdio.eprintln("\nBUILD FAILED in ${elapsed(began)}")
+        return 1
+    }
+    for t in ready.1 {
+        if t.job == Job.Run {
+            let code = run_app(ready.0, t.module, c.options)?
+            if code != 0 { std.sys.Stdio.eprintln("\nBUILD FAILED: the application exited with $code"); return 1 }
+        }
+    }
+    if !c.options.quiet {
+        let total = report.executed + report.fresh
+        let parts: Vec<str> = []
+        if report.executed > 0 { parts.push("${report.executed} executed") }
+        if report.fresh > 0 { parts.push("${report.fresh} up-to-date") }
+        std.sys.Stdio.write_out("\nBUILD SUCCESSFUL in ${elapsed(began)}\n$total actionable task${if total == 1 { "" } else { "s" }}: ${std.text.join(parts, ", ")}\n")?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try { drive(args)? } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("bloodle: I/O error: $path"); 1 },
+            _ => { std.sys.Stdio.eprintln("bloodle: cannot write archive"); 1 },
+        }
+    }
+}
+
+test "arguments split like a shell" {
+    assert words("a 'b c' \"d\" ''") == ["a", "b c", "d", ""]
+}
+
+test "an unknown option is handed over" {
+    let r = try parse_cli(["build", "--scan"])
+    assert r.is_err()
+}
