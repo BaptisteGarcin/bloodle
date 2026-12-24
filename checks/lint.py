@@ -46,6 +46,8 @@ def report(d):
     """Every report but its date, with this folder's name taken out."""
     out={}
     for f in sorted(glob.glob(d+'/build/reports/detekt/*')): out[os.path.basename(f)]=re.sub(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d( UTC)?','',host.without(open(f).read(),d))
+    # Gradle takes the files in the order the disk gives them, bloodle by name.
+    out={k:'\n'.join(sorted(l.rstrip(',') for l in t.splitlines())) for k,t in out.items()}
     return out
 def said(d): return sorted((os.path.basename(f),r.findtext('system-out'),r.findtext('system-err')) for f in glob.glob(d+'/build/test-results/test/*.xml') for r in [ET.parse(f).getroot()])
 def edit(p,a,b):
@@ -75,11 +77,11 @@ def main():
     for d in D.values(): X.put(d,F); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
     step('first build',alone=False); step('no change')
     step('one line',change=lambda:edit(A,'x + 1','1 + x')); step('and again',change=lambda:edit(A,'1 + x','x + 1'))
-    step('a finding too many',code=1,alone=False,change=lambda:edit(A,'x + 1','x + 77 - 76'),says='MagicNumber')
-    step('fixed',alone=False,change=lambda:edit(A,'x + 77 - 76','x + 1'))
+    step('a finding too many',code=1,change=lambda:edit(A,'x + 1','x + 77 - 76'),says='MagicNumber')
+    step('fixed',change=lambda:edit(A,'x + 77 - 76','x + 1'))
     step('one line after that',change=lambda:edit(A,'x + 1','1 + x'))
     step('a new file with faults',code=1,alone=False,change=lambda:put('src/main/kotlin/a/C.kt','package a\n\nclass C {\n    private fun h(a: Int, b: Int, c: Int, d: Int) = a + b + c + d\n}\n'),says='LongParameterList')
-    step('gone again',alone=False,change=lambda:put('src/main/kotlin/a/C.kt',None))
+    step('gone again',change=lambda:put('src/main/kotlin/a/C.kt',None))
     # Only seen with types.
     step('a forbidden call',code=1,alone=False,change=lambda:edit(A,'    fun f(x: Int): Int = 1 + x','    fun f(x: Int): Int {\n        println(x)\n        return 1 + x\n    }\n\n    fun k() = println(2)'),says='ForbiddenMethodCall')
     step('allowed by the settings',alone=False,change=lambda:edit('detekt.yml',"    active: true\n    methods: ['kotlin.io.println']","    active: false"))
@@ -90,8 +92,8 @@ def main():
     step('clean build, the first',('clean','build'),alone=False); step('clean build',('clean','build'))
     base='<?xml version="1.0" ?>\n<SmellBaseline>\n  <ManuallySuppressedIssues/>\n  <CurrentIssues>\n    <ID>MagicNumber:B.kt$B$42</ID>\n  </CurrentIssues>\n</SmellBaseline>\n'
     step('a baseline',alone=False,change=lambda:(put('base.xml',base),edit('build.gradle.kts','config.setFrom("detekt.yml")','config.setFrom("detekt.yml"); baseline = file("base.xml")')))
-    step('a finding on top of it',change=lambda:edit(A,'1 + x','77 - 76 + x'),code=1,alone=False,says='MagicNumber')
-    step('gone',alone=False,change=lambda:edit(A,'77 - 76 + x','1 + x'))
+    step('a finding on top of it',change=lambda:edit(A,'1 + x','77 - 76 + x'),code=1,says='MagicNumber')
+    step('gone',change=lambda:edit(A,'77 - 76 + x','1 + x'))
     step('one line with a baseline',change=lambda:edit(A,'1 + x','x + 1'))
     step('a shorter baseline',change=lambda:edit('base.xml','<ID>MagicNumber:B.kt$B$42</ID>',''),alone=False)
     step('no test folder yet, one line',change=lambda:edit(A,'x + 1','1 + x'))

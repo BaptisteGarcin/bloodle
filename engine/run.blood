@@ -1605,7 +1605,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                 finish(mut w.state, w.state_file, w.outputs)?
                 if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest || tasks[w.task].job == Job.KaptMain || tasks[w.task].job == Job.KaptTest { for p in mut plans { list_sources(mut p)? } }
                 settle(mut e, tasks, w.task, .Executed, reply.log, o)?
-            } else if apart(tasks[w.task].job) {
+            } else if apart(tasks[w.task].job) && reply.result != "faults" {
                 // Gradle has the last word.
                 e.handed[w.task] = true
                 e.started[w.task] = false
