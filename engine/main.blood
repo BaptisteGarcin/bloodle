@@ -194,7 +194,7 @@ fn gradle_program(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// A build Gradle described before: what to run, or how to have it described now.
-enum Imported { Ready { plans: Vec<Plan>, tasks: Vec<Task>, jdk: str }, Refused { what: str }, Unknown { path: str } }
+enum Imported { Ready { plans: Vec<Plan>, tasks: Vec<Task>, jdk: str, gradle: GradleHome }, Refused { what: str }, Unknown { path: str } }
 
 fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     let path = model_path(home, lib, root, start, c)?
@@ -203,7 +203,7 @@ fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported need
     try {
         let jdk = std.sys.Env.var_non_empty("BLOODLE_JAVA_HOME") ?? find_jdk(21, home)?
         let made = from_model(m)?
-        Imported.Ready { plans: made.0.clone(), tasks: made.1.clone(), jdk }
+        Imported.Ready { plans: made.0.clone(), tasks: made.1.clone(), jdk, gradle: GradleHome { program: gradle_program(root)?, home: m.home.clone(), java: m.java.clone(), dir: start.clone() } }
     } catch { Unsupported { what } => Imported.Refused { what }, _ => ? }
 }
 
@@ -306,6 +306,37 @@ fn elapsed(from: u64) -> str needs { std.sys.Clock } {
     if ms < 1000 { "${ms}ms" } else if ms < 60_000 { "${ms / 1000}s" } else { "${ms / 60_000}m ${ms / 1000 % 60}s" }
 }
 
+fn set_gradle(mut c: Cli, g: GradleHome) {
+    c.options.gradle_home = g.clone()
+    c.options.gradle = ["-q", "--console=plain"]
+    if c.offline { c.options.gradle.push("--offline") }
+    for p in c.props { c.options.gradle.push("-P${p.0}=${p.1}") }
+}
+
+/// Right after a build Gradle ran and described: takes its outputs over, so that the next build starts from them.
+/// Gives up if a source moved since Gradle started, as it may not have been compiled.
+fn adopt(home: str, lib: str, root: str, start: str, c: Cli, since: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
+    let .Ready { plans, tasks, jdk, gradle } = imported(home, lib, root, start, c)? else { return }
+    let mine = c.clone()
+    set_gradle(mut mine, gradle.clone())
+    mine.options.adopt = since
+    mine.options.quiet = true
+    let all = plans.clone()
+    let dirs: Vec<str> = []
+    for p in all {
+        for d in p.kotlin_dirs { dirs.push(d.clone()) }
+        for d in p.java_dirs { dirs.push(d.clone()) }
+        for d in p.resource_dirs { dirs.push(d.clone()) }
+        for d in p.kotlin_test_dirs { dirs.push(d.clone()) }
+        for d in p.java_test_dirs { dirs.push(d.clone()) }
+        for d in p.resource_test_dirs { dirs.push(d.clone()) }
+    }
+    if touched(dirs, since, build_dirs(all))? { return }
+    let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: jdk.clone() }
+    std.sys.Fs.make_dir_all("$home/locks")?
+    let _ = std.sys.Fs.with_lock("$home/locks/${digest(root)}", .Exclusive) { execute(mut all, tasks, tools, root, mine.options)? }?
+}
+
 fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
     let began = std.sys.Clock.now()
     let allowed = !args.contains("--no-fallback")
@@ -346,23 +377,22 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         Unsupported { what } => {
             if c.classpaths { return to_gradle(args, root, what, allowed)? }
             match imported(home, lib, root, start, c)? {
-                .Ready { plans, tasks, jdk } => (plans.clone(), tasks.clone(), jdk.clone(), true),
+                .Ready { plans, tasks, jdk, gradle } => { set_gradle(mut c, gradle.clone()); (plans.clone(), tasks.clone(), jdk.clone(), true) },
                 .Refused { what: why } => return to_gradle(args, root, why, allowed)?,
                 .Unknown { path } => {
                     // This build runs in Gradle, which writes down what it does for the next one.
                     let with = args.clone()
                     for a in ["--no-configuration-cache", "-I", "$lib/export.gradle", "-Dbloodle.model=$path"] { with.push(a.clone()) }
-                    return to_gradle(with, root, "$what; next time without it if possible", allowed)?
+                    let since = std.sys.Clock.wall().ns
+                    let code = to_gradle(with, root, "$what; next time without it if possible", allowed)?
+                    // Gradle's result stands whatever happens here.
+                    if code == 0 && allowed { adopt(home, lib, root, start, c, since) catch { _ => {} } }
+                    return code
                 },
             }
         },
         ResolveError { what } => return to_gradle(args, root, what, allowed)?,
         _ => ?,
-    }
-    if ready.3 {
-        for a in [gradle_program(root)?, "-q", "--console=plain", "-p", start.clone()] { c.options.gradle.push(a.clone()) }
-        if c.offline { c.options.gradle.push("--offline") }
-        for p in c.props { c.options.gradle.push("-P${p.0}=${p.1}") }
     }
     let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: ready.2.clone() }
     // Two builds of one project take turns.

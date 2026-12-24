@@ -105,11 +105,7 @@ final class Tests {
         if (pace.equals("quick")) cmd.add("-XX:TieredStopAtLevel=1");
         cmd.addAll(req.all("jvmarg"));
         cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), "bloodle.junit.TestMain", notes.toString()));
-        Map<String, String> env = new TreeMap<>();
-        for (String e : req.all("env")) {
-            int eq = e.indexOf('=');
-            if (eq > 0) env.put(e.substring(0, eq), unescape(e.substring(eq + 1)));
-        }
+        Map<String, String> env = environment(req);
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });
         for (String c : classpath) if (c.endsWith(".jar")) { File f = new File(c); key.append('\n').append(f.length()).append(' ').append(f.lastModified()); }
@@ -173,5 +169,15 @@ final class Tests {
             var it = SPARES.values().iterator();
             for (int extra = SPARES.size() - limit(); extra > 0; extra--) { it.next().process.destroyForcibly(); it.remove(); }
         }
+    }
+
+    /** The environment of the command being served. */
+    static Map<String, String> environment(Request req) {
+        Map<String, String> env = new TreeMap<>();
+        for (String e : req.all("env")) {
+            int eq = e.indexOf('=');
+            if (eq > 0) env.put(e.substring(0, eq), unescape(e.substring(eq + 1)));
+        }
+        return env;
     }
 }

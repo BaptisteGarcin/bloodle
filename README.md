@@ -36,8 +36,10 @@ on changes, and at least once a day.
 
 - Compiling, resources, tests, JARs, boot JARs and KSP 2 (`kspKotlin`, `kspTestKotlin`) then run in bloodle.
 - A task bloodle does not know (a custom task, a `Zip`, expanded resources) runs in Gradle on its own, and only when its
-  declared inputs or outputs changed.
-- The first of these builds recompiles once what Gradle had just compiled.
+  declared inputs or outputs changed. It goes straight to the project's Gradle daemon, over a connection kept open, while
+  bloodle carries on with the rest. What it prints appears when it ends.
+- What Gradle compiled in that first build is taken over, unless a source changed while Gradle was running. The first edit
+  of each module afterwards still compiles that module in full.
 
 Always Gradle, whole build: kapt, KSP 1, Android modules, Kotlin Multiplatform, Java above 21, and tasks that fail when run apart. In
 an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
@@ -70,4 +72,4 @@ State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). Th
 Each one compares with a real Gradle and takes a scratch directory: `checks/scenarios.py DIR 1|2`, `checks/resolution.py DIR`,
 `checks/spring.py DIR`, `checks/spring_edits.py DIR`, `checks/refusals.py DIR`, `checks/bench.py DIR`. After `spring.py`:
 `checks/imported.py DIR` (`buildSrc`, loops, custom tasks), `checks/processors.py DIR` (KSP, kapt, in-house plugin),
-`checks/android.py DIR`. `checks/isolation.py DIR` checks that the JVM started ahead of time cannot be noticed.
+`checks/android.py DIR`. `checks/adoption.py DIR` edits sources while Gradle is running. `checks/isolation.py DIR` checks that the JVM started ahead of time cannot be noticed.

@@ -63,6 +63,8 @@ struct ModelTask {
 @derive(std.Json)
 struct Model {
     reason: str = "",
+    home: str = "",
+    java: str = "",
     modules: Vec<ModelModule> = [],
     tasks: Vec<ModelTask> = [],
     files: Vec<ModelFile> = [],
@@ -77,6 +79,21 @@ fn model_path(home: str, lib: str, root: str, start: str, c: Cli) -> str needs {
     let key = "${hash_files(["$lib/export.gradle"])?}\n$start\n${c.offline}\n${std.text.join(c.tasks, " ")}\n${std.text.join(c.skip, " ")}"
     for p in c.props { key.push("\n${p.0}=${p.1}") }
     "$home/models/${digest(root)}/${digest(key)}.json"
+}
+
+/// Whether anything at or below `paths` was touched since then, leaving out what builds write.
+fn touched(paths: Vec<str>, since: i64, builds: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let todo = paths.clone()
+    while todo.len() > 0 {
+        let p = todo.pop() ?? ""
+        let made = false
+        for b in builds { if p == b || p.starts_with("$b/") { made = true } }
+        if made || !std.sys.Fs.exists(p)? { continue }
+        let st = std.sys.Fs.stat(p)?
+        if st.modified.ns >= since { return true }
+        if st.kind is .Dir { for e in std.sys.Fs.list(p)? { todo.push("$p/${e.name}") } }
+    }
+    false
 }
 
 /// The saved description, if nothing it was made from has changed.

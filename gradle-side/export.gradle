@@ -334,7 +334,7 @@ class Export {
         }
         def words = text.findAll(/[A-Za-z_][A-Za-z0-9_]*/).toSet()
         def env = System.getenv().findAll { k, v -> k in words || k == 'CI' || k.startsWith('ORG_GRADLE_PROJECT_') }
-        [reason: '', modules: modules, tasks: tasks, files: files, env: words.findAll { it ==~ /[A-Z][A-Z0-9_]{2,}/ && it.length() < 64 }.collect { [name: it, value: System.getenv(it) ?: ''] } + env.findAll { !(it.key in words) }.collect { [name: it.key, value: it.value] }]
+        [reason: '', home: gradle.gradleHomeDir?.path ?: '', java: System.getProperty('java.home'), modules: modules, tasks: tasks, files: files, env: words.findAll { it ==~ /[A-Z][A-Z0-9_]{2,}/ && it.length() < 64 }.collect { [name: it, value: System.getenv(it) ?: ''] } + env.findAll { !(it.key in words) }.collect { [name: it.key, value: it.value] }]
     }
 }
 

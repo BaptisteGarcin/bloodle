@@ -58,6 +58,8 @@ fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net,
 fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("${t.jdk}/bin/java")
     for a in ["-Xmx2g", "-XX:+UseParallelGC", "-XX:TieredStopAtLevel=4", "-Dfile.encoding=UTF-8", "-cp"] { cmd.args.push(a.clone()) }
+    // Not in the project: it may be deleted while the worker lives.
+    cmd.cwd = t.home.clone()
     cmd.args.push("${t.lib}/worker.jar")
     cmd.args.push("bloodle.Worker")
     cmd.args.push(socket.clone())

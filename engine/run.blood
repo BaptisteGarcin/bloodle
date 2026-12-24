@@ -10,9 +10,15 @@ pub struct Options {
     keep_going: bool = false,
     filters: Vec<str> = [],
     run_args: Vec<str> = [],
-    /// How to start Gradle for one task, up to the task's name.
+    /// Arguments for every task run by Gradle.
     gradle: Vec<str> = [],
+    gradle_home: GradleHome = GradleHome {},
+    /// When not 0: Gradle just did all this, having started then. Record it instead of doing it again.
+    adopt: i64 = 0,
 }
+
+/// The Gradle that described this build: its folder and its JVM, or else the program to call.
+pub struct GradleHome { program: str = "", home: str = "", java: str = "", dir: str = "" }
 
 /// Work sent to the worker, with the state to record if it succeeds.
 struct Pending { task: u64, state: State, state_file: str, outputs: Vec<str> }
@@ -118,7 +124,9 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     if prep.fresh { return .Done(.UpToDate) }
     let diff = changes(prep.old.inputs, prep.state.inputs)
     // Snapshots tell the Kotlin compiler what changed on the classpath, so only options force a full build.
-    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key
+    // Taken over from Gradle, there are classes but no compiler caches yet.
+    let cache = "${p.build_dir}/bloodle/kotlin-$set-cache"
+    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key || !std.sys.Fs.exists("$cache/shrunk-classpath-snapshot.bin")?
     let r = Request.new("kotlinc", id)
     r.add_all("compiler", p.compiler)
     r.add_all("source", kotlin)
@@ -133,7 +141,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     let jars = if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() }
     for j in jars { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)) }
     r.add("out", dest)
-    r.add("cache", "${p.build_dir}/bloodle/kotlin-$set-cache")
+    r.add("cache", cache)
     r.add("root", root)
     r.add("full", if full { "true" } else { "false" })
     if !for_test { r.add("input", dest); r.add("to", abi_file(p, "kotlin")) }
@@ -235,6 +243,10 @@ fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool) -> Vec<str> needs 
     live
 }
 
+fn Request.add_environment(mut r: Request) needs { std.sys.Env } {
+    for v in std.sys.Env.vars() { r.add("env", "${v.0}=${v.1.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")}") }
+}
+
 fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let p = plans[t.module]
     if p.kotlin_test.len() + p.java_test.len() == 0 { return .Done(.NoSource) }
@@ -260,7 +272,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, lib: str, o: Opt
     for l in ["java", "kotlin"] { let d = classes_dir(p, l, "test"); if std.sys.Fs.exists(d)? { r.add("root", d) } }
     r.add_all("filter", o.filters)
     // Tests see the environment of this command, not the one the worker was started in.
-    for v in std.sys.Env.vars() { r.add("env", "${v.0}=${v.1.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")}") }
+    r.add_environment()
     // Later ones win.
     r.add_all("env", p.test_env)
     if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
@@ -649,38 +661,94 @@ fn read_by(paths: Vec<str>, mut names: str) -> Vec<str> needs { std.sys.Fs } fai
     out
 }
 
-/// Tasks bloodle doesn't know, run by one Gradle without the tasks they depend on: those are done.
-fn run_others(plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>, o: Options) -> Vec<Outcome> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
-    let how: Vec<Outcome> = []
-    let preps: Vec<Prep> = []
-    let argv: Vec<std.bytes.Bytes> = []
-    for a in o.gradle { argv.push(text_bytes(a)) }
+/// Tasks of one Gradle run, waiting for its reply.
+struct GradleRun { ids: Vec<u64>, preps: Vec<Prep> }
+
+pub fn build_dirs(plans: Vec<Plan>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in plans { out.push(p.build_dir.clone()) }
+    out
+}
+
+/// Starts tasks bloodle doesn't know in one Gradle, without the tasks they depend on: those are done.
+/// Fresh ones are settled at once.
+fn start_others(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = o.gradle.clone()
     let stale: Vec<str> = []
     for i in ids {
         let t = tasks[i]
+        e.started[i] = true
         let names = ""
         let inputs = read_by(t.reads, mut names)?
         let prep = prepare(plans[t.module], "other-${digest(t.id)}", "other ${t.id} ${std.text.join(o.gradle, " ")} $names", "", inputs, o)?
-        let fresh = prep.fresh && t.writes.len() > 0
-        how.push(if fresh { .UpToDate } else { .Executed })
-        if !fresh {
-            stale.push(t.id.clone())
-            argv.push(text_bytes(t.id))
-            if o.rerun { argv.push(text_bytes("--rerun")) }
+        if prep.fresh && t.writes.len() > 0 { settle(mut e, tasks, i, .UpToDate, [], o)?; continue }
+        if o.adopt != 0 {
+            if touched(t.reads, o.adopt, build_dirs(plans))? || moved(prep.state, o, plans)? { continue }
+            let file = prep.file.clone()
+            finish(mut prep.state, file, t.writes)?
+            settle(mut e, tasks, i, .UpToDate, [], o)?
+            continue
         }
-        preps.push(move prep)
+        stale.push(t.id.clone())
+        args.push(t.id.clone())
+        if o.rerun { args.push("--rerun") }
+        e.gradle.ids.push(i)
+        e.gradle.preps.push(move prep)
     }
-    if stale.len() == 0 { return how }
-    for x in tasks { if !stale.contains(x.id) { argv.push(text_bytes("-x")); argv.push(text_bytes(x.id)) } }
-    let code = exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?)
-    for k in 0..ids.len() {
-        if how[k] != Outcome.Executed { continue }
-        if code != 0 { how[k] = .Failed } else {
-            let file = preps[k].file.clone()
-            finish(mut preps[k].state, file, tasks[ids[k]].writes)?
-        }
+    if stale.len() == 0 { return }
+    for x in tasks { if !stale.contains(x.id) { args.push("-x"); args.push(x.id.clone()) } }
+    let r = Request.new("gradle", GRADLE_ID)
+    let g = o.gradle_home
+    r.add("program", g.program)
+    r.add("home", g.home)
+    r.add("java", g.java)
+    r.add("dir", g.dir)
+    r.add_all("arg", args)
+    r.add_environment()
+    e.outbox.push("${r.text}\n")
+}
+
+/// Whether an input changed since Gradle started, or while it was being read.
+fn moved(s: State, o: Options, plans: Vec<Plan>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let builds = build_dirs(plans)
+    for f in s.inputs {
+        if !std.sys.Fs.exists(f.path)? { return true }
+        if std.sys.Fs.stat(f.path)?.modified.ns != f.modified { return true }
+        if f.modified < o.adopt { continue }
+        let made = false
+        for b in builds { if f.path.starts_with("$b/") { made = true } }
+        if !made { return true }
     }
-    how
+    false
+}
+
+/// Records work Gradle did as done here. Classes other modules compile against still need their ABI.
+fn take_over(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, i: u64, request: str, work: Pending, o: Options) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if moved(work.state, o, plans)? { return }
+    let t = tasks[i]
+    let p = plans[t.module]
+    let own = "${p.build_dir}/bloodle"
+    // Caches of an older build describe other classes.
+    let stale = match t.job {
+        .KotlinMain => "$own/kotlin-main-cache",
+        .KotlinTest => "$own/kotlin-test-cache",
+        .JavaMain => "$own/java-main.classes",
+        .JavaTest => "$own/java-test.classes",
+        _ => "",
+    }
+    if stale != "" && std.sys.Fs.exists(stale)? { if std.sys.Fs.stat(stale)?.kind is .Dir { std.sys.Fs.remove_tree(stale)? } else { std.sys.Fs.remove(stale)? } }
+    let w = work.clone()
+    if t.job == Job.KotlinMain || t.job == Job.JavaMain {
+        // The compile request holds all a snapshot needs, and lets the worker warm its compiler up.
+        e.outbox.push("${request.replace("cmd\tkotlinc\n", "cmd\tadopt\n").replace("cmd\tjavac\n", "cmd\tsnapshot\n")}\n")
+        w.task = i
+        e.waiting.push(move w)
+        return
+    }
+    let file = w.state_file.clone()
+    let outputs = w.outputs.clone()
+    finish(mut w.state, file, outputs)?
+    settle(mut e, tasks, i, .UpToDate, [], o)?
 }
 
 pub struct Report { executed: u64 = 0, fresh: u64 = 0, failed: Vec<(str, Vec<str>)> = [] }
@@ -706,10 +774,13 @@ struct Engine {
     outbox: str,
     /// Snapshot files asked for and not yet written.
     snapshots: Vec<str>,
+    /// One Gradle at a time: a second would need its own daemon.
+    gradle: GradleRun,
     report: Report,
 }
 
 const SNAPSHOT_ID: u64 = 1_000_000
+const GRADLE_ID: u64 = 1_000_001
 
 fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, o: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let id = tasks[i].id.clone()
@@ -754,6 +825,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 if missing.len() > 0 { continue }
             }
             if t.job == Job.Other {
+                if e.gradle.ids.len() > 0 { continue }
                 let ids: Vec<u64> = [i]
                 for k in i + 1..tasks.len() {
                     if tasks[k].job != Job.Other || e.started[k] { continue }
@@ -761,9 +833,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                     for d in tasks[k].needs_tasks { if !e.done[d] { free = false } }
                     if free { ids.push(k) }
                 }
-                let how = run_others(plans, tasks, ids, o)?
-                if how.contains(Outcome.Executed) { for p in mut plans { list_sources(mut p)? } }
-                for k in 0..ids.len() { e.started[ids[k]] = true; settle(mut e, tasks, ids[k], how[k], [], o)? }
+                start_others(mut e, plans, tasks, ids, o)?
                 progress = true
                 continue
             }
@@ -782,12 +852,13 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .Jar => .Done(make_jar(plans[t.module], o)?),
                 .Scripts => .Done(start_scripts(plans, t.module, o)?),
                 .DistZip | .DistTar | .Install => .Done(package_dist(plans, t.module, t.job, o)?),
-                .Clean => .Done(clean(plans[t.module])?),
+                .Clean => .Done(if o.adopt != 0 { .Lifecycle } else { clean(plans[t.module])? }),
                 _ => .Done(.Lifecycle),
             }
             match move start {
                 .Done(how) => settle(mut e, tasks, i, how, [], o)?,
                 .Sent(p) => {
+                    if o.adopt != 0 && t.job != Job.MainName { take_over(mut e, plans, tasks, i, request, p, o)?; continue }
                     e.outbox.push("$request\n")
                     let w = p
                     w.task = i
@@ -800,7 +871,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
 }
 
 pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
-    let e = Engine { done: [], started: [], waiting: [], outbox: "", snapshots: [], report: Report {} }
+    let e = Engine { done: [], started: [], waiting: [], outbox: "", snapshots: [], gradle: GradleRun { ids: [], preps: [] }, report: Report {} }
     for _t in tasks { e.done.push(false); e.started.push(false) }
     start_ready(mut e, mut plans, tasks, tools, root, o)?
     // An up-to-date build never needs the JVM.
@@ -813,13 +884,27 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             std.sys.Net.send(fd, std.bytes.of_str(e.outbox))?
             e.outbox = ""
         }
-        if e.waiting.len() == 0 && e.snapshots.len() == 0 { break }
+        if e.waiting.len() == 0 && e.snapshots.len() == 0 && e.gradle.ids.len() == 0 { break }
         let reply = next_reply(fd, mut buf)?
         if reply.id == SNAPSHOT_ID {
             if reply.result != "ok" { fail std.sys.IoError { kind: .Invalid, path: "ABI snapshot: ${std.text.join(reply.log, " ")}" } }
             let left: Vec<str> = []
             for s in e.snapshots { if !std.sys.Fs.exists(s)? { left.push(s.clone()) } }
             e.snapshots = left
+        } else if reply.id == GRADLE_ID {
+            let g = std.mem.replace(mut e.gradle, GradleRun { ids: [], preps: [] })
+            let good = reply.result == "ok"
+            // What the tasks print is their point. After a failure Gradle runs again and says it all.
+            if good { for l in reply.log { std.sys.Stdio.write_out("$l\n")? } }
+            for k in 0..g.ids.len() {
+                let i = g.ids[k]
+                if good {
+                    let file = g.preps[k].file.clone()
+                    finish(mut g.preps[k].state, file, tasks[i].writes)?
+                }
+                settle(mut e, tasks, i, if good { .Executed } else { .Failed }, [], o)?
+            }
+            if good { for p in mut plans { list_sources(mut p)? } }
         } else {
             let at: u64 = 0
             while at < e.waiting.len() && e.waiting[at].task != reply.id { at += 1 }

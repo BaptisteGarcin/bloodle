@@ -22,10 +22,10 @@ def step(name,args,edit=None,alone=True):
         for d in g,b: p=f'{d}/domain/src/main/kotlin/D.kt'; t=open(p).read(); open(p,'w').write(t.replace(*edit))
     time.sleep(2); t=time.time(); G=subprocess.run([g+'/gradlew','--console=plain',*args],cwd=g,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,*args],cwd=b,env=dict(os.environ,BLOODLE_HOME=X.S+'/home'),capture_output=True,text=True); t2=time.time(); bad=[]
     if G.returncode or L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-700:]} {(L.stdout+L.stderr)[-700:]}')
-    if ('using Gradle' in L.stderr)==alone: bad.append(L.stderr[:300])
+    if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append(L.stderr[:300])
     if X.tests(g)!=X.tests(b) or not X.tests(g) and 'test' in args[0]: bad.append((X.tests(g),X.tests(b)))
     p,q=X.tree(g+'/domain'),X.tree(b+'/domain'); bad+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]
     if 'assemble' in args[0] and len(glob.glob(b+'/app/build/outputs/apk/debug/*.apk'))!=1: bad.append('no APK')
     print('DIFF' if bad else 'OK  ',f'{name:32}',f'{t1-t:.2f}s/{t2-t1:.2f}s',*bad,flush=True)
-step('plain module, first',[':domain:test'],alone=False); step('plain module, one line',[':domain:test'],('x * 2','2 * x')); step('plain module, again',[':domain:test'],('2 * x','x + x'))
+step('plain module, first',[':domain:test'],alone=None); step('plain module, one line',[':domain:test'],('x * 2','2 * x')); step('plain module, again',[':domain:test'],('2 * x','x + x'))
 step('the app',[':app:assembleDebug'],alone=False); step('the app, one line',[':app:assembleDebug'],('x + x','x * 2'),alone=False)

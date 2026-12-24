@@ -109,15 +109,48 @@ public final class Worker {
             case "snapshot" -> snapshot(req, log);
             case "test" -> Tests.run(req, log);
             case "ksp" -> Ksp.run(req, log);
+            case "adopt" -> { warm(req); yield snapshot(req, log); }
+            case "gradle" -> GradleTasks.run(req, log);
             case "archive" -> Archives.later(req);
             case "mainclass" -> mainClass(req, log);
             default -> throw new IllegalArgumentException("unknown command " + req.get("cmd"));
         };
     }
 
+    /** Kotlin compilers that have compiled something, and so are fast. */
+    private static final Set<String> WARM = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** After a build Gradle did, compiles one module for nothing, so that the first edit meets a warm compiler. */
+    private static void warm(Request req) {
+        if (!WARM.add(String.join("\n", req.all("compiler")))) return;
+        Thread t = new Thread(() -> {
+            Path dir = null;
+            try {
+                dir = Files.createTempDirectory("bloodle-warm");
+                List<String> options = new ArrayList<>(req.all("option"));
+                String out = dir.resolve("out").toString();
+                options.set(options.indexOf("-d") + 1, out);
+                Files.createDirectories(Path.of(out));
+                kotlin(req, l -> { }, "kotlinc", Map.of("option", options, "out", List.of(out), "cache", List.of(dir.resolve("own/cache").toString()), "full", List.of("true")));
+            } catch (Exception | LinkageError e) {
+                // Only a head start.
+            } finally {
+                try { if (dir != null) JavaCompiler.deleteTree(dir); } catch (IOException e) { /* a temporary folder */ }
+            }
+        }, "warm");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
     /** Each Kotlin version gets its own class loader, so projects on different versions can share a worker. */
     @SuppressWarnings("unchecked")
     private static String kotlin(Request req, Consumer<String> log, String cmd) {
+        if (cmd.equals("kotlinc")) WARM.add(String.join("\n", req.all("compiler")));
+        return kotlin(req, log, cmd, Map.of());
+    }
+
+    private static String kotlin(Request req, Consumer<String> log, String cmd, Map<String, List<String>> instead) {
         List<String> impl = req.all("compiler");
         var driver = KOTLIN.computeIfAbsent(String.join("\n", impl), k -> {
             try {
@@ -135,6 +168,7 @@ public final class Worker {
         fields.put("cmd", List.of(cmd));
         for (String key : List.of("source", "changed", "removed", "option", "out", "cache", "root", "snapshot", "full", "input", "to"))
             fields.put(key, req.all(key));
+        fields.putAll(instead);
         return driver.apply(fields, log);
     }
 
