@@ -1068,7 +1068,8 @@ pub const DAEMON_LEAVES: str = "-Dorg.gradle.daemon.idletimeout=120000"
 struct GradleRun { ids: Vec<u64>, preps: Vec<Prep>, chained: Vec<bool>, gates: Vec<Gate> }
 
 /// Gradle is to run task `task`'s `doFirst` actions once told to, and write the outcome to `to`.
-struct Gate { task: u64, to: str, open: bool }
+/// `taken`: the outcome is known, while Gradle may still be tidying up.
+struct Gate { task: u64, to: str, open: bool, taken: bool }
 
 /// Waits for test JVMs that still close down after their results came in.
 pub fn wait_for_closing(home: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -1100,8 +1101,8 @@ fn prepare_other(plans: Vec<Plan>, t: Task, o: Options) -> Prep needs { std.sys.
 }
 
 /// Starts tasks bloodle doesn't know in one Gradle, without the tasks they depend on: those are done.
-/// `firsts` are tasks whose `doFirst` actions will soon be due: Gradle gets ready for them meanwhile.
-fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>, firsts: Vec<u64>, tools: Tools, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+/// `firsts` are tasks whose `doFirst` actions will soon be due, `lasts` the actions after tests that are running: Gradle gets ready for them meanwhile.
+fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>, firsts: Vec<u64>, lasts: Vec<u64>, tools: Tools, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     let args = o.gradle.clone()
     let names: Vec<str> = []
     for i in ids {
@@ -1143,7 +1144,16 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         let parts = tasks[i].id.split(":")
         let leaf = parts[parts.len() - 1].clone()
         args.push("${tasks[i].id[0..tasks[i].id.len() - leaf.len()]}bloodleFirst_$leaf")
-        e.gradle.gates.push(Gate { task: i, to, open: false })
+        e.gradle.gates.push(Gate { task: i, to, open: false, taken: false })
+    }
+    for i in lasts {
+        let to = "${tools.home}/first/${digest("${tasks[i].id} ${o.gradle_home.dir} ${std.sys.Clock.wall().ns}")}.last"
+        std.sys.Fs.make_dir_all("${tools.home}/first")?
+        names.push(tasks[i].id.clone())
+        args.push(tasks[i].id.clone())
+        args.push("-Dbloodle.pid=${std.sys.Process.pid()}")
+        args.push("-Dbloodle.wait=$to")
+        e.gradle.gates.push(Gate { task: i, to, open: false, taken: false })
     }
     if names.len() + wanted.len() == 0 { return }
     args.push(DAEMON_REST.clone())
@@ -1151,7 +1161,7 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         std.sys.Fs.make_dir_all("${tools.home}/first")?
         for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle", "-Dbloodle.home=${tools.home}", "-Dbloodle.pid=${std.sys.Process.pid()}", "-Dbloodle.first=${std.text.join(wanted, ";")}"] { args.push(a.clone()) }
     }
-    let after = false
+    let after = lasts.len() > 0
     for i in e.gradle.ids { if follows(tasks[i]) { after = true } }
     if after && wanted.len() == 0 { for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle"] { args.push(a.clone()) } }
     if after { args.push("-Dbloodle.last=yes") }
@@ -1159,12 +1169,35 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
     let r = Request.new("gradle", GRADLE_ID)
     let g = o.gradle_home
     r.add("program", g.program)
+    if e.gradle.gates.len() > 0 { r.add("run", e.gradle.gates[0].to) }
     r.add("home", g.home)
     r.add("java", g.java)
     r.add("dir", g.dir)
     r.add_all("arg", args)
     r.add_environment()
     e.outbox.push("${r.text}\n")
+    await_firsts(mut e)
+}
+
+/// Asks to hear of the next `doFirst` outcome as soon as it is written, before Gradle has ended its own build.
+fn await_firsts(mut e: Engine) {
+    let r = Request.new("await", FIRST_ID)
+    let any = false
+    for g in e.gradle.gates { if !g.taken && !g.to.ends_with(".last") { r.add("file", g.to); any = true } }
+    if any { r.add("run", e.gradle.gates[0].to) }
+    if any { e.outbox.push("${r.text}\n") }
+}
+
+/// Reads what a task's `doFirst` actions left.
+fn take_first(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, i: u64, to: str, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(to)?
+    let d = std.json.decode_bytes<ModelData>(bytes) catch { _ => fail std.sys.IoError { kind: .Invalid, path: to.clone() } }
+    if tasks[i].steady && o.gradle_home.model != "" { std.sys.Fs.write_atomic(steady_file(tasks[i], o)?, bytes)? }
+    let used = plans_named(plans, d.modules)
+    if tasks[i].job == Job.Test { e.given.push(Given { task: i, call: test_call(d, used) }); e.started[i] = false } else {
+        boot_call(mut plans[tasks[i].module], d, used)
+        settle(mut e, tasks, i, .Lifecycle, [], o)?
+    }
 }
 
 /// Tells a waiting Gradle to run a task's `doFirst` actions, or that they aren't needed.
@@ -1224,6 +1257,23 @@ fn soon(e: Engine, tasks: Vec<Task>, ids: Vec<u64>, o: Options) -> Vec<u64> need
             }
         }
         if busy && !blocked { out.push(i) }
+    }
+    out
+}
+
+/// What follows the tests now running, if nothing else is left for Gradle: it would have to wait.
+fn last_ones(e: Engine, tasks: Vec<Task>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..tasks.len() {
+        if e.done[i] || !(by_gradle(e, tasks, i) || tasks[i].first && !e.started[i]) { continue }
+        if e.started[i] || !follows(tasks[i]) || out.len() > 0 { return [] }
+        for d in tasks[i].needs_tasks {
+            if e.done[d] { continue }
+            let running = false
+            for w in e.waiting { if w.task == d { running = true } }
+            if !running { return [] }
+        }
+        out.push(i)
     }
     out
 }
@@ -1317,6 +1367,7 @@ fn by_gradle(e: Engine, tasks: Vec<Task>, i: u64) -> bool { tasks[i].job == Job.
 
 const SNAPSHOT_ID: u64 = 1_000_000
 const GRADLE_ID: u64 = 1_000_001
+const FIRST_ID: u64 = 1_000_002
 
 fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, o: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let id = tasks[i].id.clone()
@@ -1443,7 +1494,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .First => if !open_gate(mut e, i, true)? {
                     // One Gradle at a time.
                     if gradle_busy(e) { e.started[i] = false; continue }
-                    start_gradle(mut e, plans, tasks, [], [i], tools, o)?
+                    start_gradle(mut e, plans, tasks, [], [i], [], tools, o)?
                     let _ = open_gate(mut e, i, true)?
                 },
                 .Sent(p) => {
@@ -1456,6 +1507,11 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
             }
         }
         if progress { continue }
+        // The tests are done: their last actions may go.
+        for k in 0..e.gradle.gates.len() {
+            let i = e.gradle.gates[k].task
+            if follows(tasks[i]) && !e.gradle.gates[k].open && !e.done[i] && is_due(e, tasks, i, [], o) { let _ = open_gate(mut e, i, true)? }
+        }
         if gradle_busy(e) { break }
         // Tasks that only wait for others of the same Gradle run go along.
         let ids: Vec<u64> = []
@@ -1467,8 +1523,9 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
             if is_due(e, tasks, i, along, o) { ids.push(i) }
         }
         let firsts = if e.report.failed.len() > 0 && !o.keep_going { [] } else { soon(e, tasks, ids, o)? }
-        if ids.len() + firsts.len() == 0 { break }
-        start_gradle(mut e, plans, tasks, ids, firsts, tools, o)?
+        let lasts = if ids.len() + firsts.len() == 0 && e.report.failed.len() == 0 && o.adopt == 0 { last_ones(e, tasks) } else { [] }
+        if ids.len() + firsts.len() + lasts.len() == 0 { break }
+        start_gradle(mut e, plans, tasks, ids, firsts, lasts, tools, o)?
         // Settled ones may let others start.
         let moved_on = false
         for i in ids { if e.done[i] { moved_on = true } }
@@ -1497,6 +1554,15 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             let left: Vec<str> = []
             for s in e.snapshots { if !std.sys.Fs.exists(s)? { left.push(s.clone()) } }
             e.snapshots = left
+        } else if reply.id == FIRST_ID {
+            for k in 0..e.gradle.gates.len() {
+                let g = e.gradle.gates[k].clone()
+                if g.taken || follows(tasks[g.task]) || !std.sys.Fs.exists(g.to)? { continue }
+                e.gradle.gates[k].taken = true
+                take_first(mut e, mut plans, tasks, g.task, g.to, o)?
+            }
+            // "ok" means that Gradle is still at it.
+            if reply.result == "ok" { await_firsts(mut e) }
         } else if reply.id == GRADLE_ID {
             let g = std.mem.replace(mut e.gradle, GradleRun { ids: [], preps: [], chained: [], gates: [] })
             let good = reply.result == "ok"
@@ -1505,19 +1571,18 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             for x in g.gates {
                 let i = x.task
                 for end in ["go", "skip"] { if std.sys.Fs.exists("${x.to}.$end")? { std.sys.Fs.remove("${x.to}.$end")? } }
+                if x.taken { if std.sys.Fs.exists(x.to)? { std.sys.Fs.remove(x.to)? }; continue }
                 if !std.sys.Fs.exists(x.to)? {
                     if x.open && !e.done[i] { e.report.apart.push(tasks[i].id.clone()); settle(mut e, tasks, i, .Failed, reply.log, o)? }
                     continue
                 }
-                let bytes = std.sys.Fs.read(x.to)?
+                if follows(tasks[i]) {
+                    let prep = prepare_other(plans, tasks[i], o)?
+                    let file = prep.file.clone()
+                    finish(mut prep.state, file, tasks[i].writes)?
+                    settle(mut e, tasks, i, .Executed, [], o)?
+                } else { take_first(mut e, mut plans, tasks, i, x.to, o)? }
                 std.sys.Fs.remove(x.to)?
-                let d = std.json.decode_bytes<ModelData>(bytes) catch { _ => fail std.sys.IoError { kind: .Invalid, path: x.to.clone() } }
-                if tasks[i].steady && o.gradle_home.model != "" { std.sys.Fs.write_atomic(steady_file(tasks[i], o)?, bytes)? }
-                let used = plans_named(plans, d.modules)
-                if tasks[i].job == Job.Test { e.given.push(Given { task: i, call: test_call(d, used) }); e.started[i] = false } else {
-                    boot_call(mut plans[tasks[i].module], d, used)
-                    settle(mut e, tasks, i, .Lifecycle, [], o)?
-                }
             }
             for k in 0..g.ids.len() {
                 let i = g.ids[k]

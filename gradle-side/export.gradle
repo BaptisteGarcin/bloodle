@@ -131,11 +131,11 @@ class Export {
         }
     }
 
-    /** The code of every `doFirst { }`, or null if one is written another way. */
-    static List<String> blocks(String scripts) {
+    /** The code of every `doFirst { }`, or of another such word, or null if one is written another way. */
+    static List<String> blocks(String scripts, String word = 'doFirst') {
         def out = []
-        for (int at = scripts.indexOf('doFirst'); at >= 0; at = scripts.indexOf('doFirst', at + 7)) {
-            int i = at + 7
+        for (int at = scripts.indexOf(word); at >= 0; at = scripts.indexOf(word, at + word.length())) {
+            int i = at + word.length()
             while (i < scripts.length() && scripts[i].trim().isEmpty()) i++
             if (i >= scripts.length() || scripts[i] != '{') return null
             int depth = 0, from = i + 1
@@ -765,7 +765,8 @@ class Export {
             def outside = blocks(text).inject(text) { left, one -> left.replace(one, '') }
             files.removeAll { it.path in reads && !outside.contains(new File(it.path).name) }
         }
-        def named = (blocks(text) ?: [text]).join('\n')
+        def codes = [blocks(text), blocks(text, 'doLast')]
+        def named = null in codes || !codes.any() ? text : codes.flatten().join('\n')
         if (tasks.any { it.first || it.last }) files.each { if (named.contains(new File(it.path).name)) it.first = true }
         def words = text.findAll(/[A-Za-z_][A-Za-z0-9_]*/).toSet()
         def env = System.getenv().findAll { k, v -> k in words || k == 'CI' || k.startsWith('ORG_GRADLE_PROJECT_') }
@@ -780,6 +781,17 @@ static void save(File target, Map out) {
     java.nio.file.Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 }
 
+/** Whether bloodle, once it knows, wants what waits for `target`. */
+static boolean waited(String target) {
+    def go = new File(target + '.go'), skip = new File(target + '.skip')
+    def caller = ProcessHandle.of(System.getProperty('bloodle.pid') as long)
+    while (!go.exists()) {
+        if (skip.exists() || !caller.map { it.alive }.orElse(false)) return false
+        Thread.sleep(5)
+    }
+    true
+}
+
 // Test and bootRun tasks with `doFirst` actions: each gets a task here that waits until bloodle has done what comes
 // before, runs those actions and writes down the settings they leave. bloodle then starts the JVM.
 if (gradle.parent == null && System.getProperty('bloodle.last')) {
@@ -791,7 +803,10 @@ if (gradle.parent == null && System.getProperty('bloodle.last')) {
             p.tasks.register('bloodleLast_' + name) {
                 doLast {
                     def t = p.tasks.getByName(name)
+                    def wait = System.getProperty('bloodle.wait')
+                    if (wait && !waited(wait)) return
                     t.actions.drop(t.actions.findIndexOf { Export.standard(it) } + 1).each { it.execute(t) }
+                    if (wait) new File(wait).text = ''
                 }
             }
         }
@@ -806,12 +821,7 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
             p.tasks.register('bloodleFirst_' + name) {
                 doLast {
                     def t = p.tasks.getByName(name)
-                    def go = new File(target + '.go'), skip = new File(target + '.skip')
-                    def caller = ProcessHandle.of(System.getProperty('bloodle.pid') as long)
-                    while (!go.exists()) {
-                        if (skip.exists() || !caller.map { it.alive }.orElse(false)) return
-                        Thread.sleep(5)
-                    }
+                    if (!waited(target)) return
                     // bloodle deletes both, once Gradle is done: a lost connection may run this twice.
                     // Gradle 9 won't compute it without the task that finds it, which bloodle has run.
                     if (!(t instanceof Test)) t.mainClass = 'known.to.Bloodle'

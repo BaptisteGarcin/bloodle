@@ -191,11 +191,22 @@ public final class Worker {
             case "detekt" -> Detekt.run(req, log);
             case "ktlint" -> Ktlint.run(req, log);
             case "adopt" -> { warm(req); yield snapshot(req, log); }
-            case "gradle" -> GradleTasks.run(req, log);
+            case "gradle" -> { try { yield GradleTasks.run(req, log); } finally { ENDED.add(req.get("run", "")); } }
+            case "await" -> await(req);
             case "archive" -> Archives.later(req);
             case "mainclass" -> mainClass(req, log);
             default -> throw new IllegalArgumentException("unknown command " + req.get("cmd"));
         };
+    }
+
+    /** Gradle runs that ended, and that someone may still be waiting for. */
+    private static final Set<String> ENDED = ConcurrentHashMap.newKeySet();
+
+    /** Waits for one of these files, or for a Gradle run to end. */
+    private static String await(Request req) throws InterruptedException {
+        for (String run = req.get("run"); !ENDED.contains(run); Thread.sleep(2))
+            for (File f : req.files("file")) if (f.exists()) return "ok";
+        return "over";
     }
 
     private static final AtomicLong LAST_USE = new AtomicLong();

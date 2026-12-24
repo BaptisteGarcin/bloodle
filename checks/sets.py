@@ -55,6 +55,8 @@ dependencies {
 tasks.withType<Test> { useJUnitPlatform() }
 val integrationTest by tasks.registering(Test::class) { testClassesDirs = sourceSets["integrationTest"].output.classesDirs; classpath = sourceSets["integrationTest"].runtimeClasspath }
 tasks.check { dependsOn(integrationTest) }
+// Elsewhere, and none of the `doLast` business.
+tasks.bootRun { doFirst { systemProperty("a", "b") } }
 '''
 def java(name,body,more=''): return 'import org.junit.jupiter.api.*;\nclass %s { @Test void t() { %s }%s }\n'%(name,body,more)
 A='public class A { public static int n() { return 1; } }\n'
@@ -131,7 +133,7 @@ def main():
     for d in D.values(): open(d+'/suite/stop','w').close()
     edit('suite/src/main/java/A.java','return 2;','return 3;'); step('doLast fails',code=1,alone=False,says='stopped after the tests')
     for d in D.values(): os.remove(d+'/suite/stop')
-    step('and passes')
+    step('and passes'); edit('suite/src/main/java/A.java','return 3;','return 4;'); step('what doLast wrote is no setting')
 if __name__=='__main__':
     try: main()
     finally: subprocess.run([host.gradlew(D['g']),'--stop'],cwd=D['g'],env=dict(os.environ,GRADLE_OPTS=f'-Dorg.gradle.daemon.registry.base={S}/sets-daemons'),capture_output=True,timeout=60)
