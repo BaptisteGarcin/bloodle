@@ -78,10 +78,10 @@ final class GradleTasks {
     }
 
     private static boolean commandLine(Request req, Map<String, String> env, OutputStream out) throws IOException, InterruptedException {
-        List<String> cmd = new ArrayList<>(List.of(req.get("program"), "-p", req.get("dir")));
+        List<String> cmd = new ArrayList<>(List.of(Host.gradle(req.get("program")), "-p", req.get("dir")));
         cmd.addAll(req.all("arg"));
         ProcessBuilder b = new ProcessBuilder(cmd).directory(new File(req.get("dir"))).redirectErrorStream(true);
-        b.redirectInput(new File("/dev/null"));
+        b.redirectInput(Host.NOTHING);
         b.environment().clear();
         b.environment().putAll(env);
         Process p = b.start();

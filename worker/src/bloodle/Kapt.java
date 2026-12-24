@@ -69,7 +69,7 @@ final class Kapt {
             List<String> cmd = new ArrayList<>(List.of(req.get("java") + "/bin/java", "-Xmx1g", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Dfile.encoding=UTF-8"));
             for (String p : List.of("api", "code", "comp", "file", "jvm", "main", "model", "parser", "processing", "tree", "util")) cmd.add("--add-opens=jdk.compiler/com.sun.tools.javac." + p + "=ALL-UNNAMED");
             cmd.addAll(List.of("-cp", Path.of(Kapt.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(), "bloodle.Kapt", file.toString()));
-            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null"))).start();
+            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.from(Host.NOTHING)).start();
             try { p.getInputStream().transferTo(text); return p.waitFor() == 0; } finally { p.destroy(); }
         } finally {
             Files.deleteIfExists(file);

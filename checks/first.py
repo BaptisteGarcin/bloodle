@@ -2,7 +2,7 @@
 # time, and tasks of the project's own along with them. Usage: python3 checks/first.py WORKDIR, after checks/spring.py WORKDIR java3
 import glob,os,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 BUILD='''plugins { java }
 repositories { mavenCentral() }
 dependencies { testImplementation("org.junit.jupiter:junit-jupiter:5.11.3"); testRuntimeOnly("org.junit.platform:junit-platform-launcher") }
@@ -52,7 +52,7 @@ def step(label,args=('build',),code=0,alone=True,came='u',says='',kept=False):
     ends=[d+'/runs/build/last' for d in D.values()]
     for f in ends:
         if os.path.exists(f): os.remove(f)
-    def go(w): t=time.time(); r=subprocess.run([D[w]+'/gradlew','--console=plain',*args] if w=='g' else [X.B,*args],cwd=D[w],env=E,capture_output=True,text=True,timeout=150); return r,time.time()-t
+    def go(w): t=time.time(); r=subprocess.run([host.gradlew(D[w]),'--console=plain',*args] if w=='g' else [X.B,*args],cwd=D[w],env=E,capture_output=True,text=True,timeout=150); return r,time.time()-t
     got=dict(zip(D,ThreadPoolExecutor(2).map(go,D)))
     for w,(r,_) in got.items():
         if r.returncode!=code: bad.append(f'\n{w}: exit {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')

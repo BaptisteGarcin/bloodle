@@ -1,7 +1,7 @@
 # Edits a Spring Boot project and compares every step with Gradle, then starts it. Usage: python3 checks/spring_edits.py WORKDIR
-import os,re,signal,subprocess,sys,time,urllib.request
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
-S,B=X.S,X.B; files,_=X.CASES['multi']; g,b=S+'/se-g',S+'/se-b'; X.put(g,files); X.put(b,files); W=S+'/sp-multi-w/gradlew'
+import os,re,subprocess,sys,time,urllib.request
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
+S,B=X.S,X.B; files,_=X.CASES['multi']; g,b=S+'/se-g',S+'/se-b'; X.put(g,files); X.put(b,files); W=host.gradlew(S+'/sp-multi-w')
 E=dict(os.environ,BLOODLE_HOME=S+'/home')
 def step(name,edit=None,args=('build',)):
     if edit:
@@ -29,7 +29,7 @@ got=''
 for _ in range(60):
     try: got=urllib.request.urlopen(f'http://127.0.0.1:{port}/item',timeout=2).read().decode(); break
     except OSError: time.sleep(.5)
-os.killpg(p.pid,signal.SIGTERM); p.wait(20)
+host.stop(p)
 print('OK  ' if got=='x,z' else 'DIFF','bootRun answers',repr(got))
 j=[f for f in os.listdir(b+'/web/build/libs') if f.endswith('99.jar')][0]
 p=subprocess.Popen([os.environ['JAVA_HOME']+'/bin/java','-jar',b+'/web/build/libs/'+j],env=dict(E,SERVER_PORT=port),stdout=subprocess.DEVNULL); got=''

@@ -23,7 +23,9 @@ fetch org/opentest4j/opentest4j/1.2.0/opentest4j-1.2.0.jar
 fetch org/apiguardian/apiguardian-api/1.1.2/apiguardian-api-1.1.2.jar
 rm -rf out dist
 mkdir -p dist
-cp=$(ls lib/*.jar | tr '\n' ':')
+# In Git Bash, for Windows.
+case $(uname -s) in MINGW*|MSYS*) sep=';' ;; *) sep=: ;; esac
+cp=$(ls lib/*.jar | tr '\n' "$sep")
 for part in src:worker:17 driver:driver:17 junit:junit:17; do
   dir=${part%%:*}; rest=${part#*:}; name=${rest%%:*}; release=${rest#*:}
   mkdir -p "out/$name"

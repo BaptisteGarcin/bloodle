@@ -118,7 +118,7 @@ final class JavaCompiler {
             Path gen = Path.of(req.get("generated"));
             deleteTree(gen);
             Files.createDirectories(gen);
-            options.addAll(List.of("-s", gen.toString(), "-processorpath", String.join(File.pathSeparator, req.all("processor"))));
+            options.addAll(List.of("-s", gen.toString(), "-processorpath", req.all("processor").stream().map(Host::held).collect(java.util.stream.Collectors.joining(File.pathSeparator))));
         }
         Map<String, Set<String>> made = new TreeMap<>();
         for (String s : sources) made.put(s, new TreeSet<>());
@@ -130,7 +130,7 @@ final class JavaCompiler {
                 @Override public JavaFileObject getJavaFileForOutput(Location l, String name, JavaFileObject.Kind kind, FileObject sibling) throws IOException {
                     if (kind == JavaFileObject.Kind.CLASS && sibling != null) {
                         synchronized (made) {
-                            made.computeIfAbsent(Path.of(sibling.toUri()).toString(), k -> new TreeSet<>()).add(name.replace('.', '/'));
+                            made.computeIfAbsent(Host.path(Path.of(sibling.toUri()).toString()), k -> new TreeSet<>()).add(name.replace('.', '/'));
                         }
                     }
                     return super.getJavaFileForOutput(l, name, kind, sibling);

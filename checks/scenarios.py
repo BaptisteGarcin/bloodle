@@ -2,9 +2,10 @@
 # WORKDIR is an existing scratch directory; JAVA_HOME must be a JDK 21.
 import subprocess,os,shutil,sys,glob,hashlib,time
 import xml.etree.ElementTree as X
+import host
 S=sys.argv[1]; part=sys.argv[2]; H=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-B=H+'/dist/bin/bloodle'
-G=H+'/fixtures/multi/gradlew'
+B=host.bloodle(H)
+G=host.gradlew(H+'/fixtures/multi')
 env=dict(os.environ,BLOODLE_HOME=S+'/bhome')
 src=H+'/fixtures/multi'
 dirs={'gradle':S+'/sg'+part,'bloodle':S+'/sb'+part}
@@ -39,7 +40,7 @@ def check(name,*args):
     print(f"{'OK  ' if ok else 'DIFF'} {name:44} exit {g[0]}/{b[0]} tests {len(tg)}/{len(tb)} {g[1]:.2f}s/{b[1]:.2f}s",flush=True)
     if not ok:
         print('   classes',diff[:8]); print('   tests',[t for t in tg if t not in tb],[t for t in tb if t not in tg])
-        if g[0]!=b[0]: print('   G:',g[2][-300:]); print('   B:',b[2][-700:])
+        if g[0]!=b[0]: print('   G:',g[2][-300:]); print('   B:',b[2][-3000:])
 K='core/src/main/kotlin/demo/Greeter.kt'
 if part=='1':
     check('clean build'); check('no change')

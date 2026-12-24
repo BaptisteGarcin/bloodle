@@ -5,7 +5,9 @@ set -eu
 name=$1; dir=$2; shift 2
 log=$(mktemp)
 code=0
-python3 "$(dirname "$0")/../checks/$name.py" "$dir" "$@" >"$log" 2>&1 || code=$?
+# There, python3 may only offer to install itself.
+case $(uname -s) in MINGW*|MSYS*) python=python ;; *) python=python3 ;; esac
+"$python" "$(dirname "$0")/../checks/$name.py" "$dir" "$@" >"$log" 2>&1 || code=$?
 cat "$log"
 if [ "$code" != 0 ] || grep -q '^DIFF' "$log" || ! grep -q '^OK' "$log"; then
   rm "$log"; echo "$name failed (exit $code)" >&2; exit 1

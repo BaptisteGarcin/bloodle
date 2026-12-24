@@ -19,21 +19,21 @@ fn Request.add_all(mut r: Request, key: str, values: Vec<str>) { for v in values
 /// `heap`: megabytes the worker may use.
 pub struct Tools { home: str, lib: str, jdk: str, heap: u64 }
 
-fn Tools.socket(t: Tools) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+fn Tools.socket(t: Tools) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let id = "${t.jdk} ${t.heap}"
     for j in ["worker", "driver"] {
         let st = std.sys.Fs.stat("${t.lib}/$j.jar")?
         id.push(" ${t.lib}/$j.jar ${st.len} ${st.modified.ns}")
     }
-    "${t.home}/worker/${digest(id)[0..16]}.sock"
+    "${t.home}/worker/${digest(id)[0..16]}.${if uses_port() { "port" } else { "sock" }}"
 }
 
 /// Connects to the worker, starting one if none answers. A lock keeps two builds from starting two.
-fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let socket = t.socket()?
     // The system's limit for a socket's path: 103 bytes on macOS, 107 on Linux.
-    if socket.len() > 103 { fail std.sys.IoError { kind: .Invalid, path: "BLOODLE_HOME is too long: $socket" } }
-    let first = try std.sys.Unix.connect(socket)
+    if socket.len() > 103 && !uses_port() { fail std.sys.IoError { kind: .Invalid, path: "BLOODLE_HOME is too long: $socket" } }
+    let first = try dial(socket)
     match move first {
         .Ok(fd) => return move fd,
         .Err(_) => {},
@@ -42,14 +42,14 @@ fn connect(t: Tools) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net,
     if !std.sys.Fs.exists(t.home)? { std.sys.Fs.make_dir_all(t.home)? }
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448)? }
     std.sys.Fs.with_lock("$socket.lock", .Exclusive) {
-        let again = try std.sys.Unix.connect(socket)
+        let again = try dial(socket)
         match move again {
             .Ok(fd) => std.sys.Net.close_quiet(move fd),
             .Err(_) => launch(t, socket)?,
         }
     }?
     for _try in 0..400u64 {
-        let next = try std.sys.Unix.connect(socket)
+        let next = try dial(socket)
         match move next {
             .Ok(fd) => return move fd,
             .Err(_) => std.sys.Clock.sleep(std.time.millis(25)),
@@ -97,7 +97,7 @@ pub fn worker_heap(home: str, root: str, user_home: str) -> u64 needs { std.sys.
 const LEAN: u64 = 768
 
 fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("${t.jdk}/bin/java")
+    let cmd = std.sys.command(jdk_program(t.jdk, "java"))
     // G1 gives memory back between builds. Pauses may be long, as nobody waits on one, and marking in the background
     // only takes time from the compiler: what it would find is dead anyway.
     // On a GraalVM, the classic compiler warms the Kotlin compiler up a third faster than Graal.
@@ -149,7 +149,7 @@ fn next_reply(fd: std.os.Fd, mut buf: str) -> Reply needs { std.sys.Net } fails 
 }
 
 /// One request, one reply.
-fn ask(t: Tools, r: Request) -> Reply needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+fn ask(t: Tools, r: Request) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let fd = connect(t)?
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, std.bytes.of_str("${r.text}\n"))?

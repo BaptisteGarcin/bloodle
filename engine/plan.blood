@@ -461,24 +461,28 @@ fn jdk_level(jdk: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Unsu
 /// Every JDK found on this machine, the caller's own first.
 fn installed_jdks() -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let out: Vec<str> = []
-    if std.sys.Env.var_non_empty("JAVA_HOME") is .Some(j) { out.push(j) }
+    if path_variable("JAVA_HOME") is .Some(j) { out.push(j) }
     // Set by build servers: JAVA_HOME_25_X64, JDK_25.
-    for v in std.sys.Env.vars() { if v.0.starts_with("JAVA_HOME_") || v.0.starts_with("JDK_") { out.push(v.1.clone()) } }
-    let user = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
-    let gradle = std.sys.Env.var_non_empty("GRADLE_USER_HOME") ?? "$user/.gradle"
-    let sdkman = std.sys.Env.var_non_empty("SDKMAN_DIR") ?? "$user/.sdkman"
-    for dir in ["$user/Library/Java/JavaVirtualMachines", "/Library/Java/JavaVirtualMachines", "/usr/lib/jvm", "/opt/java", "$sdkman/candidates/java", "$gradle/jdks", "$user/.jdks", "$user/.asdf/installs/java", "$user/.local/share/mise/installs/java"] {
+    for v in std.sys.Env.vars() { if v.0.starts_with("JAVA_HOME_") || v.0.starts_with("JDK_") { out.push(native(v.1)) } }
+    let user = user_folder()
+    let gradle = path_variable("GRADLE_USER_HOME") ?? "$user/.gradle"
+    let sdkman = path_variable("SDKMAN_DIR") ?? "$user/.sdkman"
+    let dirs: Vec<str> = ["$user/Library/Java/JavaVirtualMachines", "/Library/Java/JavaVirtualMachines", "/usr/lib/jvm", "/opt/java", "$sdkman/candidates/java", "$gradle/jdks", "$user/.jdks", "$user/.asdf/installs/java", "$user/.local/share/mise/installs/java"]
+    if on_windows() { for d in windows_jdk_folders(user, [path_variable("ProgramFiles") ?? "C:/Program Files"]) { dirs.push(d.clone()) } }
+    for dir in dirs {
         if !std.sys.Fs.exists(dir)? { continue }
         let names: Vec<str> = []
         for e in std.sys.Fs.list(dir) catch { _ => [] } { names.push(e.name.clone()) }
         names.sort()
-        for n in names { out.push("$dir/$n/Contents/Home"); out.push("$dir/$n") }
+        for n in names { out.push("$dir/$n/${if on_windows() { "current" } else { "Contents/Home" }}"); out.push("$dir/$n") }
     }
     // A container often has one JDK, on the PATH only.
-    for d in (std.sys.Env.var_non_empty("PATH") ?? "").split(":") {
+    for one in (std.sys.Env.var_non_empty("PATH") ?? "").split(path_separator()) {
+        let d = native(one)
         if d == "" || d == "/usr/bin" && std.sys.Fs.exists("/usr/libexec/java_home")? { continue }
-        if std.sys.Fs.exists("$d/javac")? {
-            let real = std.sys.Fs.resolve("$d/javac") catch { _ => continue }
+        let javac = "$d/javac${std.os.EXE_SUFFIX}"
+        if std.sys.Fs.exists(javac)? {
+            let real = native(std.sys.Fs.resolve(javac) catch { _ => continue })
             out.push(std.path.parent(std.path.parent(real) ?? "/") ?? "/")
         }
     }
@@ -486,13 +490,13 @@ fn installed_jdks() -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env
 }
 
 fn usable_level(jdk: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists("$jdk/bin/javac")? { return 0 }
+    if !std.sys.Fs.exists(jdk_program(jdk, "javac"))? { return 0 }
     jdk_level(jdk) catch { Unsupported { .. } => 0, _ => ? }
 }
 
 /// The JDK for the worker, which must know every Java version it compiles for: a project's own when newer than 21.
 pub fn worker_jdk(plans: Vec<Plan>, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Unsupported } {
-    if std.sys.Env.var_non_empty("BLOODLE_JAVA_HOME") is .Some(j) { return j }
+    if path_variable("BLOODLE_JAVA_HOME") is .Some(j) { return j }
     let best = ""
     let top: u64 = 0
     let asked: u64 = 0
@@ -511,11 +515,11 @@ pub fn worker_jdk(plans: Vec<Plan>, home: str) -> str needs { std.sys.Fs, std.sy
 }
 
 pub fn find_jdk(want: u64, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Unsupported } {
-    let env = std.sys.Env.var_non_empty("JAVA_HOME") ?? ""
+    let env = path_variable("JAVA_HOME") ?? ""
     let memo = "$home/jdks/${digest("$want $env ${std.sys.Env.var_non_empty("PATH") ?? ""}")}"
     if std.sys.Fs.exists(memo)? {
         let known = std.sys.Fs.read_text(memo) catch { _ => "" }
-        if known != "" && std.sys.Fs.exists("$known/bin/javac")? { return known }
+        if known != "" && std.sys.Fs.exists(jdk_program(known, "javac"))? { return known }
     }
     let candidates: Vec<str> = []
     if env != "" { candidates.push(env) }
@@ -531,7 +535,7 @@ pub fn find_jdk(want: u64, home: str) -> str needs { std.sys.Fs, std.sys.Process
         let cmd = std.sys.command("java")
         for a in ["-XshowSettings:properties", "-version"] { cmd.args.push(a.clone()) }
         let out = std.sys.Process.run_status(cmd)?
-        for line in out.stderr.lines() { if line.trim().starts_with("java.home = ") { candidates.push(line.trim()[12..].clone()) } }
+        for line in out.stderr.lines() { if line.trim().starts_with("java.home = ") { candidates.push(native(line.trim()[12..].clone())) } }
     }
     if want > 0 { for j in installed_jdks()? { candidates.push(j.clone()) } }
     for c in candidates {

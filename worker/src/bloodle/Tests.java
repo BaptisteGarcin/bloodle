@@ -18,7 +18,7 @@ final class Tests {
     /** They change from one shell to the next and mean nothing to tests, so they don't make a spare unfit. */
     private static final Set<String> SHELL = Set.of("_", "SHLVL", "OLDPWD", "PWD");
 
-    private record Plan(List<String> command, File cwd, Map<String, String> env, Path notes, String key) {}
+    private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key) {}
     /** `cover`: where this JVM writes its coverage, until its results are wanted. */
     private record Spare(Plan plan, Process process, Path cover) {}
 
@@ -64,7 +64,7 @@ final class Tests {
     }
 
     /** Mockito's agent only keeps a reference for later: it reads and writes nothing on its own. */
-    private static final Pattern QUIET_AGENT = Pattern.compile("-javaagent:(?:.*/)?(?:mockito-core|byte-buddy-agent)-[^/=]*\\.jar");
+    private static final Pattern QUIET_AGENT = Pattern.compile("-javaagent:(?:.*[/\\\\])?(?:mockito-core|byte-buddy-agent)-[^/\\\\=]*\\.jar");
 
     /** The JaCoCo agent the exporter keeps. It touches its file as soon as it starts, so each JVM gets one of its own. */
     private static final Pattern COVER = Pattern.compile("(-javaagent:.*/agents/[0-9a-f]{64}\\.jar=destfile=)([^,]*)(,.*\\boutput=file\\b.*)");
@@ -129,7 +129,7 @@ final class Tests {
             // The JVM died at once; its output says why.
         }
         Integer done = null;
-        BufferedReader said = p.inputReader(StandardCharsets.UTF_8);
+        BufferedReader said = p.inputReader(Host.printed(req.get("java"), plan.command));
         for (String line; done == null && (line = said.readLine()) != null; ) {
             int at = line.indexOf(token);
             if (at >= 0) done = Integer.valueOf(line.substring(at + token.length()));
@@ -158,7 +158,7 @@ final class Tests {
                     if (m.find() && !m.group(1).contains("$$") && !m.group(1).contains("0x") && !m.group(1).contains("$Proxy")) names.add(m.group(1));
                 }
             } finally {
-                Files.deleteIfExists(loaded);
+                Host.delete(loaded, p);
             }
             known = new ArrayList<>(names);
             known.add(0, next);
@@ -168,7 +168,7 @@ final class Tests {
             known.set(0, next);
             write(notes, known);
         }
-        if (Files.exists(notes)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
+        if (Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
         return switch (code) { case 0 -> "ok"; case 3 -> "nomatch"; default -> "failed"; };
     }
 
@@ -176,7 +176,7 @@ final class Tests {
         Files.createDirectories(to.getParent());
         Path part = Files.createTempFile(to.getParent(), "part", "");
         Files.write(part, lines);
-        Files.move(part, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Host.replace(part, to);
     }
 
     private static Plan plan(Request req, List<String> classpath, Path notes, String pace) {
@@ -189,7 +189,7 @@ final class Tests {
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });
         for (String c : classpath) if (c.endsWith(".jar")) { File f = new File(c); key.append('\n').append(f.length()).append(' ').append(f.lastModified()); }
-        return new Plan(cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()));
+        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()));
     }
 
     private static String unescape(String s) {
@@ -214,7 +214,7 @@ final class Tests {
             cover = Files.createTempFile(home.resolve("cover"), "", ".exec");
             cmd.set(i, m.group(1) + cover + m.group(3));
         }
-        ProcessBuilder b = new ProcessBuilder(cmd).directory(plan.cwd).redirectErrorStream(true);
+        ProcessBuilder b = new ProcessBuilder(Host.fit(plan.java, cmd, home.resolve("args"))).directory(plan.cwd).redirectErrorStream(true);
         b.environment().clear();
         b.environment().putAll(plan.env);
         return new Spare(plan, b.start(), cover);
@@ -267,7 +267,7 @@ final class Tests {
 
     /** The environment of the command being served. */
     static Map<String, String> environment(Request req) {
-        Map<String, String> env = new TreeMap<>();
+        Map<String, String> env = Host.variables();
         for (String e : req.all("env")) {
             int eq = e.indexOf('=');
             if (eq > 0) env.put(e.substring(0, eq), unescape(e.substring(eq + 1)));

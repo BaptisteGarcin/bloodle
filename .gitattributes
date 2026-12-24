@@ -1,0 +1,4 @@
+# Shell scripts must keep their line ends on Windows too.
+* text=auto eol=lf
+*.bat -text
+*.jar binary

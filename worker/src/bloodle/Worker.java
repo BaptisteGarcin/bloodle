@@ -7,12 +7,13 @@ import java.nio.channels.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.*;
 
-/** The warm JVM: listens on a private Unix socket and runs compilers and tests for the Blood engine. */
+/** The warm JVM: listens on a private Unix socket, or on a port of this machine where there is none, and runs compilers and tests for the Blood engine. */
 public final class Worker {
     private static final Map<String, BiFunction<Map<String, List<String>>, Consumer<String>, String>> KOTLIN = new ConcurrentHashMap<>();
     private static Path driverJar;
@@ -43,14 +44,25 @@ public final class Worker {
         driverJar = Path.of(args[1]);
         Tests.home(socket.getParent().getParent());
         long idleMillis = Long.parseLong(args[2]) * 1000;
-        Files.createDirectories(socket.getParent(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Host.home(socket.getParent().getParent());
+        Host.ownFolder(socket.getParent());
         Files.deleteIfExists(socket);
+        boolean port = socket.toString().endsWith(".port");
         AtomicLong lastUse = LAST_USE;
         AtomicInteger busy = BUSY;
         lastUse.set(System.currentTimeMillis());
-        ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-        server.bind(UnixDomainSocketAddress.of(socket));
-        Files.setPosixFilePermissions(socket, PosixFilePermissions.fromString("rw-------"));
+        ServerSocketChannel server;
+        String greeting = secret(), key = secret();
+        if (port) {
+            server = ServerSocketChannel.open(StandardProtocolFamily.INET);
+            server.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0));
+            DOOR = ((InetSocketAddress) server.getLocalAddress()).getPort() + " " + greeting + " " + key;
+            Host.writeSecret(socket, DOOR);
+        } else {
+            server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+            server.bind(UnixDomainSocketAddress.of(socket));
+            Files.setPosixFilePermissions(socket, PosixFilePermissions.fromString("rw-------"));
+        }
         Thread reaper = new Thread(() -> {
             long tidied = lastUse.get();
             boolean resting = false;
@@ -64,7 +76,7 @@ public final class Worker {
                 if (busy.get() == 0 && !resting && System.currentTimeMillis() - used > REST) { resting = true; Tests.rest(); Detekt.rest(); }
                 if (System.currentTimeMillis() - used < REST) resting = false;
                 if (busy.get() == 0 && System.currentTimeMillis() - lastUse.get() > idleMillis) {
-                    try { Files.deleteIfExists(socket); } catch (IOException ignored) { }
+                    try { leave(socket); } catch (IOException ignored) { }
                     System.exit(0);
                 }
             }
@@ -77,7 +89,7 @@ public final class Worker {
             busy.incrementAndGet();
             pool.execute(() -> {
                 try (client) {
-                    serve(client, socket);
+                    if (!port || known(client, greeting, key)) serve(client, socket);
                 } catch (IOException e) {
                     System.err.println("client: " + e);
                 } finally {
@@ -86,6 +98,38 @@ public final class Worker {
                 }
             });
         }
+    }
+
+    /** What the port file says, when there is one. */
+    private static String DOOR;
+
+    private static String secret() {
+        byte[] b = new byte[32];
+        new SecureRandom().nextBytes(b);
+        return HexFormat.of().formatHex(b);
+    }
+
+    /** Another worker may have written the port file since. */
+    private static void leave(Path socket) throws IOException {
+        if (DOOR == null || (Files.exists(socket) && Files.readString(socket).equals(DOOR))) Files.deleteIfExists(socket);
+    }
+
+    /** Anyone on this machine may reach the port. This says who we are, and only goes on with someone who has read the file. */
+    static boolean known(SocketChannel client, String greeting, String key) throws IOException {
+        client.setOption(StandardSocketOptions.TCP_NODELAY, true);
+        var hello = java.nio.ByteBuffer.wrap((greeting + "\n").getBytes(StandardCharsets.US_ASCII));
+        while (hello.hasRemaining()) client.write(hello);
+        var answer = java.nio.ByteBuffer.allocate(key.length() + 1);
+        // A stranger that says nothing goes in the end.
+        Thread bored = new Thread(() -> { try { Thread.sleep(10_000); client.close(); } catch (InterruptedException | IOException e) { /* answered */ } });
+        bored.setDaemon(true);
+        bored.start();
+        try {
+            while (answer.hasRemaining()) if (client.read(answer) < 0) return false;
+        } finally {
+            bored.interrupt();
+        }
+        return java.security.MessageDigest.isEqual(answer.array(), (key + "\n").getBytes(StandardCharsets.US_ASCII));
     }
 
     /** Requests on one connection run in parallel; each reply carries the id of its request. */
@@ -98,7 +142,7 @@ public final class Worker {
             for (Request req; (req = Request.read(in)) != null; ) {
                 Request r = req;
                 if (r.get("cmd").equals("stop")) {
-                    Files.deleteIfExists(socket);
+                    leave(socket);
                     System.exit(0);
                 }
                 jobs.execute(() -> {

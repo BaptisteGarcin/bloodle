@@ -1,0 +1,219 @@
+/// What differs between systems. Inside the engine every path uses `/`, which Windows and Java both take.
+namespace bloodle
+
+fn on_windows() -> bool { std.os.windows() }
+
+/// `C:\a\b` as `C:/a/b`; any other text as it is.
+fn slashed(p: str) -> str {
+    let out = p.replace("\\", "/")
+    // What Windows calls a path of any length.
+    if out.starts_with("//?/") && !out.starts_with("//?/UNC/") { out = out[4..].clone() }
+    if out.len() > 1 && out.byte(1) == ':' && out.byte(0) >= 'a' && out.byte(0) <= 'z' { out = "${std.text.from_utf8([out.byte(0) - 32]) ?? ""}${out[1..]}" }
+    out
+}
+
+/// A path from the system or the environment, the way the engine writes it.
+pub fn native(p: str) -> str { if on_windows() { slashed(p) } else { p.clone() } }
+
+/// Between the entries of a class path or of PATH.
+pub fn path_separator() -> str { if on_windows() { ";" } else { ":" } }
+
+/// `java` or `javac` of a JDK.
+pub fn jdk_program(jdk: str, name: str) -> str { "$jdk/bin/$name${std.os.EXE_SUFFIX}" }
+
+/// A path the user gave in the environment.
+pub fn path_variable(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty(name) is .Some(v) { .Some(native(v)) } else { .None }
+}
+
+/// Java's `user.home`. On Windows a shell may set HOME to something only it understands.
+pub fn user_folder() -> str needs { std.sys.Env } {
+    if on_windows() && path_variable("USERPROFILE") is .Some(v) { return v }
+    path_variable("HOME") ?? "/tmp"
+}
+
+/// Where Windows installers put JDKs: one folder each, below these.
+fn windows_jdk_folders(user: str, programs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in programs {
+        for vendor in ["Eclipse Adoptium", "Java", "Microsoft", "Amazon Corretto", "Zulu", "BellSoft", "Semeru", "SapMachine", "RedHat", "GraalVM"] { out.push("$p/$vendor") }
+    }
+    out.push("$user/scoop/apps")
+    out
+}
+
+/// What `gradlew.bat` does, without a batch file: those take arguments apart again.
+fn wrapper_arguments(root: str, java_opts: str, gradle_opts: str) -> Vec<str> {
+    let out: Vec<str> = ["-Xmx64m", "-Xms64m"]
+    for a in words(java_opts) { out.push(a.clone()) }
+    for a in words(gradle_opts) { out.push(a.clone()) }
+    out.push("-Dorg.gradle.appname=gradlew")
+    out.push("-classpath")
+    out.push("$root/gradle/wrapper/gradle-wrapper.jar")
+    out.push("org.gradle.wrapper.GradleWrapperMain")
+    out
+}
+
+/// Whether the Windows shell passes `a` on as it is.
+fn plain_for_cmd(a: str) -> bool {
+    for c in ["%", "^", "&", "|", "<", ">", "\"", "!", "\n", "\r"] { if a.contains(c) { return false } }
+    true
+}
+
+/// How to call Gradle for `root`, before any argument.
+pub fn gradle_command(root: str, args: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    if !on_windows() { out.push(gradle_program(root)?) } else if std.sys.Fs.exists("$root/gradle/wrapper/gradle-wrapper.jar")? {
+        out.push(if path_variable("JAVA_HOME") is .Some(j) { jdk_program(j, "java") } else { "java" })
+        for a in wrapper_arguments(root, std.sys.Env.var_non_empty("JAVA_OPTS") ?? "", std.sys.Env.var_non_empty("GRADLE_OPTS") ?? "") { out.push(a.clone()) }
+    } else {
+        for a in args { if !plain_for_cmd(a) { fail std.sys.IoError { kind: .Invalid, path: "no Gradle wrapper in $root, and the installed Gradle cannot be given $a" } } }
+        for a in ["cmd.exe", "/d", "/c", "gradle"] { out.push(a.clone()) }
+    }
+    for a in args { out.push(a.clone()) }
+    out
+}
+
+/// Windows takes 32767 characters. Some are for quotes.
+const LONGEST_COMMAND: u64 = 30_000
+
+fn is_too_long(args: Vec<str>) -> bool {
+    let n: u64 = 0
+    for a in args { n += a.len() + 3 }
+    n > LONGEST_COMMAND
+}
+
+/// The text of a file `java @file` reads.
+fn argument_file(args: Vec<str>) -> str {
+    let out = ""
+    for a in args { out.push("\"${a.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"\n") }
+    out
+}
+
+/// A whole environment for Windows, where names differ in more than case.
+fn with_variables(now: Vec<(str, str)>, own: Vec<str>) -> Vec<str> {
+    let out = own.clone()
+    let names: Set<str> = Set.new()
+    for v in own { let _ = names.insert(std.text.ascii_upper_str(v[0..v.find("=") ?? v.len()].clone())) }
+    // The shell keeps each drive's folder under a name that starts with `=`.
+    for v in now { if v.0 != "" && !v.0.starts_with("=") && !names.contains(std.text.ascii_upper_str(v.0)) { out.push("${v.0}=${v.1}") } }
+    out
+}
+
+/// Runs `argv` in `dir` with this terminal, and `env` (`NAME=value`) on top of the environment.
+pub fn foreground(argv: Vec<str>, env: Vec<str>, dir: str, home: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    if !on_windows() {
+        let all: Vec<std.bytes.Bytes> = []
+        if env.len() > 0 {
+            all.push(text_bytes("/usr/bin/env"))
+            for v in env { all.push(text_bytes(v)) }
+        }
+        for a in argv { all.push(text_bytes(a)) }
+        let cmd = std.sys.RawCommand.new(move all)
+        if dir != "" { cmd.in_dir(dir) }
+        return exit_code(std.sys.run_raw_inherit(cmd, options)?)
+    }
+    let cmd = std.sys.command(argv[0])
+    let rest: Vec<str> = []
+    for i in 1..argv.len() { rest.push(argv[i].clone()) }
+    if is_too_long(argv) && home != "" {
+        let text = argument_file(rest)
+        let file = "$home/args/${digest(text)}"
+        std.sys.Fs.make_dir_all("$home/args")?
+        std.sys.write_text(file, text)?
+        rest = ["@$file"]
+    }
+    for a in rest { cmd.args.push(a.clone()) }
+    if env.len() > 0 { cmd.env = .Some(with_variables(std.sys.Env.vars(), env)) }
+    if dir != "" { cmd.cwd = dir.clone() }
+    let child = std.sys.spawn_io(cmd, options)?
+    exit_code(std.sys.IoChild.close_exit(move child)?)
+}
+
+/// What a worker that listens on a port wrote down: the port, what it says first, what it wants to hear.
+struct Door { port: u16, greeting: str, key: str }
+
+fn read_door(text: str) -> Option<Door> {
+    let parts = text.trim().split(" ")
+    if parts.len() != 3 || parts[1].len() < 32 || parts[2].len() < 32 { return .None }
+    let port = std.num.parse_u64(parts[0].clone()) ?? 0
+    if port == 0 || port > 65535 { return .None }
+    .Some(Door { port: port.to_u16(), greeting: parts[1].clone(), key: parts[2].clone() })
+}
+
+/// Blood has no Unix sockets on Windows. There the worker listens on a port of this machine only, and writes it into a
+/// file only the user can read. BLOODLE_PORT=yes does the same elsewhere, to test it.
+fn uses_port() -> bool needs { std.sys.Env } { on_windows() || std.sys.Env.var_non_empty("BLOODLE_PORT") is .Some }
+
+/// Connects to the worker behind `at`, a socket or such a file.
+fn dial(at: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if !at.ends_with(".port") { return std.sys.Unix.connect(at)? }
+    let .Some(door) = read_door(std.sys.Fs.read_text(at) catch { std.Malformed { .. } => "", _ => ? }) else { fail std.sys.IoError { kind: .Invalid, path: at.clone() } }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(door.port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    // The file may be old and the port another program's by now, which would never say a word.
+    let wanted = "${door.greeting}\n"
+    let began = std.sys.Clock.now()
+    let heard = std.bytes.Bytes.new()
+    let good = try {
+        while heard.len() < wanted.len() {
+            if std.sys.Net.readable(fd)? > 0 {
+                if std.sys.Net.recv_upto(fd, mut heard, wanted.len() - heard.len())? == 0 { break }
+                continue
+            }
+            let waited = std.sys.Clock.now() - began
+            if waited > 5_000_000_000 { break }
+            if waited > 3_000_000 { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        if (heard.to_str() ?? "") != wanted { false } else {
+            std.sys.Net.send(fd, std.bytes.of_str("${door.key}\n"))?
+            true
+        }
+    } catch { _ => false }
+    if !good {
+        std.sys.Net.close_quiet(move fd)
+        fail std.sys.IoError { kind: .NotFound, path: at.clone() }
+    }
+    fd
+}
+
+test "Windows paths" {
+    assert slashed("C:\\Users\\Zoé Doe\\p") == "C:/Users/Zoé Doe/p"
+    assert slashed("c:\\p") == "C:/p"
+    assert slashed("\\\\?\\C:\\p") == "C:/p"
+    assert slashed("\\\\server\\share\\p") == "//server/share/p"
+    assert slashed("/usr/lib") == "/usr/lib"
+    assert (std.path.parent_in(.Windows, "C:/p/build.gradle") ?? "") == "C:/p"
+    assert (std.path.parent_in(.Windows, "C:/p") ?? "") == "C:/"
+}
+
+test "the wrapper without its batch file" {
+    let a = wrapper_arguments("C:/my app", "-Dx='a b'", "-Xmx1g")
+    assert a.contains("-Dx=a b") && a.contains("-Xmx1g") && a.contains("C:/my app/gradle/wrapper/gradle-wrapper.jar")
+    assert a[a.len() - 1] == "org.gradle.wrapper.GradleWrapperMain"
+    assert plain_for_cmd("-Pname=a b") && !plain_for_cmd("-Pname=%PATH%") && !plain_for_cmd("a&b")
+}
+
+test "long command lines" {
+    assert argument_file(["-cp", "C:/a b/x.jar;C:/y", "-Dp=C:\\t\"q"]) == "\"-cp\"\n\"C:/a b/x.jar;C:/y\"\n\"-Dp=C:\\\\t\\\"q\"\n"
+    assert !is_too_long(["java", "-version"])
+    let many: Vec<str> = []
+    for _i in 0..2000u64 { many.push("C:/Users/someone/.m2/a.jar") }
+    assert is_too_long(many)
+}
+
+test "variables on top of others" {
+    assert with_variables([("Path", "a"), ("=C:", "C:\\p"), ("Home", "h")], ["PATH=b", "X=1=2"]) == ["PATH=b", "X=1=2", "Home=h"]
+}
+
+test "a worker's port file" {
+    let k = "0123456789abcdef0123456789abcdef"
+    let .Some(d) = read_door("50123 $k $k\r\n") else { assert false; return }
+    assert d.port == 50123 && d.key == k
+    assert read_door("") is .None && read_door("50123 $k") is .None && read_door("99999 $k $k") is .None && read_door("50123 a b") is .None
+}
+
+test "JDK folders on Windows" {
+    let f = windows_jdk_folders("C:/Users/x", ["C:/Program Files"])
+    assert f.contains("C:/Program Files/Eclipse Adoptium") && f.contains("C:/Users/x/scoop/apps")
+}

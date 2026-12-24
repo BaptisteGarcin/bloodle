@@ -9,7 +9,12 @@ From the sources, on macOS (Apple silicon) or Linux:
     ./install.sh    # links ~/.local/bin/bloodle
     bloodle build
 
-`get.sh` installs a published release instead, with no Blood or C compiler, once there is one. On Linux the program is
+On Windows 10 or 11 (x86-64), written but **not yet tried on a real machine**:
+
+    sh build.sh     # in Git Bash; also needs Clang 16+, lld-link and Visual Studio's C++ tools
+    powershell -ExecutionPolicy Bypass -File install.ps1
+
+`get.sh` (`get.ps1` on Windows) installs a published release instead, with no Blood or C compiler, once there is one. On Linux the program is
 static; it needs `curl` and a JDK.
 
 ## Timings
@@ -145,13 +150,17 @@ compiler has to warm up; the worker then stays for 3 hours.
 - `--stop` stops bloodle's workers, not Gradle's daemons. A Gradle daemon that bloodle had to start leaves after 10 idle
   minutes instead of 3 hours.
 - Tested on macOS and, less thoroughly, on Linux arm64 in a container: plain Java and Kotlin, not Spring. Linux x86_64 is
-  built the same way but has not been tried yet. Blood itself is a pre-alpha language.
+  built the same way but has not been tried yet. Windows compiles, but has never run: only the `windows` job in
+  `.github/workflows/check.yml` will tell. Blood itself is a pre-alpha language.
 
 ## Extra options
 
 `--no-fallback` · `--classpaths` prints each module's resolved jars.
 
 State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 3 idle hours.
+
+On Windows, where Blood has no Unix sockets, the worker listens on a port of `127.0.0.1` and only answers who knows the key in
+`~/.bloodle/worker/*.port`, a file for the user alone. `BLOODLE_PORT=yes` does the same elsewhere.
 
 ## Checks
 

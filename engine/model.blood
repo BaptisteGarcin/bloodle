@@ -718,7 +718,7 @@ fn starting_names(root: str, sources: Map<str, str>, given: Map<str, str>) -> Ma
 /// Reads a whole build from its files, by absolute path.
 pub fn load_with(root: str, sources: Map<str, str>, given: Map<str, str>) -> Build fails { Unsupported } {
     let props = starting_names(root, sources, given)?
-    let segments = std.path.normalize(root).split("/")
+    let segments = native(std.path.normalize(root)).split("/")
     let folder = segments.pop() ?? "root"
     let b = Build { root: root.clone(), name: folder, modules: [], versions: Map.new(), props }
     b.modules.push(Module { path: ":", dir: root.clone(), name: "" })

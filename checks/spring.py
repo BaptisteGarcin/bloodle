@@ -2,8 +2,9 @@
 # WORKDIR is an existing scratch directory; JAVA_HOME must be a JDK 21.
 import glob,hashlib,os,shutil,subprocess,sys,zipfile
 import xml.etree.ElementTree as X
+import host
 from concurrent.futures import ThreadPoolExecutor
-S=sys.argv[1]; H=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); B=H+'/dist/bin/bloodle'
+S=sys.argv[1]; H=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); B=host.bloodle(H)
 JAVA_APP='''package com.ex;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -229,9 +230,9 @@ def jars(g,b):
     return out
 def run(name):
     files,args=CASES[name]; g,b=f'{S}/sp-{name}-g',f'{S}/sp-{name}-b'; put(g,files); put(b,files)
-    shutil.copytree(H+'/fixtures/multi/gradle/wrapper',S+f'/sp-{name}-w/gradle/wrapper',dirs_exist_ok=True); shutil.copy(H+'/fixtures/multi/gradlew',S+f'/sp-{name}-w/gradlew')
+    shutil.copytree(H+'/fixtures/multi/gradle/wrapper',S+f'/sp-{name}-w/gradle/wrapper',dirs_exist_ok=True); shutil.copy(host.gradlew(H+'/fixtures/multi'),S+f'/sp-{name}-w')
     w=S+f'/sp-{name}-w/gradle/wrapper/gradle-wrapper.properties'; t=open(w).read().replace('8.8-bin','8.14.3-bin'); open(w,'w').write(t)
-    G=subprocess.run([S+f'/sp-{name}-w/gradlew','--console=plain',*args],cwd=g,capture_output=True,text=True)
+    G=subprocess.run([host.gradlew(S+f'/sp-{name}-w'),'--console=plain',*args],cwd=g,capture_output=True,text=True)
     L=subprocess.run([B,'--no-fallback',*args],cwd=b,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True)
     p,q=tree(g),tree(b); d=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]; out=[]
     if G.returncode or L.returncode: out.append(f'exit {G.returncode}/{L.returncode}\nG: {(G.stdout+G.stderr)[-900:] if G.returncode else ""}\nB: {(L.stdout+L.stderr)[-1500:] if L.returncode else ""}')

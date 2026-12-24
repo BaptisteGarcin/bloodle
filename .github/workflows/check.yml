@@ -64,3 +64,86 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           sh ci/check.sh closing "$RUNNER_TEMP/w"
           sh ci/check.sh isolation "$RUNNER_TEMP/w"
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_CPU: generic
+      # Python would read and write files in the system's old encoding.
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: 21
+      - name: Blood
+        run: sh ci/blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: build
+        id: build
+        run: |
+          clang --version && command -v lld-link clang || true
+          (cd engine && blood pkg fetch)
+          ./build.sh
+          ls -l dist/bin dist/lib
+      - name: unit tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cd engine && env -u BLOOD_CPU blood test
+      - name: scripts are read by both PowerShells
+        if: ${{ !cancelled() }}
+        run: |
+          for shell in powershell pwsh; do
+            $shell -NoProfile -Command 'foreach ($f in "install.ps1", "get.ps1") { $e = $null; [void][Management.Automation.Language.Parser]::ParseFile("$PWD\$f", [ref] $null, [ref] $e); if ($e) { $e; exit 1 } }'
+          done
+      # Alone and with all it says, so that a failure can be understood from here.
+      - name: one project, step by step
+        id: smoke
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          BLOODLE_DEBUG: 1
+        run: |
+          W=$(cygpath -m "$RUNNER_TEMP"); export BLOODLE_HOME="$W/smoke-home"; B="$PWD/dist/bin/bloodle.exe"
+          cp -R fixtures/multi "$W/smoke"; cd "$W/smoke"; code=0
+          try() { echo "::group::bloodle $*"; timeout 180 "$B" "$@" 2>&1 || { echo "exit $?"; code=1; }; echo "::endgroup::"; }
+          try --stop
+          try --no-fallback --classpaths
+          try --no-fallback classes
+          try --no-fallback build
+          try --no-fallback build
+          try --no-fallback clean build
+          try --stop
+          ls -lR "$BLOODLE_HOME/worker" "$BLOODLE_HOME/jdks" || true
+          tail -n 200 "$BLOODLE_HOME"/worker/*.log || true
+          exit $code
+      - name: scenarios, Java 21
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          W=$(cygpath -m "$RUNNER_TEMP"); mkdir -p "$W/w"; code=0
+          # The scenarios run Gradle offline.
+          cp -R fixtures/multi "$W/prime" && (cd "$W/prime" && ./gradlew.bat --console=plain -q build && ./gradlew.bat --stop)
+          sh ci/check.sh scenarios "$W/w" 1 || code=1
+          sh ci/check.sh scenarios "$W/w" 2 || code=1
+          sh ci/check.sh refusals "$W/w" || code=1
+          exit $code
+      - name: Spring and the rest, Java 21
+        # Nothing to learn here while a small project does not build.
+        if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          W=$(cygpath -m "$RUNNER_TEMP"); mkdir -p "$W/w"; code=0
+          sh ci/check.sh spring "$W/w" java3 multi || code=1
+          sh ci/check.sh spring_edits "$W/w" || code=1
+          sh ci/check.sh clean "$W/w" || code=1
+          sh ci/check.sh first "$W/w" || code=1
+          exit $code
+      - name: what the workers said
+        if: ${{ failure() }}
+        run: |
+          W=$(cygpath -m "$RUNNER_TEMP")
+          for f in "$W"/w/*home/worker/*.log; do echo "== $f"; tail -n 200 "$f" || true; done
+          tasklist | grep -i -E 'java|bloodle' || true

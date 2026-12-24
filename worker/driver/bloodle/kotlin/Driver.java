@@ -31,7 +31,12 @@ public final class Driver implements BiFunction<Map<String, List<String>>, Consu
         // Jar snapshots are shared between builds: never expose a half-written one.
         File tmp = new File(to.getPath() + "." + UUID.randomUUID() + ".tmp");
         service.calculateClasspathSnapshot(input, granularity).saveSnapshot(tmp);
-        if (!tmp.renameTo(to)) throw new IllegalStateException("cannot write " + to);
+        try {
+            Files.move(tmp.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            // On Windows nobody can write over it while another build reads it, and that one is as good.
+            if (!tmp.delete() || !to.exists() || input.isDirectory()) throw new IllegalStateException("cannot write " + to, e);
+        }
         return "ok";
     }
 

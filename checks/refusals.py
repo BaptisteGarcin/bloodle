@@ -1,6 +1,7 @@
 # Scripts bloodle must hand to Gradle rather than guess, and near misses it must read. Usage: python3 checks/refusals.py WORKDIR
 import os,shutil,subprocess,sys
-S=sys.argv[1]; H=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); B=H+'/dist/bin/bloodle'
+import host
+S=sys.argv[1]; H=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); B=host.bloodle(H)
 P="plugins { id 'java' }\n"; BOOT="plugins { id 'java'; id 'org.springframework.boot' version '3.4.1'; id 'io.spring.dependency-management' version '1.1.7' }\nrepositories { mavenCentral() }\n"
 NO={'source sets':P+"sourceSets { main { java { srcDirs = ['src'] } } }",'custom task':P+"tasks.register('hi') { doLast { println 'hi' } }",'loop':P+"for (x in ['a']) { dependencies { implementation x } }",
 'each':P+"['a:b:1'].each { dependencies.add('implementation', it) }",'configurations.all':P+"configurations.all { resolutionStrategy.force 'a:b:1' }",'exclude all':P+"configurations { implementation { exclude group: 'x' } }",

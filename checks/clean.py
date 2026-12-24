@@ -1,8 +1,8 @@
 # `clean build` may bring a whole compile back. It must match Gradle, and recompile after incremental edits.
 # Usage: python3 checks/clean.py WORKDIR, after checks/spring.py WORKDIR java3
 import os,re,shutil,subprocess,sys,time
-sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
-S=X.S; g,b=S+'/cl-g',S+'/cl-b'; W=S+'/sp-java3-w/gradlew'; E=dict(os.environ,BLOODLE_HOME=S+'/home')
+sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
+S=X.S; g,b=S+'/cl-g',S+'/cl-b'; W=host.gradlew(S+'/sp-java3-w'); E=dict(os.environ,BLOODLE_HOME=S+'/home')
 for d in g,b: X.put(d,X.CASES['multi'][0])
 ITEM=next(f for f in X.CASES['multi'][0] if f.endswith('Item.kt'))
 def step(name,args,kept,edit=None):

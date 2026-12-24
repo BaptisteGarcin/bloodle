@@ -207,7 +207,21 @@ class Export {
         def all = [destfile: cover.destinationFile, append: true, includes: cover.includes, excludes: cover.excludes, exclclassloader: cover.excludeClassLoaders,
                    inclnolocationclasses: cover.includeNoLocationClasses, sessionid: cover.sessionId, dumponexit: cover.dumpOnExit, output: cover.output.asArg,
                    address: cover.address, port: cover.port, classdumpdir: cover.classDumpDir, jmx: cover.jmx]
-        "-javaagent:$kept.path=" + all.findAll { k, v -> v instanceof Boolean || v }.collect { k, v -> "$k=${v instanceof Collection ? v.join(':') : v instanceof File ? v.path : v}" }.join(',')
+        "-javaagent:${slashes(kept.path)}=" + all.findAll { k, v -> v instanceof Boolean || v }.collect { k, v -> "$k=${v instanceof Collection ? v.join(':') : v instanceof File ? v.path : v}" }.join(',')
+    }
+
+    /** A Windows path the way bloodle writes it, `C:/a/b`; anything else as it is. */
+    static String slashes(String s) {
+        if (File.separator == '/') return s
+        def m = s =~ /(?s)([\w.-]+=)?([A-Za-z]:\\.*|\\\\.*)/
+        m.matches() ? (m.group(1) ?: '') + (m.group(2)[0].toUpperCase() + m.group(2).substring(1)).replace('\\', '/') : s
+    }
+
+    /** The same for a whole description, leaving out what a program is given word for word. */
+    static Object plain(Object o) {
+        if (o instanceof Map) return o.collectEntries { k, v -> [k, k in ['args', 'env', 'options', 'attributes', 'reason', 'why'] || (k == 'call' && o.containsKey('ea')) ? v : plain(v)] }
+        if (o instanceof Collection) return o.collect { plain(it) }
+        o instanceof CharSequence ? slashes(o.toString()) : o
     }
 
     static List<String> dirs(Iterable<File> d) { d.collect { it.path } }
@@ -519,7 +533,7 @@ class Export {
         copies(t)
         def dir = new File(p.layout.buildDirectory.get().asFile, 'libs')
         need(t.archiveFile.get().asFile.parentFile == dir, 'jar folder')
-        need(t.source.files.every { f -> f.path.endsWith("/tmp/$t.name/MANIFEST.MF") || p.sourceSets[set].output.files.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
+        need(t.source.files.every { f -> slashes(f.path).endsWith("/tmp/$t.name/MANIFEST.MF") || p.sourceSets[set].output.files.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
         [file: t.archiveFileName.get(), attributes: attributes(t)]
     }
 
@@ -762,7 +776,7 @@ class Export {
 static void save(File target, Map out) {
     target.parentFile.mkdirs()
     def part = File.createTempFile('model', '', target.parentFile)
-    part.text = JsonOutput.toJson(out)
+    part.text = JsonOutput.toJson(File.separator == '/' ? out : Export.plain(out))
     java.nio.file.Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 }
 

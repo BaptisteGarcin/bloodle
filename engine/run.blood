@@ -170,7 +170,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     r.add_all("removed", diff.removed)
     r.add_all("option", args)
     r.add("option", "-classpath")
-    r.add("option", std.text.join(cp.entries, ":"))
+    r.add("option", std.text.join(cp.entries, path_separator()))
     r.add_all("snapshot", cp.abis)
     let jars = if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() }
     for j in jars { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)) }
@@ -332,7 +332,7 @@ fn start_stubs(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, root
     r.add_all("removed", diff.removed)
     r.add_all("option", args)
     r.add("option", "-classpath")
-    r.add("option", std.text.join(cp.entries, ":"))
+    r.add("option", std.text.join(cp.entries, path_separator()))
     r.add_all("snapshot", cp.abis)
     for j in if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() } { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)) }
     r.add("out", dest)
@@ -429,7 +429,7 @@ fn prepare_lint(plans: Vec<Plan>, t: Task, o: Options) -> Prep needs { std.sys.F
         for d in list {
             let at = d.clone()
             while above.insert(at.clone()) {
-                let f = if at == "/" { "/.editorconfig" } else { "$at/.editorconfig" }
+                let f = if at.ends_with("/") { "$at.editorconfig" } else { "$at/.editorconfig" }
                 if std.sys.Fs.exists(f)? { inputs.push(f) }
                 at = std.path.parent(at) ?? "/"
             }
@@ -741,6 +741,8 @@ fn start_scripts(plans: Vec<Plan>, me: u64, o: Options) -> Outcome needs { std.s
 }
 
 fn make_executable(paths: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    // Windows knows no such mode; archives say it themselves.
+    if on_windows() { return }
     let cmd = std.sys.command("/bin/chmod")
     cmd.args.push("755")
     for p in paths { cmd.args.push(p.clone()) }

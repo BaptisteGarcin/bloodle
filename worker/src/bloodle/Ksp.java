@@ -21,7 +21,7 @@ final class Ksp {
         for (String j : jars) { File f = new File(j); stamp.append(f.length()).append(' ').append(f.lastModified()).append('\n'); }
         Loaded had = LOADERS.get(paths);
         if (had != null && had.stamp.contentEquals(stamp)) return had.loader;
-        URL[] urls = jars.stream().map(j -> { try { return Path.of(j).toUri().toURL(); } catch (IOException e) { throw new UncheckedIOException(e); } }).toArray(URL[]::new);
+        URL[] urls = jars.stream().map(j -> { try { return Path.of(Host.held(j)).toUri().toURL(); } catch (IOException e) { throw new UncheckedIOException(e); } }).toArray(URL[]::new);
         ClassLoader made = new URLClassLoader(urls, parent == null ? ClassLoader.getPlatformClassLoader() : parent);
         LOADERS.put(paths, new Loaded(stamp.toString(), made));
         return made;
