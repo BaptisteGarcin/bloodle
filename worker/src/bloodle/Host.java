@@ -126,7 +126,7 @@ final class Host {
     }
 
     /** The major version of a JDK, 0 when unknown. */
-    private static int level(String java) {
+    static int level(String java) {
         try {
             for (String l : Files.readAllLines(Path.of(java, "release")))
                 if (l.startsWith("JAVA_VERSION=\"")) { String[] v = l.substring(14).split("[^0-9]+"); return Integer.parseInt(v[0].equals("1") ? v[1] : v[0]); }

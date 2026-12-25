@@ -140,7 +140,11 @@ on changes, and at least once a day.
   set by another task) runs in Gradle's daemon each time, which is made ready while bloodle compiles.
   After a `test` with a `doLast`, Gradle runs only those actions. A task with both, or with
   a `doLast` and test listeners (`afterSuite`), stays with Gradle.
-- With the test-retry plugin, tests run in bloodle. If one fails and may be tried again, the build runs again in Gradle, which
+- `include` and `exclude` on a test task pick class files, as in Gradle. With `maxParallelForks` its tests run in that many JVMs
+  at once, shared out by how long each class took the last time, and in fewer when there is little to run. Coverage and
+  `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready. `forkEvery`, and Develocity's test
+  distribution and test selection, stay with Gradle.
+- With the test-retry plugin, or Develocity's, tests run in bloodle. If one fails and may be tried again, the build runs again in Gradle, which
   does the retries. With `failOnPassedAfterRetry`, the first failure settles it.
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
   like `main` and `test`. One with unusual compiler options, or in another language, stays with Gradle.
@@ -260,6 +264,8 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/spring_edits.py DIR` * | edits in a Spring project, then `bootRun` |
 | `checks/imported.py DIR` * | `buildSrc`, loops, custom tasks |
 | `checks/processors.py DIR` * | KSP, kapt, an in-house plugin |
+| `checks/errorprone.py DIR` * | error-prone and NullAway; `processors.py` runs it too |
+| `checks/forks.py DIR` * | tests picked by class file, on several JVMs and on Java 8; `processors.py` runs it too |
 | `checks/kapt.py DIR` * | kapt with Kotlin 2.1 and 2.4: MapStruct, Dagger, Spring Boot |
 | `checks/android.py DIR` * | an Android app beside a plain module; needs `ANDROID_HOME` |
 | `checks/adoption.py DIR` * | sources edited while Gradle is running |

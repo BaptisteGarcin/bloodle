@@ -37,6 +37,6 @@ def one(name):
         step('then one line',('fun ','/* */ fun '))
     return out
 if __name__=='__main__':
-    import errorprone; pool=ThreadPoolExecutor(3); last=pool.submit(errorprone.check)
+    import errorprone,forks; pool=ThreadPoolExecutor(3); last=[pool.submit(errorprone.check),pool.submit(forks.check)]
     for r in pool.map(one,C): print('\n'.join(r),flush=True)
-    last.result()
+    for l in last: l.result()

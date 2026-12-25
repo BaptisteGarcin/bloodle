@@ -18,7 +18,12 @@ final class Tests {
     /** They change from one shell to the next and mean nothing to tests, so they don't make a spare unfit. */
     private static final Set<String> SHELL = Set.of("_", "SHLVL", "OLDPWD", "PWD");
 
-    private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key, boolean learn) {}
+    private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key, boolean learn) {
+        /** For the second JVM of a task and on. Tests tell them apart by this property. */
+        Plan another(int number) { return new Plan(java, command.stream().map(a -> a.equals(WORKER + 1) ? WORKER + number : a).toList(), cwd, env, notes, key, false); }
+    }
+    private static final String WORKER = "-Dorg.gradle.test.worker=";
+
     /** `cover`: where this JVM writes its coverage, until its results are wanted. */
     private record Spare(Plan plan, Process process, Path cover, Path loaded) {}
 
@@ -96,6 +101,7 @@ final class Tests {
         boolean aot = req.all("jvmarg").stream().anyMatch(a -> a.contains("spring.aot")) || req.all("classpath").stream().anyMatch(c -> Files.exists(Path.of(c, "spring.properties")));
         Affected reach = record != null && (wanted || Files.exists(record)) ? Affected.read(req.get("key"), req.all("classpath"), aot) : null;
         Set<String> settled = req.get("affected", "").equals("yes") && reach != null ? reach.settled(record, reports) : Set.of();
+        Map<String, Double> times = times(reports);
         Affected.clear(reports, settled);
         Path contexts = reach == null ? null : Files.createTempFile("bloodle", ".contexts");
         if (record != null) Files.deleteIfExists(record);
@@ -112,46 +118,62 @@ final class Tests {
 
         String build = req.get("build", "");
         settle(build);
-        Spare s = take(plan, classpath, known);
-        Path loaded = null;
-        if (s == null) {
-            s = start(plan);
-        }
-        loaded = s.loaded;
-        Process p = s.process;
+        int forks = 1;
+        List<String> options = new ArrayList<>();
+        for (String o : req.all("option")) if (o.startsWith("forks\t")) forks = Integer.parseInt(o.substring(6)); else options.add(o);
+        List<List<String>> shares = forks == 1 || !req.all("filter").isEmpty() || watched(plan) ? List.of(List.of()) : shares(req.all("root"), settled, times, Math.min(forks, Runtime.getRuntime().availableProcessors()));
+        Spare first = take(plan, classpath, known);
+        if (first == null) first = start(plan);
+        Path loaded = first.loaded;
+        Process p = first.process;
         long from = System.nanoTime();
-        String token = "bloodle-" + UUID.randomUUID() + ":";
-        try (Writer w = new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8)) {
-            if (!watched(plan)) w.write("token\t" + token + "\n");
-            w.write("reports\t" + reports + "\n");
-            if (!html.isEmpty()) w.write("html\t" + html + "\n");
-            for (String r : req.all("root")) w.write("root\t" + r + "\n");
-            for (String f : req.all("filter")) w.write("filter\t" + f + "\n");
-            if (contexts != null) w.write("contexts\t" + contexts + "\n");
-            for (String c : settled) w.write("skip\t" + c.replace('/', '.') + "\n");
-            for (String o : req.all("option")) w.write(o + "\n");
-            w.write("go\n");
-        } catch (IOException gone) {
-            // The JVM died at once; its output says why.
-        }
-        Integer done = null;
-        BufferedReader said = p.inputReader(Host.printed(req.get("java"), plan.command));
-        for (String line; done == null && (line = said.readLine()) != null; ) {
-            int at = line.indexOf(token);
-            if (at >= 0) done = Integer.valueOf(line.substring(at + token.length()));
-            String text = at < 0 ? line : line.substring(0, at);
-            if (at != 0) log.accept(text.isEmpty() ? " " : text);
-        }
-        if (done == null) said.close(); else close(p, build, said);
-        int code = done == null ? p.waitFor() : done;
-        if (s.cover != null && Files.exists(s.cover)) {
-            for (String a : plan.command) {
-                Matcher m = COVER.matcher(a);
-                if (!m.matches()) continue;
-                Path to = Path.of(req.get("cwd")).resolve(m.group(2));
-                Files.createDirectories(to.getParent());
-                Files.move(s.cover, to, StandardCopyOption.REPLACE_EXISTING);
+        int code;
+        if (shares.size() == 1) {
+            code = talk(req, first, build, w -> {
+                if (!html.isEmpty()) w.write("html\t" + html + "\n");
+                if (contexts != null) w.write("contexts\t" + contexts + "\n");
+                for (String c : settled) w.write("skip\t" + c.replace('/', '.') + "\n");
+                for (String o : options) w.write(o + "\n");
+            }, log);
+        } else {
+            code = 0;
+            int[] sums = new int[3];
+            Consumer<String> counted = line -> {
+                synchronized (sums) {
+                    Matcher m = COUNTS.matcher(line);
+                    if (m.matches()) for (int i = 0; i < 3; i++) sums[i] += Integer.parseInt(m.group(i + 1));
+                    else log.accept(line);
+                }
+            };
+            Path dir = Files.createTempDirectory("bloodle");
+            List<Path> pages = new ArrayList<>(), found = new ArrayList<>();
+            List<java.util.concurrent.FutureTask<Integer>> running = new ArrayList<>();
+            List<Spare> all = new ArrayList<>();
+            try {
+                for (int i = 0; i < shares.size(); i++) {
+                    List<String> own = shares.get(i);
+                    Path page = dir.resolve(i + ".page"), context = dir.resolve(i + ".contexts");
+                    pages.add(page);
+                    found.add(context);
+                    Spare s = i == 0 ? first : start(plan.another(i + 1));
+                    all.add(s);
+                    var task = new java.util.concurrent.FutureTask<>(() -> talk(req, s, build, w -> {
+                        w.write("part\t" + page + "\n");
+                        if (contexts != null) w.write("contexts\t" + context + "\n");
+                        for (String c : own) w.write("only\t" + c + "\n");
+                        for (String o : options) w.write(o + "\n");
+                    }, counted));
+                    running.add(task);
+                    new Thread(task, "tests " + i).start();
+                }
+                for (var t : running) code = Math.max(code, Math.abs(t.get()));
+                if (!html.isEmpty()) bloodle.junit.Page.merge(Path.of(html), pages);
+                if (contexts != null) for (Path f : found) if (Files.exists(f)) Files.write(contexts, Files.readAllBytes(f), StandardOpenOption.APPEND);
+            } finally {
+                for (Spare s : all) if (!CLOSING.containsKey(s.process)) s.process.destroyForcibly();
+                JavaCompiler.deleteTree(dir);
             }
+            log.accept("tests: " + sums[0] + " run, " + sums[1] + " failed, " + sums[2] + " skipped");
         }
         double seconds = (System.nanoTime() - from) / 1e9;
         if (reach != null) reach.record(record, reports, contexts);
@@ -178,7 +200,7 @@ final class Tests {
             write(notes, known);
         }
         if (Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
-        return switch (code) { case 0 -> "ok"; case 3 -> "nomatch"; default -> "failed"; };
+        return switch (code) { case 0 -> "ok"; case 3 -> shares.size() == 1 ? "nomatch" : "failed"; default -> "failed"; };
     }
 
     private static Path jars(Path notes) { return notes.resolveSibling(notes.getFileName() + ".jars"); }
@@ -224,6 +246,106 @@ final class Tests {
         return "ok";
     }
 
+    private interface Talk { void to(Writer w) throws IOException; }
+
+    private static final Pattern COUNTS = Pattern.compile("tests: (\\d+) run, (\\d+) failed, (\\d+) skipped");
+
+    /** Has a JVM run tests, and returns its exit code. */
+    private static int talk(Request req, Spare s, String build, Talk more, Consumer<String> log) throws IOException, InterruptedException {
+        Plan plan = s.plan;
+        Process p = s.process;
+        String token = "bloodle-" + UUID.randomUUID() + ":";
+        try (Writer w = new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8)) {
+            if (!watched(plan)) w.write("token\t" + token + "\n");
+            w.write("reports\t" + req.get("reports") + "\n");
+            for (String r : req.all("root")) w.write("root\t" + r + "\n");
+            for (String f : req.all("filter")) w.write("filter\t" + f + "\n");
+            more.to(w);
+            w.write("go\n");
+        } catch (IOException gone) {
+            // The JVM died at once; its output says why.
+        }
+        Integer done = null;
+        BufferedReader said = p.inputReader(Host.printed(req.get("java"), plan.command));
+        for (String line; done == null && (line = said.readLine()) != null; ) {
+            int at = line.indexOf(token);
+            if (at >= 0) done = Integer.valueOf(line.substring(at + token.length()));
+            String text = at < 0 ? line : line.substring(0, at);
+            if (at != 0) log.accept(text.isEmpty() ? " " : text);
+        }
+        if (done == null) said.close(); else close(p, build, said);
+        int code = done == null ? p.waitFor() : done;
+        if (s.cover != null && Files.exists(s.cover)) {
+            for (String a : plan.command) {
+                Matcher m = COVER.matcher(a);
+                if (!m.matches()) continue;
+                Path to = Path.of(req.get("cwd")).resolve(m.group(2));
+                Files.createDirectories(to.getParent());
+                Files.move(s.cover, to, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        return code;
+    }
+
+    private static final Pattern SUITE = Pattern.compile("<testsuite name=\"([^\"]*)\".* time=\"([0-9.]+)\"");
+
+    /** How long each class took the last time, with those inside it. */
+    private static Map<String, Double> times(Path reports) throws IOException {
+        Map<String, Double> times = new HashMap<>();
+        if (!Files.isDirectory(reports)) return times;
+        try (var all = Files.newDirectoryStream(reports, "TEST-*.xml")) {
+            for (Path f : all) {
+                try (BufferedReader r = Files.newBufferedReader(f)) {
+                    for (String line; (line = r.readLine()) != null; ) {
+                        Matcher m = SUITE.matcher(line);
+                        if (m.find()) { times.merge(outermost(m.group(1)), Double.valueOf(m.group(2)), Double::sum); break; }
+                    }
+                } catch (java.nio.charset.CharacterCodingException e) { /* another tool's */ }
+            }
+        }
+        return times;
+    }
+
+    /** As TestMain has it. */
+    private static String outermost(String name) {
+        int at = name.indexOf('$', name.lastIndexOf('.') + 2);
+        return at < 0 ? name : name.substring(0, at);
+    }
+
+    /** Test classes for each JVM, so that all take about as long. Not more JVMs than are worth starting. */
+    private static List<List<String>> shares(List<String> roots, Set<String> settled, Map<String, Double> times, int most) throws IOException {
+        Set<String> names = new TreeSet<>();
+        for (String root : roots) {
+            Path dir = Path.of(root);
+            try (var walk = Files.walk(dir)) {
+                for (Path f : (Iterable<Path>) walk::iterator) {
+                    String n = dir.relativize(f).toString();
+                    if (n.endsWith(".class")) names.add(outermost(n.substring(0, n.length() - 6).replace(File.separatorChar, '.')));
+                }
+            }
+        }
+        for (String s : settled) names.remove(s.replace('/', '.'));
+        double total = names.stream().mapToDouble(n -> times.getOrDefault(n, 0.)).sum();
+        int count = Math.min(times.isEmpty() ? most : Math.min(most, 1 + (int) (total / WORTH)), names.size());
+        if (count < 2) return List.of(List.of());
+        // One not seen before, or that has no tests, goes where there is room.
+        List<String> order = new ArrayList<>(names);
+        order.sort(Comparator.comparing((String n) -> -times.getOrDefault(n, 0.)));
+        double[] load = new double[count];
+        List<List<String>> shares = new ArrayList<>();
+        for (int i = 0; i < count; i++) shares.add(new ArrayList<>());
+        for (String n : order) {
+            int to = 0;
+            for (int i = 1; i < count; i++) if (load[i] < load[to]) to = i;
+            shares.get(to).add(n);
+            load[to] += Math.max(times.getOrDefault(n, 0.), .01);
+        }
+        return shares;
+    }
+
+    /** Seconds of tests that make up for starting one more JVM. */
+    private static final double WORTH = 2;
+
     private static Path notes(Request req) { return home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + String.join("\n", req.all("classpath")))); }
 
     private static void write(Path to, List<String> lines) throws IOException {
@@ -237,13 +359,14 @@ final class Tests {
         List<String> cmd = new ArrayList<>();
         cmd.add(Path.of(req.get("java"), "bin", "java").toString());
         if (pace.equals("quick")) cmd.add("-XX:TieredStopAtLevel=1");
+        cmd.add(WORKER + 1);
         cmd.addAll(req.all("jvmarg"));
         cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), "bloodle.junit.TestMain", notes.toString()));
         Map<String, String> env = environment(req);
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });
         for (String c : classpath) if (c.endsWith(".jar")) { File f = new File(c); key.append('\n').append(f.length()).append(' ').append(f.lastModified()); }
-        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), pace.equals("guess") || !Files.exists(notes));
+        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.equals("guess") || !Files.exists(notes)));
     }
 
     private static String unescape(String s) {

@@ -32,7 +32,7 @@ public final class Contexts implements TestExecutionListener {
             Set<String> names = KNOWN.get(context);
             if (names != null) return names;
             names = new TreeSet<>();
-            var beans = ((ConfigurableApplicationContext) context).getBeanFactory();
+            org.springframework.beans.factory.config.ConfigurableListableBeanFactory beans = ((ConfigurableApplicationContext) context).getBeanFactory();
             for (String b : beans.getBeanDefinitionNames()) {
                 add(names, beans.getType(b, false));
                 String made = beans.getMergedBeanDefinition(b).getBeanClassName();

@@ -32,12 +32,16 @@ class Export {
     static boolean standard(Object a) { ['StandardTaskAction', 'IncrementalTaskAction', 'IncrementalInputsTaskAction'].any { a.class.name.contains(it) } }
 
     /** What a task does, without the test-retry plugin's own: they only prepare for tests that fail, and those builds go to Gradle. */
-    static List<Object> actions(Task t) { t.actions.findAll { a -> !(a.hasProperty('action') && a.action?.class?.name?.startsWith('org.gradle.testretry.')) } }
+    static List<Object> actions(Task t) { t.actions.findAll { a -> !(a.hasProperty('action') && a.action?.class?.name?.with { it.startsWith('org.gradle.testretry.') || it.startsWith(DEVELOCITY) }) } }
+
+    /** Develocity puts actions on every test task. They only act if one of its features is on, which `test` looks at. */
+    static final String DEVELOCITY = 'com.gradle.enterprise.gradleplugin.testacceleration.'
 
     /** Whether a test that failed once may still pass. Where that is to fail the build all the same, the first run settles it. */
     static boolean retried(Task t) {
-        def r = t.extensions.findByName('retry')
-        r != null && (r.maxRetries.getOrElse(0) as int) > 0 && !r.failOnPassedAfterRetry.getOrElse(false)
+        [t.extensions.findByName('retry'), t.extensions.findByName('develocity')?.testRetry].any { r ->
+            r != null && (r.maxRetries.getOrElse(0) as int) > 0 && !r.failOnPassedAfterRetry.getOrElse(false)
+        }
     }
 
     /** Extra actions, conditions or a disabled state change what a task does. `first`: it may have actions of its own before the real one. */
@@ -403,8 +407,14 @@ class Export {
         need(t.testFramework.class.name.contains('JUnitPlatform'), 'not the JUnit Platform')
         def o = t.options
         def tags = o.includeTags.collect { 'tag\t+' + it } + o.excludeTags.collect { 'tag\t-' + it } + o.includeEngines.collect { 'engine\t+' + it } + o.excludeEngines.collect { 'engine\t-' + it }
-        need(!t.includes && !t.excludes && !t.filter.includePatterns && !t.filter.excludePatterns, 'test patterns')
-        need(t.forkEvery == 0 && !t.ignoreFailures && t.workingDir == p.projectDir && t.scanForTestClasses && t.maxParallelForks >= 1, 'test options')
+        t.includes.each { tags << 'file\t+' + it }
+        t.excludes.each { tags << 'file\t-' + it }
+        if (t.maxParallelForks > 1) tags << "forks\t${t.maxParallelForks}".toString()
+        def develocity = t.extensions.findByName('develocity')
+        need(develocity || !t.actions.any { a -> a.hasProperty('action') && a.action?.class?.name?.startsWith(DEVELOCITY) }, 'an old Develocity')
+        ['testDistribution', 'predictiveTestSelection'].each { n -> need(!develocity?."$n"?.enabled?.getOrElse(false), "Develocity's $n") }
+        need(!t.filter.includePatterns && !t.filter.excludePatterns, 'test patterns')
+        need(t.forkEvery == 0 && !t.ignoreFailures && t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
         def ss = tested(p, t)
         need(ss != null && ss.name != 'main', 'test classes')
         // Groovy, say. KSP has a folder elsewhere.
