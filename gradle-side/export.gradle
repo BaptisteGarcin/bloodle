@@ -89,9 +89,18 @@ class Export {
 
     /** A test task's own listeners, which Gradle keeps to itself: null if there are none. */
     static Object listeners(Task t, String kind) {
-        def f = AbstractTestTask.getDeclaredField(kind + 'Subscriptions')
+        def f = AbstractTestTask.declaredFields.find { it.name in [kind + 'Subscriptions', kind + 'Broadcaster'] }
         f.accessible = true
-        def of = f.get(t), all = of.class.getDeclaredField('subscribedListeners')
+        def of = f.get(t)
+        if (f.name.endsWith('Broadcaster')) {
+            // Gradle 7 has the whole build's listeners there first, alone when the task has none.
+            def type = of.class
+            while (type.simpleName != 'ListenerBroadcast') type = type.superclass
+            def to = type.getDeclaredField('broadcast')
+            to.accessible = true
+            return to.get(of).class.simpleName == 'CompositeDispatch' ? of.source : null
+        }
+        def all = of.class.getDeclaredField('subscribedListeners')
         all.accessible = true
         if (all.get(of).empty) return null
         def get = of.class.getDeclaredMethod('get')
@@ -750,7 +759,7 @@ class Export {
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileTestKotlin' && !(p.path in shared)) { e.data = kotlinc(p, t, 'test'); e.kind = 'compileTestKotlin' }
             else if (t.name == 'processResources' && t instanceof ProcessResources) { e.data = resources(p, t, 'main'); e.kind = 'processResources' }
             else if (t.name == 'processTestResources' && !(p.path in shared) && t instanceof ProcessResources) { e.data = resources(p, t, 'test'); e.kind = 'processTestResources' }
-            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.retries = retrier(t).with { it != null && !own(it) }; e.project = home(p, tested(p, t).name); e.last = followed(t) || listeners(t, 'testListener') != null; need(listeners(t, 'testOutputListener') == null, 'a listener for what tests print') }
+            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.retries = retrier(t).with { it != null && !own(it) }; e.project = home(p, tested(p, t).name); need(listeners(t, 'testOutputListener') == null, 'a listener for what tests print'); e.last = followed(t) || listeners(t, 'testListener') != null }
             else if (t instanceof JavaCompile && (compiles = setOf(p) { it.compileJavaTaskName == t.name })) { e.data = javac(p, t, compiles.name); e.kind = 'compileJava' }
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && (compiles = setOf(p) { it.getCompileTaskName('kotlin') == t.name })) { e.data = kotlinc(p, t, compiles.name); e.kind = 'compileKotlin' }
             else if (t instanceof ProcessResources && (compiles = setOf(p) { it.processResourcesTaskName == t.name })) { e.data = resources(p, t, compiles.name); e.kind = 'processResources' }
@@ -1020,6 +1029,21 @@ class Export {
     }
 }
 
+/**
+ * Files next to a build script that builds write themselves, such as a database the tests fill, are results. One is known when only the
+ * build changed it since the last description, and the description came out the same all the same. bloodle then no longer looks at it.
+ */
+static void results(File target, Map out) {
+    def told = new File(target.path + '.changed')
+    if (!target.exists()) return
+    def old = new groovy.json.JsonSlurper().parse(target), now = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(File.separator == '/' ? out : Export.plain(out)))
+    // What a task reads may be completed once the tasks before it have run.
+    def bare = { m -> m.tasks.each { if (it.later) { it.remove('inputs'); it.remove('outputs') } }; [m.reason, m.modules, m.tasks, m.env] }
+    def known = old.files.findAll { it.result }*.path as Set
+    if (told.exists()) told.readLines().each { l -> def (hash, path) = l.split(' ', 2); if (out.files.any { Export.slashes(it.path) == path && it.hash == hash }) known << path }
+    if (known && !out.reason && bare(old) == bare(now)) out.files.each { if (Export.slashes(it.path) in known) it.result = true }
+}
+
 static void save(File target, Map out) {
     target.parentFile.mkdirs()
     def part = File.createTempFile('model', '', target.parentFile)
@@ -1112,6 +1136,7 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
                 } catch (Throwable no) { System.err.println("bloodle: cannot save the build model: $no") }
             }
         }
+        try { results(target, out) } catch (Throwable x) { /* All files count then. */ }
         try {
             save(target, out)
         } catch (Throwable x) { System.err.println("bloodle: cannot save the build model: $x") }

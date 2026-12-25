@@ -3,7 +3,7 @@
 namespace bloodle
 
 @derive(std.Json)
-struct ModelFile { path: str, size: u64 = 0, hash: str = "", first: bool = false }
+struct ModelFile { path: str, size: u64 = 0, hash: str = "", first: bool = false, result: bool = false }
 
 @derive(std.Json)
 struct ModelEnv { name: str, value: str = "" }
@@ -118,16 +118,26 @@ fn touched(paths: Vec<str>, since: i64, builds: Vec<str>) -> bool needs { std.sy
     false
 }
 
+fn is_script(path: str) -> bool { path.ends_with(".gradle") || path.ends_with(".kts") || path.ends_with(".toml") || path.ends_with(".properties") }
+
 /// Files a `doFirst` or `doLast` action wrote next to a build script during that build are results, not settings.
 /// Scripts themselves always count.
 fn note_written(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let m = std.json.decode_bytes<Model>(std.sys.Fs.read(path)?) catch { _ => return }
+    // For the exporter, which tells results from settings when it next describes this build.
+    let changed = ""
+    for f in m.files {
+        if f.hash == "" || is_script(f.path) || !std.sys.Fs.exists(f.path)? { continue }
+        let now = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(f.path)?))
+        if now != f.hash { changed.push("$now ${f.path}\n") }
+    }
+    if changed != "" { std.sys.Fs.write_atomic("$path.changed", std.bytes.of_str(changed))? } else if std.sys.Fs.exists("$path.changed")? { std.sys.Fs.remove("$path.changed")? }
     let first = false
     for t in m.tasks { if t.first || t.id.contains(":bloodleLast_") { first = true } }
     if !first { return }
     let out = ""
     for f in m.files {
-        if f.hash == "" || !f.first || f.path.ends_with(".gradle") || f.path.ends_with(".kts") || f.path.ends_with(".toml") || f.path.ends_with(".properties") { continue }
+        if f.hash == "" || !f.first || is_script(f.path) { continue }
         if !std.sys.Fs.exists(f.path)? || std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(f.path)?)) != f.hash { out.push("${f.path}\n") }
     }
     if out != "" { std.sys.Fs.write_atomic("$path.written", std.bytes.of_str(out))? } else if std.sys.Fs.exists("$path.written")? { std.sys.Fs.remove("$path.written")? }
@@ -183,7 +193,7 @@ fn read_model(path: str) -> Option<Model> needs { std.sys.Fs, std.sys.Env, std.s
     let written: Set<str> = Set.new()
     if std.sys.Fs.exists("$path.written")? { for l in (std.sys.Fs.read_text("$path.written") catch { _ => "" }).lines() { let _ = written.insert(l.clone()) } }
     for f in m.files {
-        if written.contains(f.path) { continue }
+        if f.result || written.contains(f.path) { continue }
         let there = std.sys.Fs.exists(f.path)?
         if f.hash == "" { if there { return .None }; continue }
         if !there { return .None }

@@ -1,0 +1,42 @@
+# Gradle 7.5 on JDK 17, where tasks name no JDK unless there is a toolchain, with an older Lombok, test listeners, and tests that write next to the script.
+# Usage: python3 checks/gradle7.py WORKDIR. Needs a JDK 17, in JAVA_HOME_17 or where macOS keeps them.
+import glob,os,shutil,subprocess,sys,time
+import xml.etree.ElementTree as T
+import host
+S=os.path.abspath(sys.argv[1]); H=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); B=host.bloodle(H)
+def jdk():
+    for k,v in os.environ.items():
+        if k in ('JAVA_HOME_17','JAVA_HOME_17_X64','JAVA_HOME_17_ARM64','JAVA_HOME_17_arm64'): return v
+    return subprocess.run(['/usr/libexec/java_home','-v','17','-F'],capture_output=True,text=True,check=True).stdout.strip()
+F={'settings.gradle':"rootProject.name = 'g7'\n",'data.db':'0','build.gradle':"""plugins { id 'java' }
+repositories { mavenCentral() }
+for (x in [1]) { }
+dependencies { compileOnly 'org.projectlombok:lombok:1.18.26'; annotationProcessor 'org.projectlombok:lombok:1.18.26'
+  testImplementation 'org.junit.jupiter:junit-jupiter:5.9.3' }
+test { useJUnitPlatform(); afterTest { d, r -> println "one $d.name $r.resultType" } }
+""",'src/main/java/p/A.java':'package p;\n@lombok.Value public class A { String name; static int n() { return 0; } }\n',
+'src/test/java/p/ATest.java':'package p;\nimport java.nio.file.*; import org.junit.jupiter.api.*;\nclass ATest {\n  @Test void named() throws Exception { Files.writeString(Path.of("data.db"), "x", StandardOpenOption.APPEND); Assertions.assertEquals("a", new A("a").getName()); }\n}\n'}
+def main():
+    good=True; D={w:f'{S}/g7-{w}' for w in 'gb'}; home=S+'/g7-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=jdk())
+    for d in D.values():
+        shutil.rmtree(d,ignore_errors=True); shutil.copytree(H+'/fixtures/multi/gradle/wrapper',d+'/gradle/wrapper'); shutil.copy(host.gradlew(H+'/fixtures/multi'),d)
+        p=d+'/gradle/wrapper/gradle-wrapper.properties'; t=open(p).read().replace('8.8-bin','7.5-bin'); open(p,'w').write(t)
+        for p,t in F.items(): os.makedirs(os.path.dirname(f'{d}/{p}'),exist_ok=True); open(f'{d}/{p}','w').write(t)
+    def step(label,*edits,native=True):
+        nonlocal good; bad=[]; line=[]; seen={}
+        for w,d in D.items():
+            for f,old,new in edits: p=d+'/'+f; t=open(p).read(); assert old in t; open(p,'w').write(t.replace(old,new))
+            a=time.time(); r=subprocess.run([host.gradlew(d),'--console=plain','test'] if w=='g' else [B,'test'],cwd=d,env=E,capture_output=True,text=True,timeout=300); line.append(f'{time.time()-a:.2f}s')
+            if r.returncode: bad.append(f'\n{w} exits {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')
+            if w=='b' and native!=('using Gradle' not in r.stderr): bad.append(r.stderr[:300] or 'did not go to Gradle')
+            seen[w]=(sorted((c.get('classname'),c.get('name'),len(c)) for f in glob.glob(d+'/build/test-results/test/*.xml') for c in T.parse(f).getroot().iter('testcase')),[l for l in r.stdout.splitlines() if l.startswith('one ')],open(d+'/data.db').read())
+        if seen['g']!=seen['b'] or not seen['g'][0]: bad.append(seen)
+        good=good and not bad; print('DIFF' if bad else 'OK  ',f'Gradle 7: {label:40}','/'.join(line),*bad,flush=True)
+    A='src/main/java/p/A.java'
+    step('first build',native=False)
+    # The tests changed a file next to the script, which could be a setting: Gradle describes the build once more, and finds it the same.
+    step('after the tests wrote next to the script',(A,'return 0;','return 1;'),native=False)
+    step('one line',(A,'return 1;','return 2;')); step('another',(A,'return 2;','return 3;'))
+    step('the script changes',('build.gradle','[1]','[1, 2]'),(A,'return 3;','return 4;'),native=False)
+    subprocess.run([B,'--stop'],env=E,capture_output=True); return good
+if __name__=='__main__': sys.exit(0 if main() else 1)
