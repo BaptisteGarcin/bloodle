@@ -61,7 +61,7 @@ abstract class Runner {
             if (type != null) synchronized (printed) { said(type)[kind].append(text); }
             if (shown) {
                 List<String> lines = new ArrayList<>();
-                if (type != null && !type.equals(last)) Collections.addAll(lines, "", brief(type) + (kind == 0 ? " STANDARD_OUT" : " STANDARD_ERROR"));
+                if (type != null && !type.equals(last)) Collections.addAll(lines, "", label(type) + (kind == 0 ? " STANDARD_OUT" : " STANDARD_ERROR"));
                 last = type;
                 for (String l : text.split("\r?\n")) lines.add("    " + l);
                 say(lines);
@@ -97,6 +97,9 @@ abstract class Runner {
 
     private static String brief(String type) { return type.substring(type.lastIndexOf('.') + 1); }
 
+    /** What Gradle prints as the class name: its simple name, then the target on a Multiplatform module. */
+    private String label(String type) { return brief(type) + suffix(); }
+
     /** What is printed from now on is this class's. */
     void now(String type) {
         if (type == null || type.equals(current)) return;
@@ -107,7 +110,7 @@ abstract class Runner {
     void begin(String type, String test) {
         String name = test + suffix();
         now(type);
-        if (logs("started")) say(Arrays.asList("", above() + brief(type) + " > " + name + " STARTED"));
+        if (logs("started")) say(Arrays.asList("", above() + label(type) + " > " + name + " STARTED"));
     }
 
     /** What came of a test. `shown`: its name when printed. `state` as in `Page`; `id` names it for another try, and is empty if there is no way to. */
@@ -122,7 +125,7 @@ abstract class Runner {
             if (failed) failures++;
         }
         if (!failed && !logs(state)) return;
-        List<String> lines = new ArrayList<>(Arrays.asList("", above() + brief(type) + " > " + shown + " " + state.toUpperCase(Locale.ROOT)));
+        List<String> lines = new ArrayList<>(Arrays.asList("", above() + label(type) + " > " + shown + " " + state.toUpperCase(Locale.ROOT)));
         if (failed && t != null && logs("full")) for (String l : trace.toString().split("\r?\n")) lines.add("    " + l);
         else if (failed && t != null) {
             for (String l : String.valueOf(t).split("\r?\n")) lines.add("    " + l);

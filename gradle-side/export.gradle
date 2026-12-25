@@ -835,7 +835,7 @@ class Export {
         if (t.actions.isEmpty()) { e.kind = 'group'; return e }
         if (!t.enabled) { e.kind = 'group'; return e }
         // Only looks at how the plugin itself is set up.
-        if (t.name == 'checkKotlinGradlePluginConfigurationErrors') { e.kind = 'group'; return e }
+        if (t.name == 'checkKotlinGradlePluginConfigurationErrors' || t.name == 'kmpPartiallyResolvedDependenciesChecker') { e.kind = 'group'; return e }
         try {
             def type = t.class.name, java = p.plugins.hasPlugin('java-base')
             def first = t instanceof Test || t.name == 'bootRun'
@@ -1026,7 +1026,7 @@ class Export {
             if (t.actions.isEmpty() || !t.enabled) return
             t.onlyIf.specs.each { s -> def by = origin(s); need(['org.gradle.', 'org.jetbrains.kotlin.', 'com.android.', 'com.google.'].any { by.startsWith(it) }, 'has a condition') }
             // This only looks at how the plugins are set up.
-            if (t.name == 'checkKotlinGradlePluginConfigurationErrors') return
+            if (t.name == 'checkKotlinGradlePluginConfigurationErrors' || t.name == 'kmpPartiallyResolvedDependenciesChecker') return
             need(t.outputs.hasOutput && settles(t), 'runs each time')
             t.outputs.files.files.each { to << it.path }
             // Without sources Gradle never looks at the rest, which may not even be there.
