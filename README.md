@@ -64,8 +64,8 @@ Physical memory after a full rebuild and five edits, 14 s after the last one. Sa
 
 ## Real projects
 
-Same Mac, JDK 21, warm Gradle daemon, other programs open: medians of three runs. `checks/projects.py` repeats them at fixed
-commits. Tests that need Docker are skipped on both sides.
+Same Mac, JDK 21, warm Gradle daemon, other programs open: medians of three edits, a few seconds apart. `checks/projects.py` repeats
+them at fixed commits, on GitHub's Linux machines too. Tests that need Docker are skipped on both sides.
 
 | Project | Step | Gradle | bloodle |
 |---|---|---|---|
@@ -74,12 +74,23 @@ commits. Tests that need Docker are skipped on both sides.
 | | one line, `test` (84 tests) | 19.2 s | 14.9 s |
 | spring-petclinic-kotlin (Spring Boot 4.2.1, Kotlin 2.5.0, Gradle 9.9.4) | nothing to do, `classes` | 0.9 s | 0.01 s |
 | | one line, `classes` | 1.1 s | 0.4 s |
-| | the same with `BLOODLE_KC` | 1.1 s | 0.04 s |
-| | one line, `test` (54 tests) | 9.5 s | 4.8 s |
-| | the same with `BLOODLE_KC` | 9.5 s | 4.2 s |
+| | the same with `BLOODLE_KC` | 1.1 s | 0.03 s |
+| | one line, `test` (54 tests) | 10.1 s | 4.7 s |
+| | the same with `BLOODLE_KC` | 10.1 s | 4.3 s |
 | resilience4j-core (Gradle 9.4.1) | nothing to do, `classes` | 0.7 s | 0.01 s |
 | | one line, `classes` | 0.7 s | 0.04 s |
 | | one line, `test` (250 tests) | 17.8 s | 16.2 s |
+
+On Linux (GitHub, 4 cores, 16 GB), medians of five edits:
+
+| Project | One line, then | Gradle | bloodle | with `BLOODLE_KC` |
+|---|---|---|---|---|
+| spring-petclinic | `classes` | 1.5 s | 0.2 s | |
+| | `test` | 25.3 s | 15.8 s | |
+| spring-petclinic-kotlin | `classes` | 1.4 s | 0.6 s | 0.04 s |
+| | `test` | 12.9 s | 5.2 s | 4.8 s |
+| resilience4j-core | `classes` | 1.1 s | 0.09 s | |
+| | `test` | 18.4 s | 16.9 s | |
 
 - The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's,
   as bloodle then compiles the module in full.

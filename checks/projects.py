@@ -1,8 +1,8 @@
 # Open source projects as they are, against their own Gradle: what is built, the tests, the times. Usage: python3 checks/projects.py WORKDIR [name...]
-# Needs JDK 17 and 21. EDITS is how many runs each timing is the median of (3, or 5 on GitHub's machines, where the first runs are slower and vary more). With BLOODLE_KC, Kotlin projects are built with kc as well.
-import os,re,shutil,statistics,subprocess,sys,time
+# Needs JDK 17 and 21. EDITS is how many runs each timing is the median of (3), after one more edit that is not counted. With BLOODLE_KC, Kotlin projects are built with kc as well.
+import hashlib,os,re,shutil,statistics,subprocess,sys,time
 S=os.path.abspath(sys.argv[1]); names=sys.argv[2:]; sys.argv=['x',S]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
-EDITS=int(os.environ.get('EDITS') or ('5' if os.environ.get('GITHUB_ACTIONS')=='true' else '3')); KC=os.environ.get('BLOODLE_KC','')
+EDITS=int(os.environ.get('EDITS','3')); KC=os.environ.get('BLOODLE_KC','')
 JDKS=','.join(v for k,v in sorted(os.environ.items()) if re.match(r'JAVA_HOME_\d+_',k))
 PROJECTS={
 'petclinic':('spring-projects/spring-petclinic','3be767b4d6ebde5e331302c546d31a3e6884737c','src/main/java/org/springframework/samples/petclinic/owner/Owner.java',['classes','test']),
@@ -20,9 +20,13 @@ def edit(f,i):
     if f.endswith('.kt'): t+=f'\ninternal fun bloodle{i}(name: String) = name + "{i}"\n'
     else: k=t.rstrip().rfind('}'); t=t[:k]+f'\n    static int bloodle{i}(int n) {{\n        return n + {i};\n    }}\n'+t[k:]
     open(f,'w',encoding='utf-8').write(t)
+SHAPES={}
 def shape(f):
     # bloodle may use a newer javac for the same level: its code differs a little, what others see of the class does not.
-    return subprocess.run([os.environ['JAVA_HOME']+'/bin/javap','-p','-s','-constants',f],capture_output=True,text=True).stdout
+    # Asking javap takes a JVM each time, and few classes change from one step to the next.
+    k=hashlib.sha256(open(f,'rb').read()).digest()
+    if k not in SHAPES: SHAPES[k]=subprocess.run([os.environ['JAVA_HOME']+'/bin/javap','-p','-s','-constants',f],capture_output=True,text=True).stdout
+    return SHAPES[k]
 def differences(g,b):
     p,q=X.tree(g),X.tree(b); out=[f'{k}: only one has it' for k in sorted(set(p)^set(q))]
     for k in sorted(set(p)&set(q)):
@@ -48,10 +52,11 @@ def main():
         E={t:dict(os.environ,BLOODLE_HOME=f'{S}/home-{t}',DOCKER_HOST='tcp://127.0.0.1:1') for t in tools}
         for t in tools: E[t].pop('BLOODLE_KC',None)
         if 'kc' in tools: E['kc']['BLOODLE_KC']=KC
+        for d in D.values():
+            shutil.rmtree(d,ignore_errors=True); shutil.copytree(src,d,symlinks=True)
+            with open(d+'/gradle.properties','a') as f: f.write('\norg.gradle.caching=false\n'+(f'org.gradle.java.installations.paths={JDKS}\n' if JDKS else ''))
+        edits=0
         for goal in goals:
-            for d in D.values():
-                shutil.rmtree(d,ignore_errors=True); shutil.copytree(src,d,symlinks=True)
-                with open(d+'/gradle.properties','a') as f: f.write('\norg.gradle.caching=false\n'+(f'org.gradle.java.installations.paths={JDKS}\n' if JDKS else ''))
             took={}
             def step(label,native=True):
                 global GOOD
@@ -59,7 +64,7 @@ def main():
                 # Whoever comes next pays for what the one before left running: a JVM closing down, another getting ready.
                 turn=len(took.get(('gradle','edit'),[]))%len(tools)
                 for t in tools[turn:]+tools[:turn]:
-                    if label.startswith('edit') and goal.endswith('test'): time.sleep(8)
+                    if label.startswith('edit') and goal.endswith('test'): time.sleep(5)
                     a=time.time(); r=subprocess.run([host.gradlew(D[t]),'--console=plain',goal] if t=='gradle' else [X.B,goal],cwd=D[t],env=E[t],capture_output=True,text=True,timeout=900); s=time.time()-a
                     took.setdefault((t,label.split()[0]),[]).append(s); line.append(f'{t} {s:.2f}s')
                     if r.returncode: bad.append(f'{t} exits {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')
@@ -72,10 +77,12 @@ def main():
                     bad+=[f'{t}: {x}' for x in found if x not in classes][:6]
                 GOOD=GOOD and not bad; print('DIFF' if bad else 'OK  ',f'{name} {goal} {label}: '+', '.join(line),*bad,flush=True)
             step('first',native=False)
-            for _ in range(EDITS): step('nothing')
-            for i in range(EDITS):
-                for d in D.values(): edit(f'{d}/{file}',i)
-                step(f'edit {i+1}')
+            # The same for tests: once is enough to see that they do not run again.
+            for _ in range(EDITS if goal==goals[0] else 1): step('nothing')
+            for i in range(EDITS+1):
+                edits+=1
+                for d in D.values(): edit(f'{d}/{file}',edits)
+                step(f'edit {i}' if i else 'edit 0, not counted')
             for label in 'nothing','edit': rows.append((name,goal,label,len(X.tests(D['gradle'])),*[f'{t} {statistics.median(took[t,label][-EDITS:]):.2f}s' for t in tools]))
     for t in 'bloodle','kc': subprocess.run([X.B,'--stop'],env=dict(os.environ,BLOODLE_HOME=f'{S}/home-{t}'),capture_output=True)
     print('\nMedians:'); [print(*r,sep=' | ') for r in rows]
