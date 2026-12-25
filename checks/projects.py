@@ -56,7 +56,10 @@ def main():
             def step(label,native=True):
                 global GOOD
                 line=[]; bad=[]
-                for t in tools:
+                # Whoever comes next pays for what the one before left running: a JVM closing down, another getting ready.
+                turn=len(took.get(('gradle','edit'),[]))%len(tools)
+                for t in tools[turn:]+tools[:turn]:
+                    if label.startswith('edit') and goal.endswith('test'): time.sleep(8)
                     a=time.time(); r=subprocess.run([host.gradlew(D[t]),'--console=plain',goal] if t=='gradle' else [X.B,goal],cwd=D[t],env=E[t],capture_output=True,text=True,timeout=900); s=time.time()-a
                     took.setdefault((t,label.split()[0]),[]).append(s); line.append(f'{t} {s:.2f}s')
                     if r.returncode: bad.append(f'{t} exits {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')

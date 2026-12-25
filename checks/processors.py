@@ -18,13 +18,14 @@ C['house']=(dict(F,**{'house/settings.gradle.kts':'rootProject.name = "house"\n'
  'house/src/main/java/acme/Info.java':'package acme;\nimport org.gradle.api.*;\nimport org.gradle.api.file.DirectoryProperty;\nimport org.gradle.api.tasks.*;\npublic abstract class Info extends DefaultTask { @OutputDirectory public abstract DirectoryProperty getOut();\n @TaskAction void go() throws Exception { java.nio.file.Files.writeString(getOut().get().getAsFile().toPath().resolve("house.txt"), getProject().getName()); } }\n',
  'src/main/kotlin/A.kt':'data class A(val x: Int)\nfun json(a: A): String = "{" + a.x\n',
  'src/test/kotlin/T.kt':'import org.junit.jupiter.api.*\nclass T { @Test fun t() { Assertions.assertEquals("yes", System.getProperty("house")); Assertions.assertEquals("p", T::class.java.getResource("/house.txt")!!.readText()); Assertions.assertTrue(json(A(1)).startsWith("{")) } }\n'}),'val x: Int','val x: Int, val y: Int = 2')
+# Gradle's daemon runs out of its usual metaspace after a few KSP builds.
 def one(name):
     F,o,n=C[name]; S=X.S; g,b=f'{S}/pr-{name}-g',f'{S}/pr-{name}-b'; out=[]
     for d in g,b: X.put(d,F); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
     def step(label,edit=None,alone=True):
         if edit:
             for d in g,b: p=d+'/'+(edit[2] if len(edit)>2 else 'src/main/kotlin/A.kt'); t=open(p).read(); assert edit[0] in t; open(p,'w').write(t.replace(*edit[:2]))
-        time.sleep(2); t=time.time(); G=subprocess.run([host.gradlew(g),'--console=plain','build'],cwd=g,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,'build'],cwd=b,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True); t2=time.time(); bad=[]
+        time.sleep(2); t=time.time(); G=subprocess.run([host.gradlew(g),'--console=plain','-Dorg.gradle.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=1g','build'],cwd=g,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,'build'],cwd=b,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True); t2=time.time(); bad=[]
         if G.returncode or L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-300:]} {(L.stdout+L.stderr)[-1200:]}')
         if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append('ran '+('in Gradle' if alone else 'alone')+L.stderr[:300])
         p,q=X.tree(g),X.tree(b); bad+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]+X.jars(g,b)
