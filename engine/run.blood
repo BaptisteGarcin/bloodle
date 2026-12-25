@@ -1021,6 +1021,10 @@ fn clean(p: Plan) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
 /// for a file, its neighbours' names count too, since a new one may match the same pattern.
 fn list_names(dir: str, mut names: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(dir)? { return }
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) {
+        names.push("$dir\n")
+        return
+    }
     let here: Vec<str> = []
     let skipped: Vec<str> = ["build", ".gradle", ".git", "node_modules", ".DS_Store"]
     for e in std.sys.Fs.list(dir)? {

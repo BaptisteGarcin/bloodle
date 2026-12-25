@@ -27,6 +27,7 @@ final class Kc {
     private static final Map<String, Program> PROGRAMS = new ConcurrentHashMap<>();
     private static final Map<Program, Deque<Server>> IDLE = new ConcurrentHashMap<>();
     private static final Pattern COMPILER = Pattern.compile("kotlin-compiler(?:-embeddable)?-(\\d+)\\.(\\d+)[^/\\\\]*\\.jar$");
+    private static final Pattern ANSWER = Pattern.compile("^\\{\"code\":(\\d+),\"out\":\"");
     /** What the official compiler's plugins need beside them, and the plugin that only compiles scripts. */
     private static final List<String> HARMLESS = List.of("kotlin-stdlib", "kotlin-scripting", "kotlin-script-runtime", "kotlinx-coroutines", "annotations-");
 
@@ -146,10 +147,8 @@ final class Kc {
         Deque<Server> idle = IDLE.computeIfAbsent(kc, k -> new ConcurrentLinkedDeque<>());
         Server s = idle.pollFirst();
         if (s == null || !s.process.isAlive()) {
-            // Two class paths, a module's and its tests', stay in memory.
-            ProcessBuilder b = new ProcessBuilder(kc.path, "-serve", "-libraries", "2").redirectError(ProcessBuilder.Redirect.DISCARD);
-            // Go lets garbage double the memory in use. Half that costs little time.
-            b.environment().putIfAbsent("GOGC", "50");
+            // Up to four class paths (e.g. two modules' main and test) stay in memory.
+            ProcessBuilder b = new ProcessBuilder(kc.path, "-serve", "-libraries", "4").redirectError(ProcessBuilder.Redirect.DISCARD);
             Process p = b.start();
             s = new Server(p, new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8)), new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8));
         }
@@ -161,7 +160,7 @@ final class Kc {
             s.in.flush();
             String answer = s.out.readLine();
             if (answer == null) throw new EOFException("kc stopped");
-            Matcher code = Pattern.compile("^\\{\"code\":(\\d+),\"out\":\"").matcher(answer);
+            Matcher code = ANSWER.matcher(answer);
             if (!code.find()) throw new IOException("kc said " + answer);
             StringBuilder out = new StringBuilder();
             int end = unquote(answer, code.end(), out);

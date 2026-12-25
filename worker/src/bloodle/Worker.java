@@ -181,7 +181,7 @@ public final class Worker {
         return switch (req.get("cmd")) {
             case "ping", "stop" -> "ok";
             case "javac" -> new JavaCompiler(req, log).run() ? snapshot(req, log) : "failed";
-            case "kotlinc" -> kotlinc(req, log) ? snapshot(req, log) : "failed";
+            case "kotlinc" -> kotlinc(req, log);
             case "snapshot" -> snapshot(req, log);
             case "test" -> Tests.run(req, log);
             case "expect" -> Tests.expect(req);
@@ -248,12 +248,36 @@ public final class Worker {
         });
     }
 
-    private static boolean kotlinc(Request req, Consumer<String> log) {
+    private static String kotlinc(Request req, Consumer<String> log) throws IOException {
         String why = Kc.compile(req, log);
-        if (why == null) return true;
-        if (!kotlin(req, log, "kotlinc").equals("ok")) return false;
+        if (why == null) return kcSnapshot(req);
+        if (!kotlin(req, log, "kotlinc").equals("ok")) return "failed";
         if (!why.isEmpty()) log.accept("w: kc left this to the official compiler: " + why);
-        return true;
+        return snapshot(req, log);
+    }
+
+    /** Writes a lightweight ClassInfo ABI marker when kc compiles, avoiding loading kotlin-compiler-embeddable.jar. */
+    private static String kcSnapshot(Request req) throws IOException {
+        if (req.all("to").isEmpty()) return "ok";
+        List<File> dirs = req.files("input");
+        Path to = Path.of(req.get("to"));
+        Files.createDirectories(to.getParent());
+        Files.writeString(to, "KC\n" + dirs.get(0).getPath() + "\n" + abi(dirs));
+        return "ok";
+    }
+
+    /** Replaces any kcSnapshot marker with a real Kotlin classpath snapshot before the official compiler reads it. */
+    private static void materializeSnapshots(Request req, Consumer<String> log) throws IOException {
+        for (String s : req.all("snapshot")) {
+            Path p = Path.of(s);
+            if (!Files.isRegularFile(p) || Files.size(p) > 4096) continue;
+            byte[] bytes = Files.readAllBytes(p);
+            if (bytes.length < 3 || bytes[0] != 'K' || bytes[1] != 'C' || bytes[2] != '\n') continue;
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            String[] lines = text.split("\n", 3);
+            if (lines.length < 2) continue;
+            kotlin(req, log, "snapshot", Map.of("input", List.of(lines[1]), "to", List.of(s)));
+        }
     }
 
     /** Each Kotlin version gets its own class loader, so projects on different versions can share a worker. */
@@ -282,6 +306,13 @@ public final class Worker {
         for (String key : List.of("source", "changed", "removed", "option", "out", "cache", "root", "snapshot", "full", "input", "to"))
             fields.put(key, req.all(key));
         fields.putAll(instead);
+        if (cmd.equals("kotlinc")) {
+            try {
+                materializeSnapshots(req, log);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
         return driver.apply(fields, log);
     }
 
