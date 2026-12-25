@@ -360,6 +360,8 @@ final class Tests {
         cmd.add(Path.of(req.get("java"), "bin", "java").toString());
         if (pace.equals("quick")) cmd.add("-XX:TieredStopAtLevel=1");
         cmd.add(WORKER + 1);
+        // Each time class data outgrows a threshold that starts at 21 MB, the whole heap is marked: Spring passes it many times. A project's own value wins.
+        cmd.add("-XX:MetaspaceSize=256m");
         cmd.addAll(req.all("jvmarg"));
         cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), "bloodle.junit.TestMain", notes.toString()));
         Map<String, String> env = environment(req);
