@@ -51,6 +51,8 @@ pub struct Task {
     closes: Vec<u64> = [],
     /// Tasks of Gradle's whose results this one computes values from: Gradle refuses to run it without them.
     keeps: Vec<u64> = [],
+    /// A test task whose failed tests the project has run again: Gradle does that.
+    retries: bool = false,
     /// For `Other`: what it reads and writes. Without outputs it always runs.
     reads: Vec<str> = [],
     writes: Vec<str> = [],

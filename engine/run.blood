@@ -1661,6 +1661,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             } else {
                 // Its actions may have wanted what a task of the project's own left in another Gradle's memory.
                 if tasks[w.task].first { for d in tasks[w.task].needs_tasks { if tasks[d].job == Job.Other { e.report.apart.push(tasks[w.task].id.clone()); break } } }
+                if tasks[w.task].retries { e.report.apart.push(tasks[w.task].id.clone()) }
                 let log = reply.log.clone()
                 if reply.result == "nomatch" { log.push("No tests found for given includes: ${std.text.join(o.filters, ", ")}") }
                 settle(mut e, tasks, w.task, .Failed, log, o)?

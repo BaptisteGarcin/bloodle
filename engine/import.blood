@@ -62,6 +62,7 @@ struct ModelTask {
     interactive: bool = false,
     first: bool = false,
     steady: bool = false,
+    retries: bool = false,
     read: Vec<str> = [],
 }
 
@@ -242,6 +243,7 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         if job == Job.Other { made.reads = t.inputs.clone(); made.writes = t.outputs.clone(); made.sources = d.dirs.clone() }
         made.first = t.first
         made.steady = t.steady
+        made.retries = t.retries
         made.first_reads = t.read.clone()
         if job == Job.Test { made.call = .Some(test_call(d, module_indexes(m, d.modules))) }
         if job == Job.KspMain || job == Job.KspTest { made.ksp = KspCall { sets: d.call.clone(), tool: d.plugins.clone(), processors: d.processors.clone(), sources: d.dirs.clone(), outputs: d.outputs.clone(), classes: d.main_class.clone() } }

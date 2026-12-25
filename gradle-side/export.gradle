@@ -31,9 +31,18 @@ class Export {
 
     static boolean standard(Object a) { ['StandardTaskAction', 'IncrementalTaskAction', 'IncrementalInputsTaskAction'].any { a.class.name.contains(it) } }
 
+    /** What a task does, without the test-retry plugin's own: they only prepare for tests that fail, and those builds go to Gradle. */
+    static List<Object> actions(Task t) { t.actions.findAll { a -> !(a.hasProperty('action') && a.action?.class?.name?.startsWith('org.gradle.testretry.')) } }
+
+    /** Whether a test that failed once may still pass. Where that is to fail the build all the same, the first run settles it. */
+    static boolean retried(Task t) {
+        def r = t.extensions.findByName('retry')
+        r != null && (r.maxRetries.getOrElse(0) as int) > 0 && !r.failOnPassedAfterRetry.getOrElse(false)
+    }
+
     /** Extra actions, conditions or a disabled state change what a task does. `first`: it may have actions of its own before the real one. */
     static void plain(Task t, boolean first = false) {
-        def main = t.actions.findIndexOf { standard(it) }
+        def main = actions(t).findIndexOf { standard(it) }
         if (followed(t)) {
             need(!prepared(t), 'both doFirst and doLast')
             // What these collect is lost here, and the actions may well be about it.
@@ -46,7 +55,7 @@ class Export {
             }
             return
         }
-        t.actions.eachWithIndex { a, i ->
+        actions(t).eachWithIndex { a, i ->
             def name = a.class.name
             if (standard(a) || (first && i < main)) return
             // Added by Gradle's own plugins and harmless: they are part of what the task normally is.
@@ -63,7 +72,7 @@ class Export {
     }
 
     /** Whether a test task has actions after the real one. */
-    static boolean followed(Task t) { t instanceof Test && standard(t.actions.find { standard(it) }) && !standard(t.actions.last()) && t.actions.count { standard(it) } == 1 }
+    static boolean followed(Task t) { t instanceof Test && standard(actions(t).find { standard(it) }) && !standard(actions(t).last()) && actions(t).count { standard(it) } == 1 }
 
     /** Files the tasks at hand write. KSP's folder for classes counts by what is in it: hardly any processor makes some. */
     Collection<Task> graph = []
@@ -92,9 +101,9 @@ class Export {
 
     /** Whether a build adds `doFirst` actions that bloodle has to have run by Gradle before it takes over. */
     static boolean prepared(Task t) {
-        def main = t.actions.findIndexOf { standard(it) }
+        def main = actions(t).findIndexOf { standard(it) }
         // JaCoCo only deletes its old file, which bloodle does as well.
-        t.actions.take(Math.max(main, 0)).any { a -> !(a.hasProperty('action') && a.action?.class?.name?.startsWith('org.gradle.testing.jacoco.plugins.')) }
+        actions(t).take(Math.max(main, 0)).any { a -> !(a.hasProperty('action') && a.action?.class?.name?.startsWith('org.gradle.testing.jacoco.plugins.')) }
     }
 
     // What code may use and still give the same result each time, as long as the files it names stay the same.
@@ -161,8 +170,8 @@ class Export {
 
     /** Whether the `doFirst` actions of `t` only set values. Text is all there is to go by, so one odd block spoils the script it is in. */
     static boolean steady(Task t, List<File> scripts, Set<String> read) {
-        def main = t.actions.findIndexOf { standard(it) }, here = t.project.projectDir.path + File.separator
-        def own = t.actions.take(Math.max(main, 0)).findAll { a -> !(a.hasProperty('action') && a.action?.class?.name?.startsWith('org.gradle.testing.jacoco.plugins.')) }
+        def main = actions(t).findIndexOf { standard(it) }, here = t.project.projectDir.path + File.separator
+        def own = actions(t).take(Math.max(main, 0)).findAll { a -> !(a.hasProperty('action') && a.action?.class?.name?.startsWith('org.gradle.testing.jacoco.plugins.')) }
         def from = [] as Set
         // The class of a script's code is named after the script. A plugin's action could do anything.
         def known = own.every { a ->
@@ -602,7 +611,7 @@ class Export {
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileTestKotlin' && !(p.path in shared)) { e.data = kotlinc(p, t, 'test'); e.kind = 'compileTestKotlin' }
             else if (t.name == 'processResources' && t instanceof ProcessResources) { e.data = resources(p, t, 'main'); e.kind = 'processResources' }
             else if (t.name == 'processTestResources' && !(p.path in shared) && t instanceof ProcessResources) { e.data = resources(p, t, 'test'); e.kind = 'processTestResources' }
-            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.project = home(p, tested(p, t).name); e.last = followed(t) }
+            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.retries = retried(t); e.project = home(p, tested(p, t).name); e.last = followed(t) }
             else if (t instanceof JavaCompile && (compiles = setOf(p) { it.compileJavaTaskName == t.name })) { e.data = javac(p, t, compiles.name); e.kind = 'compileJava' }
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && (compiles = setOf(p) { it.getCompileTaskName('kotlin') == t.name })) { e.data = kotlinc(p, t, compiles.name); e.kind = 'compileKotlin' }
             else if (t instanceof ProcessResources && (compiles = setOf(p) { it.processResourcesTaskName == t.name })) { e.data = resources(p, t, compiles.name); e.kind = 'processResources' }
@@ -853,7 +862,7 @@ if (gradle.parent == null && System.getProperty('bloodle.last')) {
                     def t = p.tasks.getByName(name)
                     def wait = System.getProperty('bloodle.wait')
                     if (wait && !waited(wait)) return
-                    t.actions.drop(t.actions.findIndexOf { Export.standard(it) } + 1).each { it.execute(t) }
+                    Export.actions(t).with { it.drop(it.findIndexOf { a -> Export.standard(a) } + 1) }.each { it.execute(t) }
                     if (wait) new File(wait).text = ''
                 }
             }
@@ -873,7 +882,7 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
                     // bloodle deletes both, once Gradle is done: a lost connection may run this twice.
                     // Gradle 9 won't compute it without the task that finds it, which bloodle has run.
                     if (!(t instanceof Test)) t.mainClass = 'known.to.Bloodle'
-                    t.actions.takeWhile { !Export.standard(it) }.each { it.execute(t) }
+                    Export.actions(t).takeWhile { !Export.standard(it) }.each { it.execute(t) }
                     def export = new Export()
                     export.loose = true
                     export.owners(gradle)

@@ -1,5 +1,6 @@
 # Source sets besides main and test, against Gradle: declared by hand, by JVM test suites and by java-test-fixtures; with
 # Java, Kotlin and Spring Boot; and `doLast` actions of test tasks.
+# checks/retry.py, which is short, runs at the end.
 # Usage: python3 checks/sets.py WORKDIR, after checks/spring.py WORKDIR java3
 import glob,os,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
@@ -135,6 +136,8 @@ def main():
     for d in D.values(): os.remove(d+'/suite/stop')
     step('and passes'); edit('suite/src/main/java/A.java','return 3;','return 4;'); step('what doLast wrote is no setting')
 if __name__=='__main__':
-    try: main()
+    try:
+        main()
+        import retry; OK=retry.main() and OK
     finally: subprocess.run([host.gradlew(D['g']),'--stop'],cwd=D['g'],env=dict(os.environ,GRADLE_OPTS=f'-Dorg.gradle.daemon.registry.base={S}/sets-daemons'),capture_output=True,timeout=60)
     sys.exit(0 if OK else 1)

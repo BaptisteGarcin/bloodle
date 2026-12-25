@@ -78,13 +78,13 @@ commits. Tests that need Docker are skipped on both sides.
 | | the same with `BLOODLE_KC` | 9.8 s | 7.3 s |
 | resilience4j-core (Gradle 9.4.1) | nothing to do, `classes` | 0.7 s | 0.01 s |
 | | one line, `classes` | 0.7 s | 0.04 s |
-| | one line, `test` (250 tests) | 17.9 s | 18.9 s |
+| | one line, `test` (250 tests) | 17.8 s | 16.2 s |
 
 - The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's,
   as bloodle then compiles the module in full.
 - spring-petclinic's SBOM, checked resources and ahead-of-time contexts are made by its own Gradle tasks, and only when what they
   declare changed.
-- resilience4j-core runs its tests in Gradle, as its test-retry plugin asks for, so nothing is gained there.
+- Nearly all of resilience4j-core's 16 s are the tests themselves.
 - With kc, all 54 tests pass. kc leaves the test sources to the official compiler, as it cannot infer a type in `OwnerControllerTest.kt`, and names a few
   generated classes otherwise than Kotlin does.
 - reactor-core goes to Gradle whole: error-prone adds an action to `compileJava` that bloodle does not run.
@@ -128,6 +128,8 @@ on changes, and at least once a day.
   set by another task) runs in Gradle's daemon each time, which is made ready while bloodle compiles.
   After a `test` with a `doLast`, Gradle runs only those actions. A task with both, or with
   a `doLast` and test listeners (`afterSuite`), stays with Gradle.
+- With the test-retry plugin, tests run in bloodle. If one fails and may be tried again, the build runs again in Gradle, which
+  does the retries. With `failOnPassedAfterRetry`, the first failure settles it.
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
   like `main` and `test`. One with unusual compiler options, or in another language, stays with Gradle.
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo.
@@ -229,6 +231,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/jdks.py DIR` * | a JDK above 21, given in `JDK_NEW` |
 | `checks/first.py DIR` | `doFirst` actions, kept or run each time, and custom tasks around them |
 | `checks/sets.py DIR` * | other source sets, JVM test suites, test fixtures, `doLast` on tests |
+| `checks/retry.py DIR` * | the test-retry plugin; `sets.py` runs it too |
 | `checks/closing.py DIR` | test JVMs that close down late (bloodle alone) |
 | `checks/isolation.py DIR` | the JVM started ahead of time cannot be noticed (bloodle alone) |
 | `checks/kc.py DIR` | Kotlin compiled by kc, given in `BLOODLE_KC` (bloodle alone) |
