@@ -1,8 +1,8 @@
 # Open source projects as they are, against their own Gradle: what is built, the tests, the times. Usage: python3 checks/projects.py WORKDIR [name...]
-# Needs JDK 17 and 21. EDITS is how many runs each timing is the median of (3). With BLOODLE_KC, Kotlin projects are built with kc as well.
+# Needs JDK 17 and 21. EDITS is how many runs each timing is the median of (3, or 5 on GitHub's machines, where the first runs are slower and vary more). With BLOODLE_KC, Kotlin projects are built with kc as well.
 import os,re,shutil,statistics,subprocess,sys,time
 S=os.path.abspath(sys.argv[1]); names=sys.argv[2:]; sys.argv=['x',S]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
-EDITS=int(os.environ.get('EDITS','3')); KC=os.environ.get('BLOODLE_KC','')
+EDITS=int(os.environ.get('EDITS') or ('5' if os.environ.get('GITHUB_ACTIONS')=='true' else '3')); KC=os.environ.get('BLOODLE_KC','')
 JDKS=','.join(v for k,v in sorted(os.environ.items()) if re.match(r'JAVA_HOME_\d+_',k))
 PROJECTS={
 'petclinic':('spring-projects/spring-petclinic','3be767b4d6ebde5e331302c546d31a3e6884737c','src/main/java/org/springframework/samples/petclinic/owner/Owner.java',['classes','test']),

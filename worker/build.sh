@@ -7,8 +7,8 @@ mkdir -p lib
 fetch() { # path sha1-verified
   f="lib/$(basename "$1")"
   [ -s "$f" ] && return 0
-  curl -fsS --proto '=https' -o "$f.tmp" "$central/$1"
-  want=$(curl -fsS --proto '=https' "$central/$1.sha1" | cut -c1-40)
+  curl -fsS --retry 6 --proto '=https' -o "$f.tmp" "$central/$1"
+  want=$(curl -fsS --retry 6 --proto '=https' "$central/$1.sha1" | cut -c1-40)
   if command -v sha1sum >/dev/null; then got=$(sha1sum "$f.tmp"); else got=$(shasum -a 1 "$f.tmp"); fi
   got=${got%% *}
   [ "$want" = "$got" ] || { echo "checksum mismatch: $1" >&2; exit 1; }
