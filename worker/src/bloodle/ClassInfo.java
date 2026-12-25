@@ -24,6 +24,10 @@ final class ClassInfo {
     boolean main;
     boolean springApp;
 
+    record Field(int access, String type) {}
+    final List<Field> fields = new ArrayList<>();
+    int access;
+
     private Object[] pool;
     /** Annotations read since it was last cleared, without what the Kotlin compiler adds of its own. */
     private final List<String> noted = new ArrayList<>();
@@ -75,7 +79,7 @@ final class ClassInfo {
         }
         List<String> api = new ArrayList<>();
         List<String> consts = new ArrayList<>();
-        int access = in.readUnsignedShort();
+        access = in.readUnsignedShort();
         name = className(in.readUnsignedShort());
         String parent = className(in.readUnsignedShort());
         List<String> interfaces = new ArrayList<>();
@@ -87,7 +91,8 @@ final class ClassInfo {
         for (int kind = 0; kind < 2; kind++) {
             for (int i = in.readUnsignedShort(); i > 0; i--) {
                 int flags = in.readUnsignedShort();
-                String member = (kind == 0 ? "field " : "method ") + flags + " " + text(in) + " " + text(in);
+                String called = text(in), type = text(in), member = (kind == 0 ? "field " : "method ") + flags + " " + called + " " + type;
+                if (kind == 0) fields.add(new Field(flags, type));
                 noted.clear();
                 List<String> attrs = attributes(in);
                 if (!noted.isEmpty()) seen.add(member + noted);

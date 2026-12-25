@@ -267,7 +267,7 @@ fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported need
     } catch { Unsupported { what } => Imported.Unknown { path, whole: what }, _ => ? }
 }
 
-/// Whether a coverage report, or a task of the project's own that follows tests, may want what all of them covered.
+/// Whether a task of the project's own follows tests, and may want what all of them covered. The worker sees to JaCoCo's data itself.
 fn reads_tests(tasks: Vec<Task>) -> bool {
     let after: Vec<bool> = []
     for t in tasks { after.push(t.job == Job.Test) }
@@ -279,7 +279,7 @@ fn reads_tests(tasks: Vec<Task>) -> bool {
             for d in tasks[i].needs_tasks { if after[d] { after[i] = true; more = true; break } }
         }
     }
-    for i in 0..tasks.len() { if tasks[i].job == Job.Coverage || (tasks[i].job == Job.Other && after[i]) { return true } }
+    for i in 0..tasks.len() { if tasks[i].job == Job.Other && after[i] { return true } }
     false
 }
 

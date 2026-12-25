@@ -20,7 +20,13 @@ public final class Contexts implements TestExecutionListener {
             // Asking for a context that is gone would make a new one.
             if (!context.hasApplicationContext()) return;
             Set<String> names = new TreeSet<>();
-            for (ApplicationContext c = context.getApplicationContext(); c != null; c = c.getParent()) names.addAll(classes(c));
+            List<String> beans = new ArrayList<>();
+            for (ApplicationContext c = context.getApplicationContext(); c != null; c = c.getParent()) {
+                names.addAll(classes(c));
+                beans.addAll(new TreeSet<>(Arrays.asList(((ConfigurableApplicationContext) c).getBeanFactory().getBeanDefinitionNames())));
+            }
+            // Test classes that share a context have the same one here.
+            names.add("=" + beans.size() + "-" + Integer.toHexString(beans.hashCode()));
             synchronized (to) { to.computeIfAbsent(context.getTestClass().getName(), k -> new TreeSet<>()).addAll(names); }
         } catch (Throwable e) {
             // Another Spring than expected: nothing is known about this test then.

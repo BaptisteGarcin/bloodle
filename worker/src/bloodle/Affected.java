@@ -41,6 +41,10 @@ final class Affected {
     private static final List<String> DECIDERS = List.of("org/springframework/context/", "org/springframework/boot/", "org/springframework/core/", "org/springframework/beans/", "org/springframework/test/");
     /** Annotations on classes that only their own code or Spring's scan, which `shape` covers, looks at. */
     private static final List<String> SEEN = List.of("java/", "kotlin/", "org/springframework/", "com/fasterxml/jackson/annotation/", "org/junit/", "org/mockito/", "org/testcontainers/", "lombok/", "jakarta/validation/", "jakarta/annotation/", "jakarta/xml/bind/", "javax/xml/bind/", "org/jetbrains/annotations/", "org/jspecify/");
+    /** Of these, a constant is the same for all tests of a JVM, whatever they do. */
+    private static final List<String> STILL = List.of("java/lang/String;", "java/lang/Integer;", "java/lang/Long;", "java/lang/Short;", "java/lang/Byte;", "java/lang/Character;", "java/lang/Boolean;", "java/lang/Double;", "java/lang/Float;", "java/lang/Class;",
+        "java/lang/invoke/", "java/math/", "java/time/", "java/util/Locale;", "java/util/UUID;", "java/util/regex/Pattern;", "java/net/URI;", "java/nio/charset/Charset;", "java/util/logging/Logger;", "java/lang/System$Logger;",
+        "org/slf4j/Logger;", "org/slf4j/Marker;", "org/apache/commons/logging/Log;", "org/apache/logging/log4j/Logger;", "kotlin/reflect/");
     private static final String HINTS = "org/springframework/aot/hint/RuntimeHintsRegistrar";
     private static final Set<String> BY_NAME = Set.of("forName", "loadClass", "findClass", "defineClass");
 
@@ -55,6 +59,8 @@ final class Affected {
     /** What every test with a context reaches, and what it does if there is a database behind. */
     private final Set<String> deciders = new TreeSet<>(), stored = new TreeSet<>();
     private String shapes;
+    /** Classes with a static field in which one test may leave something for the next. */
+    private final Set<String> holders = new TreeSet<>();
     /** By test class, the project's classes in its Spring context. The first is `+` with an entity manager, `-` without. */
     private final Map<String, Set<String>> contexts = new TreeMap<>();
     private final Set<String> named = new TreeSet<>();
@@ -137,11 +143,35 @@ final class Affected {
             }
         }
         a.shapes = Hash.of(shapes.toString());
+        Map<String, List<ClassInfo>> under = new HashMap<>();
+        for (ClassInfo info : infos.values()) for (String p : info.parents) under.computeIfAbsent(p, k -> new ArrayList<>()).add(info);
+        // The compiler's own are synthetic.
+        for (ClassInfo info : infos.values()) for (ClassInfo.Field f : info.fields) if ((f.access() & 0x1008) == 8 && !still(f, infos, under, new HashSet<>())) a.holders.add(info.name);
         // Classes in one file are one test class here, whether or not they name each other.
         for (String n : a.hashes.keySet()) if (!top(n).equals(n) && a.leads.containsKey(top(n))) a.leads.get(top(n)).add(n);
         a.base = Hash.of(base.toString());
         a.all = Hash.of(a.base + a.hashes);
         return a;
+    }
+
+    /** Whether what this field leads to never changes. */
+    private static boolean still(ClassInfo.Field f, Map<String, ClassInfo> infos, Map<String, List<ClassInfo>> under, Set<String> seen) {
+        if ((f.access() & 0x10) == 0) return false;
+        String type = f.type();
+        if (type.length() == 1) return true;
+        return type.startsWith("L") && (in(STILL, type.substring(1)) || still(type.substring(1, type.length() - 1), infos, under, seen));
+    }
+
+    /** The same for an object of the project's: neither it nor any class it may be of has a field that does. */
+    private static boolean still(String type, Map<String, ClassInfo> infos, Map<String, List<ClassInfo>> under, Set<String> seen) {
+        ClassInfo info = infos.get(type);
+        if (info == null || (info.access & 0x200) != 0) return false;
+        if (!seen.add(type)) return true;
+        for (ClassInfo.Field f : info.fields) if ((f.access() & 8) == 0 && !still(f, infos, under, seen)) return false;
+        String parent = info.parents.get(0);
+        if (!parent.equals("java/lang/Object") && !parent.equals("java/lang/Enum") && !parent.equals("java/lang/Record") && !still(parent, infos, under, seen)) return false;
+        for (ClassInfo sub : under.getOrDefault(type, List.of())) if (!still(sub.name, infos, under, seen)) return false;
+        return true;
     }
 
     private void names(List<byte[]> texts, Set<String> to) {
@@ -191,6 +221,37 @@ final class Affected {
         return seen;
     }
 
+    private static final String ANY = "=";
+
+    /**
+     * Where a test class may find what another one left behind in the same JVM: classes that hold something in static fields, and its
+     * Spring context, by a name that starts with `=`. Null before it has run, if only that tells. `idle`: none of its tests ran.
+     */
+    Set<String> meets(String test, boolean ran, boolean idle) {
+        Set<String> to = reach(test), out = new TreeSet<>(holders), context = contexts.getOrDefault(test, Set.of());
+        if (to != null) out.retainAll(to);
+        else if (!ran) return null;
+        for (String n : context) if (n.startsWith("=")) out.add(n);
+        if (to == null && context.isEmpty() && !idle && mayStart(test)) out.add(ANY);
+        return out;
+    }
+
+    /** Whether what it names, near or far, may start a Spring context. */
+    private boolean mayStart(String test) {
+        Set<String> seen = new HashSet<>();
+        Deque<String> todo = new ArrayDeque<>(List.of(test));
+        while (!todo.isEmpty()) {
+            String n = todo.pop();
+            if (starts.contains(n)) return true;
+            if (seen.add(n)) todo.addAll(leads.getOrDefault(n, Set.of()));
+        }
+        return false;
+    }
+
+    static boolean meet(Set<String> a, Set<String> b) {
+        return !Collections.disjoint(a, b) || a.contains(ANY) && b.stream().anyMatch(n -> n.startsWith("=")) || b.contains(ANY) && a.stream().anyMatch(n -> n.startsWith("="));
+    }
+
     /** Changes whenever something this test class can reach does. */
     private String mark(String test) {
         Set<String> seen = reach(test);
@@ -200,6 +261,10 @@ final class Affected {
         for (String n : seen) text.append('\n').append(n).append(' ').append(hashes.get(n));
         return Hash.of(text.toString());
     }
+
+    String hash(String name) { return hashes.get(name); }
+
+    Map<String, String> hashes() { return hashes; }
 
     private static String shown(Path report) {
         String n = report.getFileName().toString();
@@ -237,6 +302,9 @@ final class Affected {
         return out;
     }
 
+    /** These run after all: what is known of their contexts is to be found again. */
+    void again(Set<String> tests) { contexts.keySet().removeAll(tests); }
+
     /** Removes the reports of all other classes. */
     static void clear(Path reports, Set<String> settled) throws IOException {
         if (!Files.isDirectory(reports)) return;
@@ -245,15 +313,15 @@ final class Affected {
         for (Path f : files) if (!settled.contains(shown(f))) JavaCompiler.deleteTree(f);
     }
 
-    /** Writes down what has passed, from the reports of this run and the ones kept. */
-    void record(Path record, Path reports, Path found) throws IOException {
-        List<String> lines = new ArrayList<>();
+    /** Takes in what contexts this run's tests had. */
+    void learn(Path found) throws IOException {
         for (String line : Files.readAllLines(found)) {
             String[] parts = line.split("[\t ]");
             Set<String> to = contexts.computeIfAbsent(top(parts[0].replace('.', '/')), k -> new TreeSet<>());
             boolean database = false;
             for (int i = 1; i < parts.length; i++) {
                 String n = parts[i].replace('.', '/');
+                if (n.startsWith("=")) { to.add(n); continue; }
                 if (n.endsWith("/persistence/EntityManagerFactory")) database = true;
                 // A class Spring made from one of the project's: `A$$SpringCGLIB$$0`.
                 int made = n.indexOf("$$");
@@ -262,6 +330,12 @@ final class Affected {
             }
             to.add(database ? "+" : "-");
         }
+    }
+
+    /** Writes down what has passed, from the reports of this run and the ones kept. */
+    void record(Path record, Path reports, Path found) throws IOException {
+        List<String> lines = new ArrayList<>();
+        learn(found);
         results(reports).forEach((name, passed) -> { if (passed && hashes.containsKey(name)) lines.add(mark(name) + " " + name + (contexts.containsKey(name) ? " " + String.join(" ", contexts.get(name)) : "")); });
         Files.createDirectories(record.getParent());
         Files.write(record, lines);

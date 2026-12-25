@@ -14,6 +14,9 @@ abstract class Runner {
     private final PrintStream out = System.out;
 
     Path contexts;
+    /** With JaCoCo and `--affected`: the folder for what each test class covers. */
+    Path parts;
+    private String ask = "";
     final Set<Path> roots = new LinkedHashSet<>();
     /** `again`: only these tests, which failed before. */
     final List<String> filters = new ArrayList<>(), again = new ArrayList<>();
@@ -142,6 +145,8 @@ abstract class Runner {
                 case "filter": filters.add(value); break;
                 case "skip": skips.add(value); break;
                 case "contexts": contexts = Paths.get(value); break;
+                case "ask": ask = value; break;
+                case "parts": parts = Paths.get(value); break;
                 // tag or engine, say, then + or - and its name.
                 default: options.computeIfAbsent(line.substring(0, line.indexOf('\t') + 2), k -> new ArrayList<>()).add(value.substring(1));
             }
@@ -166,6 +171,16 @@ abstract class Runner {
         System.out.flush();
         if (!token.isEmpty()) { out.println(token + code); out.flush(); }
         System.exit(code);
+    }
+
+    /** Whether what the tests covered shows that others have to run too, which the worker knows. If so, only these are left to run. */
+    boolean others(Parts covered) throws Exception {
+        Set<String> more = covered.ask(out, ask);
+        skips.clear();
+        only.clear();
+        only.addAll(more);
+        rest = false;
+        return !more.isEmpty();
     }
 
     /** Whether this JVM is to look for tests in a class. */

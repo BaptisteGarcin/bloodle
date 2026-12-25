@@ -82,8 +82,20 @@ final class Tests {
 
     /** An agent may write its report on exit, for a later task to read. */
     private static boolean watched(Plan plan) {
-        return spied(plan) || plan.command.stream().anyMatch(a -> COVER.matcher(a).matches())
-            || plan.env.containsKey("JAVA_TOOL_OPTIONS") || plan.env.containsKey("JDK_JAVA_OPTIONS");
+        return spied(plan) || plan.env.containsKey("JAVA_TOOL_OPTIONS") || plan.env.containsKey("JDK_JAVA_OPTIONS");
+    }
+
+    /**
+     * JaCoCo's agent writes its data as soon as the JVM starts to exit, beside the other exit hooks, which can take much longer. It
+     * holds a lock on the file until all is there.
+     */
+    private static void written(Path cover, Process p) throws InterruptedException {
+        while (p.isAlive()) {
+            try (var file = java.nio.channels.FileChannel.open(cover, StandardOpenOption.WRITE)) {
+                if (file.size() > 0) try (var lock = file.tryLock()) { if (lock != null) return; }
+            } catch (IOException e) { /* not to be opened while it is written */ }
+            Thread.sleep(2);
+        }
     }
 
     /** One waiting JVM is worth its memory, more are not. */
@@ -100,13 +112,28 @@ final class Tests {
         Path record = req.all("record").isEmpty() ? null : Path.of(req.get("record"));
         boolean wanted = !req.all("affected").isEmpty();
         boolean aot = req.all("jvmarg").stream().anyMatch(a -> a.contains("spring.aot")) || req.all("classpath").stream().anyMatch(c -> Files.exists(Path.of(c, "spring.properties")));
-        Affected reach = record != null && (wanted || Files.exists(record)) ? Affected.read(req.get("key"), req.all("classpath"), aot) : null;
+        Settings set = Settings.of(req);
+        // A coverage agent bloodle does not know writes one file for all tests, and the classes in a module's own jar are not
+        // followed one by one. Nor are the tests of several JVMs, or JUnit 4's own runs. All tests run then.
+        List<String> covering = req.all("jvmarg").stream().filter(a -> a.startsWith("-javaagent:") && a.contains("destfile=")).toList();
+        boolean whole = !covering.isEmpty() && (covering.size() > 1 || !COVER.matcher(covering.get(0)).matches()
+            || set.every > 0 || set.retries > 0 || req.all("option").contains("main\told")
+            || req.all("classpath").stream().anyMatch(c -> c.endsWith(".jar") && c.replace('\\', '/').contains("/build/libs/")));
+        Affected reach = record != null && !whole && (wanted || Files.exists(record)) ? Affected.read(req.get("key"), req.all("classpath"), aot) : null;
         Set<String> settled = req.get("affected", "").equals("yes") && reach != null ? reach.settled(record, reports) : Set.of();
         // The reports only have the last run, which may have been a part, or nothing after a `clean`.
         Path clock = home.resolve("tests").resolve(Hash.of(reports.toString()) + ".times");
         Map<String, Double> times = clock(clock);
         times.putAll(times(reports));
-        Affected.clear(reports, settled);
+        Covered cover = reach == null || covering.isEmpty() ? null : new Covered(reach, record.resolveSibling(record.getFileName() + ".cover"));
+        if (cover != null) {
+            Set<String> kept = cover.kept(settled), others = new TreeSet<>(settled);
+            others.removeAll(kept);
+            reach.again(others);
+            settled = kept;
+        }
+        Set<String> skip = settled;
+        Affected.clear(reports, skip);
         Path contexts = reach == null ? null : Files.createTempFile("bloodle", ".contexts");
         if (record != null) Files.deleteIfExists(record);
         Files.createDirectories(reports);
@@ -126,10 +153,9 @@ final class Tests {
             Matcher m = COVER.matcher(a);
             if (m.matches()) Files.deleteIfExists(Path.of(req.get("cwd")).resolve(m.group(2)));
         }
-        Settings set = Settings.of(req);
         List<String> options = req.all("option").stream().filter(o -> !Settings.mine(o)).toList();
         boolean filtered = !req.all("filter").isEmpty() || options.stream().anyMatch(o -> o.startsWith("name\t"));
-        List<List<String>> shares = set.every == 0 && (set.forks == 1 || !req.all("filter").isEmpty() || watched(plan)) ? List.of(List.of()) : shares(req.all("root"), settled, times, set, req.all("filter"));
+        List<List<String>> shares = set.every == 0 && (set.forks == 1 || !req.all("filter").isEmpty() || !covering.isEmpty() || watched(plan)) ? List.of(List.of()) : shares(req.all("root"), skip, times, set, req.all("filter"));
         Spare first = take(plan, classpath, known);
         if (first == null) first = start(plan);
         Path loaded = first.loaded;
@@ -139,12 +165,21 @@ final class Tests {
         // Tests may end their JVM with the code that says some failed.
         boolean[] counted = {false};
         if (shares.size() == 1 && set.retries == 0) {
+            Asked asked = cover == null ? null : () -> {
+                reach.learn(contexts);
+                Set<String> also = cover.missing(skip);
+                skip.removeAll(also);
+                reach.again(also);
+                Affected.clear(reports, skip);
+                return also;
+            };
             code = talk(req, first, build, w -> {
                 if (!html.isEmpty()) w.write("html\t" + html + "\n");
                 if (contexts != null) w.write("contexts\t" + contexts + "\n");
-                for (String c : settled) w.write("skip\t" + c.replace('/', '.') + "\n");
+                if (cover != null) w.write("ask\t" + cover.ask + "\nparts\t" + cover.folder + "\n");
+                for (String c : skip) w.write("skip\t" + c.replace('/', '.') + "\n");
                 for (String o : options) w.write(o + "\n");
-            }, line -> { if (COUNTS.matcher(line).matches()) counted[0] = true; log.accept(line); });
+            }, line -> { if (COUNTS.matcher(line).matches()) counted[0] = true; log.accept(line); }, cover, asked);
         } else {
             Consumer<String> uncounted = line -> { if (!COUNTS.matcher(line).matches()) synchronized (set) { log.accept(line); } };
             Path dir = Files.createTempDirectory("bloodle");
@@ -167,7 +202,7 @@ final class Tests {
                             int c = Math.abs(talk(req, s, build, w -> {
                                 w.write("part\t" + pages.get(n) + "\n");
                                 if (contexts != null) w.write("contexts\t" + found.get(n) + "\n");
-                                if (shares.size() == 1) for (String x : settled) w.write("skip\t" + x.replace('/', '.') + "\n");
+                                if (shares.size() == 1) for (String x : skip) w.write("skip\t" + x.replace('/', '.') + "\n");
                                 for (String x : shares.get(n)) w.write("only\t" + x + "\n");
                                 // Tests that belong to no class run once.
                                 if (n > 0) w.write("rest\tno\n");
@@ -230,7 +265,17 @@ final class Tests {
         if (!times.isEmpty()) write(clock, times.entrySet().stream().map(e -> e.getKey() + "\t" + e.getValue()).sorted().toList());
         if (reach != null) reach.record(record, reports, contexts);
         if (contexts != null) Files.deleteIfExists(contexts);
-        if (!settled.isEmpty()) log.accept("--affected: " + settled.size() + (settled.size() == 1 ? " test class" : " test classes") + " not run again, as nothing they use has changed");
+        if (cover != null) {
+            Matcher m = COVER.matcher(covering.get(0));
+            m.matches();
+            boolean good = cover.finish(skip, first.cover, Path.of(req.get("cwd")).resolve(m.group(2)));
+            if (!good || !cover.told()) Files.deleteIfExists(record);
+            Files.deleteIfExists(first.cover);
+            JavaCompiler.deleteTree(cover.folder);
+            // Nothing is known of the last run any more: this time, all of them run.
+            if (!good) { if (loaded != null) Host.delete(loaded, p); return run(req, log); }
+        }
+        if (!skip.isEmpty()) log.accept("--affected: " + skip.size() + (skip.size() == 1 ? " test class" : " test classes") + " not run again, as nothing they use has changed");
         // A suite that got long without the optimizing compiler keeps it from then on.
         String next = pace.equals("slow") || (pace.equals("quick") && seconds > LONG) ? "slow" : seconds > LONG ? "full" : "quick";
         if (loaded != null) {
@@ -326,6 +371,13 @@ final class Tests {
 
     /** Has a JVM run tests, and returns its exit code. */
     private static int talk(Request req, Spare s, String build, Talk more, Consumer<String> log) throws IOException, InterruptedException {
+        return talk(req, s, build, more, log, null, null);
+    }
+
+    private interface Asked { Set<String> also() throws IOException; }
+
+    /** With `cover`, the JVM asks before it ends which other test classes have to run too, and its coverage stays where it is. */
+    private static int talk(Request req, Spare s, String build, Talk more, Consumer<String> log, Covered cover, Asked which) throws IOException, InterruptedException {
         Plan plan = s.plan;
         Process p = s.process;
         String token = "bloodle-" + UUID.randomUUID() + ":";
@@ -340,16 +392,23 @@ final class Tests {
             // The JVM died at once; its output says why.
         }
         Integer done = null;
+        int asked = 0;
         BufferedReader said = p.inputReader(Host.printed(req.get("java"), plan.command));
         for (String line; done == null && (line = said.readLine()) != null; ) {
+            if (cover != null && line.endsWith(cover.ask)) {
+                if (line.length() > cover.ask.length()) log.accept(line.substring(0, line.length() - cover.ask.length()));
+                cover.answer(asked++, which.also());
+                continue;
+            }
             int at = line.indexOf(token);
             if (at >= 0) done = Integer.valueOf(line.substring(at + token.length()));
             String text = at < 0 ? line : line.substring(0, at);
             if (at != 0) log.accept(text.isEmpty() ? " " : text);
         }
+        if (done != null && s.cover != null) written(s.cover, p);
         if (done == null) said.close(); else close(p, build, said);
         int code = done == null ? p.waitFor() : done;
-        if (s.cover != null && Files.exists(s.cover)) {
+        if (cover == null && s.cover != null && Files.exists(s.cover)) {
             for (String a : plan.command) {
                 Matcher m = COVER.matcher(a);
                 if (!m.matches()) continue;

@@ -16,7 +16,8 @@ public final class TestMain extends Runner implements TestExecutionListener {
 
     public static void main(String[] args) throws Exception { new TestMain().serve(args); }
 
-    @Override boolean run() throws Exception {
+    /** What to run, from the orders. */
+    private LauncherDiscoveryRequest request() {
         LauncherDiscoveryRequestBuilder request = LauncherDiscoveryRequestBuilder.request();
         List<DiscoverySelector> classes = new ArrayList<>();
         if (again.isEmpty()) for (Path root : roots) classes(root.toFile(), "", classes);
@@ -45,22 +46,44 @@ public final class TestMain extends Runner implements TestExecutionListener {
             if (!d.isTest()) return FilterResult.included("container");
             return FilterResult.includedIf(id == null ? rest : wants(id));
         });
+        return request.build();
+    }
+
+    @Override boolean run() throws Exception {
         // One session for finding and running tests, as in Gradle: its listeners set things up once.
         AutoCloseable session = null;
         Launcher launcher;
         try { session = Session.open(); launcher = Session.launcher(); } catch (LinkageError e) { launcher = LauncherFactory.create(); }
         // Spring may not be there: only its own code loads the class that uses it.
         if (contexts != null) try { Contexts.found = new TreeMap<>(); } catch (NoClassDefFoundError e) { contexts = null; }
-        TestPlan plan = launcher.discover(request.build());
-        long count = plan.countTestIdentifiers(TestIdentifier::isTest);
-        launcher.execute(plan, this);
+        if (parts != null) covered = new Parts(parts);
+        long count = 0;
+        do {
+            TestPlan plan = launcher.discover(request());
+            count += plan.countTestIdentifiers(TestIdentifier::isTest);
+            launcher.execute(plan, this);
+            if (contexts != null) found();
+        } while (covered != null && others(covered));
         if (session != null) session.close();
-        if (contexts != null) {
-            List<String> lines = new ArrayList<>();
-            synchronized (Contexts.found) { Contexts.found.forEach((test, names) -> lines.add(test + "\t" + String.join(" ", names))); }
-            Files.write(contexts, lines);
-        }
+        if (contexts != null) found();
         return count > 0;
+    }
+
+    private void found() throws java.io.IOException {
+        List<String> lines = new ArrayList<>();
+        synchronized (Contexts.found) { Contexts.found.forEach((test, names) -> lines.add(test + "\t" + String.join(" ", names))); }
+        Files.write(contexts, lines);
+    }
+
+    /** What each test class covers, if wanted. */
+    private Parts covered;
+
+    /** The name of a class right below its engine, or nothing for another kind of test there. */
+    private String whole(TestIdentifier t) {
+        TestIdentifier above = plan.getParent(t).orElse(null);
+        if (above == null || plan.getParent(above).isPresent()) return null;
+        TestSource source = t.getSource().orElse(null);
+        return source instanceof ClassSource ? outermost(((ClassSource) source).getClassName()) : "";
     }
 
     /** JUnit Platform 1.8 and later. */
@@ -103,19 +126,23 @@ public final class TestMain extends Runner implements TestExecutionListener {
     @Override public void executionStarted(TestIdentifier t) {
         String type = type(t);
         if (t.isTest() && type != null) begin(type, shown(t)); else now(type);
+        if (covered != null && whole(t) != null) covered.begin();
+        if (covered != null && t.isTest()) covered.test();
         synchronized (this) { started.put(t.getUniqueId(), System.nanoTime()); }
     }
 
-    @Override public void testPlanExecutionStarted(TestPlan p) { plan = p; }
+    @Override public void testPlanExecutionStarted(TestPlan p) { plan = p; if (covered != null) covered.keep(""); }
 
     /** A class left out as a whole counts by its tests, as in Gradle. */
     @Override public void executionSkipped(TestIdentifier t, String reason) {
+        if (covered != null && !begun(t) && whole(t) != null) covered.keep(whole(t));
         Set<TestIdentifier> below = t.isTest() ? Collections.emptySet() : plan.getChildren(t);
         if (below.isEmpty()) { add(t, t.getDisplayName(), "skipped", null); return; }
         for (TestIdentifier c : below) executionSkipped(c, reason);
     }
 
     @Override public void executionFinished(TestIdentifier t, TestExecutionResult r) {
+        if (covered != null && whole(t) != null) covered.end(whole(t));
         Throwable e = r.getThrowable().orElse(null);
         boolean failed = r.getStatus() == TestExecutionResult.Status.FAILED;
         // One whose assumption does not hold counts as left out.

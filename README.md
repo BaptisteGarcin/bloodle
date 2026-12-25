@@ -182,8 +182,8 @@ class archive written in the background after the first start.
 
 bloodle also returns as soon as the last test is done. The test JVM then runs its exit hooks on its own: since Spring
 Boot 3.4 (4 included) each web server started by a test takes about 2 s to stop, one after the other. The next tests,
-`clean`, `bootRun` or Gradle started by bloodle wait for it to end, for up to 30 s. A JVM with an agent (coverage) is waited for,
-as it writes its data on exit; Mockito's agent is not concerned.
+`clean`, `bootRun` or Gradle started by bloodle wait for it to end, for up to 30 s. With JaCoCo, bloodle
+waits until its data is written, which is right at the start of the exit. A JVM with another agent is waited for; Mockito's is not concerned.
 
 Modules are tested one at a time unless `org.gradle.parallel` or `--parallel` says otherwise, as in Gradle.
 
@@ -209,9 +209,13 @@ the references in compiled classes. Their reports stay. Gradle has no such optio
   they reach, changes. A change of any annotation, or of what a class extends, runs all of these tests, as it may change what a scan
   finds. So does every edit for a test that starts a context by hand. A test of the whole application still runs after most edits, and
   starting the context is most of its time: expect less than without Spring.
-- With `--tests`, or when a coverage report (`jacocoTestReport`, as in spring-petclinic) or a task of the project's own follows the tests, it changes nothing. If the build goes to
-  Gradle, every test runs.
-- It cannot see a test that only passes, or fails, because of what another one left behind. Run `test` before you push.
+- With `--tests`, or when a task of the project's own follows the tests, it changes nothing. If the build goes to Gradle, every test runs.
+- With JaCoCo, the coverage data stays that of all tests: bloodle keeps what each test class covered, and puts it together with what the
+  ones that ran cover now. Some more tests run for that: those that share a Spring context or a class with changing static fields with one that
+  runs, and those that can reach code which was covered and no longer is. All of them run if test classes run at the same
+  time, if the classpath holds a jar built by the project, or with `forkEvery`, the test-retry plugin or JUnit 4 without the JUnit Platform.
+- It cannot see a test that only passes, or fails, because of what another one left behind; nor, with JaCoCo, one that takes another way because
+  of what was left in a library, a file or a database that contexts share. Run `test` before you push.
 
 ## Clean builds
 
