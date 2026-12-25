@@ -58,7 +58,7 @@ struct ModelTask {
     data: ModelData,
     inputs: Vec<str> = [],
     outputs: Vec<str> = [],
-    after: Vec<str> = [], closes: Vec<str> = [],
+    after: Vec<str> = [], closes: Vec<str> = [], keeps: Vec<str> = [],
     interactive: bool = false,
     first: bool = false,
     steady: bool = false,
@@ -237,6 +237,7 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         let made = Task { id: t.id.clone(), module: at, job }
         for a in t.after { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.needs_tasks.push(i) } } }
         for a in t.closes { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.closes.push(i) } } }
+        for a in t.keeps { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.keeps.push(i) } } }
         if apart(job) { made.reads = t.inputs.clone(); made.writes = t.outputs.clone(); made.own = OwnCall { sets: d.call.clone(), tool: d.plugins.clone(), files: d.outputs.clone(), folders: d.dirs.clone(), flat: d.java_dirs.clone(), config: d.jars.clone() } }
         if job == Job.Other { made.reads = t.inputs.clone(); made.writes = t.outputs.clone(); made.sources = d.dirs.clone() }
         made.first = t.first

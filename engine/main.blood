@@ -438,7 +438,7 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         if !report.apart.contains(t.id) && t.job != Job.KspMain && t.job != Job.KspTest && t.job != Job.KaptMain && t.job != Job.KaptTest { continue }
         for f in report.failed {
             if f.0 != t.id { continue }
-            let code = to_gradle(args, root, "${t.id} failed on its own", allowed)?
+            let code = to_gradle(args, root, if f.1.len() > 0 { "${t.id} failed on its own: ${f.1[0]}" } else { "${t.id} failed on its own" }, allowed)?
             if code == 0 && allowed { std.sys.write_text("${model_path(home, lib, root, start, c)?}.whole", "")? }
             return code
         }

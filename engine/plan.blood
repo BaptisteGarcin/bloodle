@@ -49,6 +49,8 @@ pub struct Task {
     needs_tasks: Vec<u64> = [],
     /// Of those, the ones it follows even if they failed (`finalizedBy`).
     closes: Vec<u64> = [],
+    /// Tasks of Gradle's whose results this one computes values from: Gradle refuses to run it without them.
+    keeps: Vec<u64> = [],
     /// For `Other`: what it reads and writes. Without outputs it always runs.
     reads: Vec<str> = [],
     writes: Vec<str> = [],

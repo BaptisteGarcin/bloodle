@@ -6,6 +6,7 @@ F=dict(X.CASES['multi'][0])
 F.update({'buildSrc/build.gradle.kts':'plugins { `kotlin-dsl` }\nrepositories { mavenCentral(); gradlePluginPortal() }\ndependencies { implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0") }\n',
 'buildSrc/src/main/kotlin/house.conventions.gradle.kts':'plugins { id("org.jetbrains.kotlin.jvm") }\nkotlin { jvmToolchain(21); compilerOptions { freeCompilerArgs.add("-Xjsr305=strict") } }\ntasks.withType<Test>().configureEach { useJUnitPlatform(); systemProperty("mode", "check") }\n',
 'buildSrc/src/main/kotlin/Stamp.kt':'import org.gradle.api.*\nimport org.gradle.api.file.*\nimport org.gradle.api.tasks.*\nabstract class Stamp : DefaultTask() {\n  @get:InputFile abstract val from: RegularFileProperty\n  @get:OutputDirectory abstract val into: DirectoryProperty\n  @TaskAction fun go() { into.file("Names.kt").get().asFile.writeText("package com.shop\\nval NAMES = listOf(" + from.get().asFile.readLines().filter { it.isNotBlank() }.joinToString { "\\"$it\\"" } + ")\\n") }\n}\n',
+'buildSrc/src/main/kotlin/Note.kt':'import org.gradle.api.*\nimport org.gradle.api.file.*\nimport org.gradle.api.tasks.*\nabstract class Note : DefaultTask() {\n  @get:InputFile abstract val from: RegularFileProperty\n  @get:OutputFile abstract val into: RegularFileProperty\n  @TaskAction fun go() { into.get().asFile.writeText("noted " + from.get().asFile.readText()) }\n}\n',
 'web/data/names.txt':'x\ny\n'})
 F['build.gradle.kts']=F['build.gradle.kts'].replace('    alias(libs.plugins.kotlin.jvm) apply false\n','').replace('alias(libs.plugins.kotlin.spring) apply false','id("org.jetbrains.kotlin.plugin.spring") version "2.1.0" apply false')
 F['core/build.gradle.kts']='''plugins {
@@ -28,6 +29,14 @@ F['web/build.gradle.kts']+="""
 tasks.processResources { filesMatching("application.properties") { expand("release" to project.version) } }
 val bundle = tasks.register<Zip>("bundle") { from(sourceSets.main.get().output.classesDirs); from("data"); archiveFileName = "bundle.zip"; destinationDirectory = layout.buildDirectory.dir("bundle") }
 tasks.assemble { dependsOn(bundle) }
+// A resource computed from another task's result, and a task that asks to run each time and does not say what it reads.
+val note = tasks.register<Note>("note") { dependsOn(tasks.compileKotlin); from = layout.projectDirectory.file("data/names.txt"); into = layout.buildDirectory.file("note/note.txt") }
+val always = tasks.register("always") {
+    val names = file("data/names.txt"); val copy = layout.buildDirectory.file("always/always.txt")
+    outputs.file(copy); outputs.upToDateWhen { false }
+    doLast { copy.get().asFile.writeText(names.readText()) }
+}
+tasks.processResources { from(note.flatMap { it.into }.map { it.asFile }); from(always) }
 """
 F['web/src/main/resources/application.properties']='shop.release=${release}\n'
 def main():

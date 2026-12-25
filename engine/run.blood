@@ -1190,7 +1190,18 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
     for i in e.gradle.ids { if follows(tasks[i]) { after = true } }
     if after && wanted.len() == 0 { for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle"] { args.push(a.clone()) } }
     if after { args.push("-Dbloodle.last=yes") }
-    if names.len() > 0 { for x in tasks { if !names.contains(x.id) && !follows(x) { args.push("-x"); args.push(x.id.clone()) } } }
+    // Up to date by now, so that Gradle only looks at them.
+    let kept: Vec<str> = []
+    let todo = e.gradle.ids.clone()
+    while todo.len() > 0 {
+        let at = todo.pop() ?? 0
+        for d in tasks[at].keeps {
+            if !e.done[d] || kept.contains(tasks[d].id) { continue }
+            kept.push(tasks[d].id.clone())
+            todo.push(d)
+        }
+    }
+    if names.len() > 0 { for x in tasks { if !kept.contains(x.id) && !names.contains(x.id) && !follows(x) { args.push("-x"); args.push(x.id.clone()) } } }
     let r = Request.new("gradle", GRADLE_ID)
     let g = o.gradle_home
     r.add("program", g.program)
@@ -1202,6 +1213,12 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
     r.add_environment()
     e.outbox.push("${r.text}\n")
     await_firsts(mut e)
+}
+
+/// What Gradle says went wrong, in its own first line.
+fn reason(log: Vec<str>) -> Vec<str> {
+    for l in log { if l.starts_with("> ") && !l.starts_with("> Task ") { return [l[2..l.len()].clone()] } }
+    []
 }
 
 /// Asks to hear of the next `doFirst` outcome as soon as it is written, before Gradle has ended its own build.
@@ -1624,7 +1641,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                     let file = g.preps[k].file.clone()
                     finish(mut g.preps[k].state, file, tasks[i].writes)?
                 }
-                settle(mut e, tasks, i, if good { .Executed } else { .Failed }, [], o)?
+                settle(mut e, tasks, i, if good { .Executed } else { .Failed }, if good { [] } else { reason(reply.log) }, o)?
             }
             if good { for p in mut plans { list_sources(mut p)? } }
         } else {

@@ -65,9 +65,9 @@ class Export {
     /** Whether a test task has actions after the real one. */
     static boolean followed(Task t) { t instanceof Test && standard(t.actions.find { standard(it) }) && !standard(t.actions.last()) && t.actions.count { standard(it) } == 1 }
 
-    /** Files the tasks at hand write. */
+    /** Files the tasks at hand write. KSP's folder for classes counts by what is in it: hardly any processor makes some. */
     Collection<Task> graph = []
-    @Lazy Set<File> written = graph.collectMany { t -> try { t.outputs.files.files } catch (Throwable x) { [] } }.toSet()
+    @Lazy Set<File> written = graph.findAll { !it.class.name.startsWith('com.google.devtools.ksp.') }.collectMany { t -> try { t.outputs.files.files } catch (Throwable x) { [] } }.toSet()
 
     /** Splits a classpath into modules of this build and jars from outside. `folders`: other folders may be among the latter. */
     Map split(Collection<File> files, String self, String set = 'main', boolean folders = false) {
@@ -638,16 +638,35 @@ class Export {
         if (!apart) e.data = tests ? [dirs: dirs(tests.allSource.srcDirs)] : [:]
         // One that writes files is a generator, such as Spring's processAot.
         e.interactive = t instanceof JavaExec && !t.outputs.hasOutput
-        try {
-            e.outputs = t.outputs.hasOutput ? t.outputs.files.files.collect { it.path } : []
-            def own = t.inputs.files.files
-            // Declared source files that match nothing today may match something tomorrow: then it always runs.
-            if (own.isEmpty() && t.inputs.hasSourceFiles) e.outputs = []
-            e.inputs = own.collect { it.path }
-            // Folders searched for files: one may appear where there was none.
-            if (!shared) { def roots = [] as Set; parts(t.inputs.files, { }, { root, patterns -> roots << root.path + '/**' }, { }); e.inputs += roots }
-        } catch (Throwable x) { e.outputs = [] }
+        try { reads(t, e) } catch (Throwable x) {
+            // Computed from the result of a task that has yet to run: `run` looks again once it has.
+            e.outputs = []
+            e.later = x.class.name.endsWith('ProducerNotCompletedException') || x.cause?.class?.name?.endsWith('ProducerNotCompletedException')
+        }
         e
+    }
+
+    /** The files a task of Gradle's own reads and writes. */
+    void reads(Task t, Map e) {
+        // Told to run each time, as in `outputs.upToDateWhen { false }`.
+        def out = t.outputs.hasOutput && settles(t) ? t.outputs.files.files.collect { it.path } : []
+        def own = t.inputs.files.files
+        def found = own.collect { it.path }
+        // Folders searched for files: one may appear where there was none.
+        if (!shared) { def roots = [] as Set; parts(t.inputs.files, { }, { root, patterns -> roots << root.path + '/**' }, { }); found += roots }
+        e.inputs = ((e.inputs ?: []) + found).unique()
+        // Declared source files that match nothing today may match something tomorrow: then it always runs.
+        e.outputs = own.isEmpty() && t.inputs.hasSourceFiles ? [] : out
+    }
+
+    /** Descriptions to complete right before their task runs. */
+    Map<Task, Map> later = [:]
+
+    /** Whether Gradle would skip the task as long as its files stay the same. */
+    static boolean settles(Task t) {
+        // Gradle's own names, not promised to stay: without them, the files alone decide.
+        def ask = { Closure<Boolean> c -> try { c() } catch (Throwable x) { true } }
+        ask { !t.reasonNotToTrackState.present } && ask { t.outputs.upToDateSpec.isSatisfiedBy(t) }
     }
 
     static Set<File> feeds(Collection<Task> from, Set<Task> inside, Gradle gradle) {
@@ -720,9 +739,24 @@ class Export {
             // These run even if what they follow failed.
             e.closes = ((closes[t] ?: []) - gradle.taskGraph.getDependencies(t)).collect { it.path }.unique()
             // What it may read that other tasks have yet to write.
-            if (e.kind == 'other' || e.kind in APART) e.inputs += feeds(after, inside, gradle).collect { it.path }
+            if (e.kind in APART) e.inputs += feeds(after, inside, gradle).collect { it.path }
+            if (e.kind == 'other') {
+                // Only what it declares, as Gradle does: a task that merely comes later need not run again.
+                def from = t.inputs.files.buildDependencies.getDependencies(t)
+                def declared = e.inputs.collect { it.endsWith('/**') ? it[0..-4] : it } as Set
+                def near = { String f -> declared.any { it == f || f.startsWith(it + File.separator) || it.startsWith(f + File.separator) } }
+                e.inputs += (feeds(after.findAll { it in from }, inside, gradle)*.path + feeds(after.findAll { !(it in from) }, inside, gradle)*.path.findAll(near)).unique()
+                // Values computed from another task's result can't be had in a Gradle that leaves that task out.
+                def todo = after.findAll { it in from } as List, seen = [] as Set
+                while (todo) { def d = todo.pop(); if (seen.add(d) && d.actions.isEmpty()) todo += gradle.taskGraph.getDependencies(d).findAll { it in inside } }
+                e.keeps = seen*.path
+            }
             e
         }
+        // Those Gradle has to run anyway, and would find up to date.
+        def again = [graph, tasks].transpose().findAll { t, e -> e.kind == 'other' && (e.outputs || e.later) && settles(t) }.collect { it[1].id } as Set
+        [graph, tasks].transpose().each { t, e -> if (e.kind == 'other' && e.later) later[t] = e }
+        tasks.each { if (it.keeps) it.keeps = it.keeps.findAll { k -> k in again } }
         // Actions after a test run are a task of their own, which whatever follows the tests waits for.
         tasks.findAll { it.last }.each { e ->
             def t = graph.find { it.path == e.id }
@@ -851,11 +885,19 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
 } else if (gradle.parent == null && System.getProperty('bloodle.model')) {
     def target = new File(System.getProperty('bloodle.model'))
     gradle.taskGraph.whenReady { graph ->
-        def out
-        try { out = new Export().run(gradle, graph.allTasks) }
+        def out, export = new Export()
+        try { out = export.run(gradle, graph.allTasks) }
         catch (Throwable x) { out = [reason: x.toString(), modules: [], tasks: [], files: Export.watched(gradle), env: []] }
         try {
             save(target, out)
         } catch (Throwable x) { System.err.println("bloodle: cannot save the build model: $x") }
+        // What they read is known once the tasks before them are done.
+        if (export.later && !out.reason) graph.beforeTask { t ->
+            def e = export.later[t]
+            if (e == null) return
+            synchronized (export) {
+                try { export.reads(t, e); save(target, out) } catch (Throwable x) { e.outputs = [] }
+            }
+        }
     }
 }
