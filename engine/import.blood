@@ -89,6 +89,7 @@ fn model_path(home: str, lib: str, root: str, start: str, c: Cli) -> str needs {
     let java = path_variable("JAVA_HOME") ?? ""
     let key = "${hash_files(["$lib/export.gradle"])?}\n$java\n${hash_files(["$java/release"])?}\n$start\n${c.offline}\n${std.text.join(c.tasks, " ")}\n${std.text.join(c.skip, " ")}"
     for p in c.props { key.push("\n${p.0}=${p.1}") }
+    for p in c.defines { key.push("\n-D${p.0}=${p.1}") }
     "$home/models/${digest(root)}/${digest(key)}.json"
 }
 

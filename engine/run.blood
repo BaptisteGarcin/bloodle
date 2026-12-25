@@ -6,6 +6,12 @@ pub enum Outcome { Executed, UpToDate, Kept, NoSource, Failed, Lifecycle }
 
 pub struct Options {
     rerun: bool = false,
+    /// `--rerun`: the same for these tasks only.
+    again: Vec<str> = [],
+    /// `--info`: shows what compilers and tests print, whatever comes of them.
+    info: bool = false,
+    /// `--max-workers`: no more test JVMs than this at once, if not 0.
+    workers: u64 = 0,
     quiet: bool = false,
     keep_going: bool = false,
     filters: Vec<str> = [],
@@ -628,6 +634,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
         r.add("key", digest(test_key(c, entries, o)))
         if o.affected { r.add("affected", if o.rerun { "all" } else { "yes" }) }
     }
+    if o.workers > 0 { r.add("workers", "${o.workers}") }
     // Tests see the environment of this command, not the one the worker was started in.
     r.add_environment()
     // Later ones win.
@@ -1167,6 +1174,7 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         e.started[i] = true
         if !chained && t.sources.len() > 0 && below_all(t.sources, "")?.len() == 0 { settle(mut e, tasks, i, .NoSource, [], o)?; continue }
         let prep = prepare_other(plans, t, o)?
+        if o.again.contains(t.id) { prep.fresh = false }
         if prep.fresh && t.writes.len() > 0 && !chained { settle(mut e, tasks, i, .UpToDate, [], o)?; continue }
         if o.adopt != 0 {
             if chained || touched(t.reads, o.adopt, build_dirs(plans))? || moved(prep.state, o, plans)? { continue }
@@ -1187,7 +1195,7 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         }
         names.push(t.id.clone())
         args.push(t.id.clone())
-        if o.rerun { args.push("--rerun") }
+        if o.rerun || o.again.contains(t.id) { args.push("--rerun") }
         e.gradle.ids.push(i)
         e.gradle.preps.push(move prep)
         e.gradle.chained.push(chained)
@@ -1201,7 +1209,10 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         args.push("${tasks[i].id[0..tasks[i].id.len() - leaf.len()]}bloodleFirst_$leaf")
         e.gradle.gates.push(Gate { task: i, to, open: false, taken: false })
     }
-    for i in lasts {
+    // What comes after the tests may use what these leave in memory.
+    let ends = lasts.clone()
+    for i in firsts { for k in 0..tasks.len() { if follows(tasks[k]) && tasks[k].needs_tasks.contains(i) && !e.done[k] && !e.started[k] { e.started[k] = true; ends.push(k) } } }
+    for i in ends {
         let to = "${tools.home}/first/${digest("${tasks[i].id} ${o.gradle_home.dir} ${std.sys.Clock.wall().ns}")}.last"
         std.sys.Fs.make_dir_all("${tools.home}/first")?
         names.push(tasks[i].id.clone())
@@ -1216,7 +1227,7 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         std.sys.Fs.make_dir_all("${tools.home}/first")?
         for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle", "-Dbloodle.home=${tools.home}", "-Dbloodle.pid=${std.sys.Process.pid()}", "-Dbloodle.first=${std.text.join(wanted, ";")}"] { args.push(a.clone()) }
     }
-    let after = lasts.len() > 0
+    let after = ends.len() > 0
     for i in e.gradle.ids { if follows(tasks[i]) { after = true } }
     if after && wanted.len() == 0 { for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle"] { args.push(a.clone()) } }
     if after { args.push("-Dbloodle.last=yes") }
@@ -1463,7 +1474,8 @@ fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, 
     for l in log {
         // The worker's own progress notes only matter when asked for.
         if l.starts_with("java: ") { continue }
-        if how == Outcome.Failed || l.starts_with("w: ") || l.starts_with("--affected: ") || l.contains(": warning:") { std.sys.Stdio.write_out("$l\n")? }
+        if l.starts_with("say: ") { if !o.quiet || how == Outcome.Failed { std.sys.Stdio.write_out("${l[5..]}\n")? }; continue }
+        if how == Outcome.Failed || o.info || l.starts_with("w: ") || l.starts_with("--affected: ") || l.contains(": warning:") { std.sys.Stdio.write_out("$l\n")? }
     }
     if how == Outcome.Failed { e.report.failed.push((id, log.clone())) } else { e.done[i] = true }
 }
@@ -1497,6 +1509,9 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
         for i in 0..tasks.len() {
             if e.started[i] || !is_due(e, tasks, i, [], o) { continue }
             let t = tasks[i].clone()
+            let every = o
+            let o = every.clone()
+            if o.again.contains(t.id) { o.rerun = true }
             if t.job == Job.KotlinMain || t.job == Job.KotlinTest || t.job == Job.KaptStubs || t.job == Job.KaptTestStubs {
                 let p = plans[t.module]
                 let missing = missing_snapshots(p, t.job, tools.home)?
@@ -1589,8 +1604,14 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
         // The tests are done: their last actions may go.
         for k in 0..e.gradle.gates.len() {
             let i = e.gradle.gates[k].task
-            if follows(tasks[i]) && !e.gradle.gates[k].open && !e.done[i] && is_due(e, tasks, i, [], o) { let _ = open_gate(mut e, i, true)? }
+            if follows(tasks[i]) && !e.gradle.gates[k].open && !e.done[i] && is_due(e, tasks, i, [], o) {
+                let old = prepare_other(plans, tasks[i], o)?
+                let same = old.fresh && tasks[i].writes.len() > 0
+                let _ = open_gate(mut e, i, !same)?
+                if same { settle(mut e, tasks, i, .UpToDate, [], o)?; progress = true }
+            }
         }
+        if progress { continue }
         if gradle_busy(e) { break }
         // Tasks that only wait for others of the same Gradle run go along.
         let ids: Vec<u64> = []
@@ -1691,7 +1712,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             } else {
                 // Its actions may have wanted what a task of the project's own left in another Gradle's memory.
                 if tasks[w.task].first { for d in tasks[w.task].needs_tasks { if tasks[d].job == Job.Other { e.report.apart.push(tasks[w.task].id.clone()); break } } }
-                if tasks[w.task].retries { e.report.apart.push(tasks[w.task].id.clone()) }
+                if tasks[w.task].retries || reply.result == "retry" { e.report.apart.push(tasks[w.task].id.clone()) }
                 let log = reply.log.clone()
                 if reply.result == "nomatch" { log.push("No tests found for given includes: ${std.text.join(o.filters, ", ")}") }
                 settle(mut e, tasks, w.task, .Failed, log, o)?

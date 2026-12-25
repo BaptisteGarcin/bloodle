@@ -119,6 +119,8 @@ Native:
 - `clean`, `classes`, `compile*`, `process*Resources`, `test`, `jar`, `assemble`, `check`, `build`, `run`, `startScripts`,
   `distZip`, `distTar`, `installDist`
 - JUnit Platform tests, `--tests`, `-x`, `-p`, `-q`, `--offline`, `--rerun-tasks`, `--continue`, `--args`
+- `--rerun` for one task, `--dry-run`, `--info`, `--max-workers`, `-Dname=value`, and the options that only say how Gradle itself is to run
+  (`--build-cache`, `--no-daemon`, `--priority`, `--configuration-cache`). `--warning-mode fail` goes to Gradle
 - annotation processors, toolchains among the JDKs already installed. Java 25 is tested. bloodle runs its worker on JDK 21, or
   on the project's own JDK when that is newer. `BLOODLE_JAVA_HOME` overrides it.
 

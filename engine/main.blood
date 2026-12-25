@@ -10,6 +10,10 @@ struct Cli {
     heap: u64 = 0,
     /// `-Pname=value`
     props: Vec<(str, str)> = [],
+    /// `-Dname=value`, without the ones that only tell Gradle how to go about it.
+    defines: Vec<(str, str)> = [],
+    /// `--dry-run`: names the tasks instead of running them.
+    dry: bool = false,
     offline: bool = false,
     fallback: bool = true,
     stop: bool = false,
@@ -33,10 +37,22 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             c.props.push((key, set))
             continue
         }
-        for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console"] {
+        if (a.starts_with("-D") && a.len() > 2) || a.starts_with("--system-prop=") {
+            let kv = if a.starts_with("-D") { a[2..].clone() } else { a[14..].clone() }
+            let eq = kv.find("=") ?? kv.len()
+            let key = kv[0..eq].clone()
+            let set = if eq < kv.len() { kv[eq + 1..].clone() } else { "" }
+            if key == "org.gradle.parallel" { c.parallel = if set == "true" { "true" } else { "false" } }
+            if key == "org.gradle.workers.max" { c.options.workers = std.num.parse_u64(set.clone()) ?? 0 }
+            if !only_gradles(key) { c.defines.push((key, set)) }
+            continue
+        }
+        // `-xtest`, `-p../other`
+        if a.len() > 2 && (a.starts_with("-x") || a.starts_with("-p")) && !a.starts_with("--") { value = a[2..].clone(); a = a[0..2].clone() }
+        for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console", "--warning-mode", "--max-workers", "--priority", "--configuration-cache-problems"] {
             if a.starts_with("$flag=") { value = a[flag.len() + 1..].clone(); a = flag.clone() }
         }
-        let takes = a == "--tests" || a == "--args" || a == "-p" || a == "--project-dir" || a == "-x" || a == "--exclude-task" || a == "--console"
+        let takes = a == "--tests" || a == "--args" || a == "-p" || a == "--project-dir" || a == "-x" || a == "--exclude-task" || a == "--console" || a == "--warning-mode" || a == "--max-workers" || a == "--priority" || a == "--configuration-cache-problems"
         if takes && value == "" {
             if i >= args.len() { fail Unsupported { what: "$a without a value" } }
             value = args[i].clone()
@@ -49,8 +65,17 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             "-x" | "--exclude-task" => c.skip.push(value),
             "--parallel" => c.parallel = "true",
             "--no-parallel" => c.parallel = "false",
-            "--console" | "--daemon" | "--no-daemon" | "--build-cache" | "--no-build-cache" | "--configuration-cache" | "--no-configuration-cache" | "-s" | "--stacktrace" | "--no-watch-fs" | "--watch-fs" => {},
+            "--console" | "--daemon" | "--no-daemon" | "--build-cache" | "--no-build-cache" | "--configuration-cache" | "--no-configuration-cache" | "-s" | "--stacktrace" | "-S" | "--full-stacktrace" | "--no-watch-fs" | "--watch-fs" | "--priority" | "--configuration-cache-problems" | "--no-scan" | "--configure-on-demand" | "--no-configure-on-demand" | "--problems-report" | "--no-problems-report" | "-w" | "--warn" => {},
+            // Failing on what Gradle deprecates takes Gradle.
+            "--warning-mode" => if value == "fail" { fail Unsupported { what: "--warning-mode fail" } },
+            "--max-workers" => c.options.workers = std.num.parse_u64(value.clone()) ?? 0,
             "-q" | "--quiet" => c.options.quiet = true,
+            "-i" | "--info" | "-d" | "--debug" => c.options.info = true,
+            "-m" | "--dry-run" => c.dry = true,
+            "--rerun" => {
+                if c.tasks.len() == 0 { fail Unsupported { what: "--rerun before any task" } }
+                c.options.again.push(c.tasks[c.tasks.len() - 1].clone())
+            },
             "--continue" => c.options.keep_going = true,
             "--affected" => c.options.affected = true,
             "--rerun-tasks" => c.options.rerun = true,
@@ -65,6 +90,28 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
         }
     }
     c
+}
+
+/// Gradle's own settings that change neither what is built nor how it is described.
+fn only_gradles(key: str) -> bool {
+    for k in ["org.gradle.parallel", "org.gradle.caching", "org.gradle.daemon", "org.gradle.workers.max", "org.gradle.console", "org.gradle.logging.", "org.gradle.warning.mode", "org.gradle.vfs.", "org.gradle.configuration-cache", "org.gradle.configureondemand", "org.gradle.priority", "org.gradle.welcome"] {
+        if key == k || key.starts_with("$k.") || (k.ends_with(".") && key.starts_with(k)) { return true }
+    }
+    false
+}
+
+/// The tasks `--rerun` follows on the command line, by their full names.
+fn rerun_ids(tasks: Vec<Task>, named: Vec<str>) -> Vec<str> fails { Unsupported } {
+    let out: Vec<str> = []
+    for n in named {
+        let any = false
+        for t in tasks {
+            if t.id == n || t.id == ":$n" || (!n.contains(":") && t.id.ends_with(":$n")) { out.push(t.id.clone()); any = true }
+        }
+        // Gradle also takes short names.
+        if !any { fail Unsupported { what: "--rerun of $n" } }
+    }
+    out
 }
 
 /// Splits `--args` like Gradle: spaces separate, quotes group.
@@ -357,6 +404,7 @@ fn set_gradle(mut c: Cli, g: GradleHome) {
     c.options.gradle = ["-q", "--console=plain"]
     if c.offline { c.options.gradle.push("--offline") }
     for p in c.props { c.options.gradle.push("-P${p.0}=${p.1}") }
+    for p in c.defines { c.options.gradle.push("-D${p.0}=${p.1}") }
     for x in c.skip { c.options.gradle.push("-x"); c.options.gradle.push(x.clone()) }
 }
 
@@ -406,6 +454,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     let lib = path_variable("BLOODLE_LIB") ?? "${std.path.parent(std.path.parent(me) ?? "/") ?? "/"}/lib"
     // Everything is understood and resolved before the first task runs: a build never switches halfway.
     let ready = try {
+        // A build script or a plugin may look at it.
+        if c.defines.len() > 0 { fail Unsupported { what: "-D${c.defines[0].0}" } }
         let b = read_build(root, gradle_home, c.props)?
         let plans = plan_modules(b, home, c.offline)?
         let jdk = worker_jdk(plans, home)?
@@ -439,6 +489,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
                     set_gradle(mut c, gradle.clone()); (plans.clone(), tasks.clone(), jdk.clone(), true) },
                 .Refused { what: why } => return to_gradle(args, root, why, allowed)?,
                 .Unknown { path } => {
+                    // Nothing would be built then, so there would be nothing to take over.
+                    if c.dry { return to_gradle(args, root, what, allowed)? }
                     // This build runs in Gradle, which writes down what it does for the next one.
                     let with = args.clone()
                     for a in ["--no-configuration-cache", "-I", "$lib/export.gradle", DAEMON_LEAVES, "-Dbloodle.home=$home", "-Dbloodle.model=$path"] { with.push(a.clone()) }
@@ -453,6 +505,12 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         ResolveError { what } => return to_gradle(args, root, what, allowed)?,
         _ => ?,
     }
+    c.options.again = rerun_ids(ready.1, c.options.again) catch { Unsupported { what } => return to_gradle(args, root, what, allowed)? }
+    if c.dry {
+        for t in ready.1 { if !follows(t) { std.sys.Stdio.write_out("${t.id} SKIPPED\n")? } }
+        std.sys.Stdio.write_out("\nBUILD SUCCESSFUL in ${elapsed(began)}\n")?
+        return 0
+    }
     c.options.whole_coverage = reads_tests(ready.1)
     let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: ready.2.clone(), heap: fitting_heap(c.heap, ready.0)?, light: c.options.kc != "" }
     // Two builds of one project take turns.
@@ -463,8 +521,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         if !report.apart.contains(t.id) && t.job != Job.KspMain && t.job != Job.KspTest && t.job != Job.KaptMain && t.job != Job.KaptTest { continue }
         for f in report.failed {
             if f.0 != t.id { continue }
-            let code = to_gradle(args, root, if t.retries { "${t.id} failed, and the project has failed tests run again" } else if t.job == Job.Other && f.1.len() > 0 { "${t.id} failed on its own: ${f.1[0]}" } else { "${t.id} failed on its own" }, allowed)?
-            if code == 0 && allowed && !t.retries { std.sys.write_text("${model_path(home, lib, root, start, c)?}.whole", "")? }
+            let code = to_gradle(args, root, if t.job == Job.Test && !t.first { "${t.id} failed, and the project has failed tests run again" } else if t.job == Job.Other && f.1.len() > 0 { "${t.id} failed on its own: ${f.1[0]}" } else { "${t.id} failed on its own" }, allowed)?
+            if code == 0 && allowed && t.job != Job.Test { std.sys.write_text("${model_path(home, lib, root, start, c)?}.whole", "")? }
             return code
         }
     }
@@ -518,4 +576,14 @@ test "arguments split like a shell" {
 test "an unknown option is handed over" {
     let r = try parse_cli(["build", "--scan"])
     assert r.is_err()
+}
+
+test "Gradle's settings and a build's own" {
+    let c = parse_cli(["test", "--rerun", "-Dorg.gradle.parallel=true", "-Dmode=x", "--warning-mode", "all", "-xcheck", "-i"])?
+    assert c.tasks == ["test"]
+    assert c.options.again == ["test"]
+    assert c.parallel == "true"
+    assert c.defines.len() == 1
+    assert c.skip == ["check"]
+    assert c.options.info
 }
