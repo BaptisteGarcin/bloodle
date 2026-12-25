@@ -46,7 +46,9 @@ enum Start { Done { how: Outcome }, Sent { work: Pending }, First, Hand }
 /// `intact`: the outputs are exactly what the last run left. Otherwise nothing incremental can be trusted.
 struct Prep { state: State, old: State, file: str, fresh: bool, intact: bool }
 
-fn classes_dir(p: Plan, lang: str, set: str) -> str { "${p.build_dir}/classes/$lang/$set" }
+fn classes_dir(p: Plan, lang: str, set: str) -> str { "${p.build_dir}/classes/$lang/${if p.place != "" { p.place.clone() } else { set.clone() }}" }
+
+fn resources_dir(p: Plan, set: str) -> str { if p.place != "" { "${p.build_dir}/processedResources/${p.place}" } else { "${p.build_dir}/resources/$set" } }
 
 /// The source set a plan's own classes come from.
 fn own_set(p: Plan) -> str { if p.set == "" { "main".clone() } else { p.set.clone() } }
@@ -63,7 +65,7 @@ fn has_kapt(p: Plan) -> bool { p.kapt && p.java_main.len() + p.kotlin_main.len()
 fn output_dirs(p: Plan) -> Vec<str> {
     let out: Vec<str> = [classes_dir(p, "java", own_set(p)), classes_dir(p, "kotlin", own_set(p))]
     if p.kapt { out.push(kapt_dir(p, own_set(p))) }
-    out.push("${p.build_dir}/resources/${own_set(p)}")
+    out.push(resources_dir(p, own_set(p)))
     out
 }
 
@@ -175,6 +177,17 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     let friends: Vec<str> = if for_test { main_dirs(p) } else { [] }
     for m in if for_test { p.test_friends.clone() } else { p.friends.clone() } { for d in main_dirs(plans[m]) { if !friends.contains(d) { friends.push(d.clone()) } } }
     if for_test || friends.len() > 0 { args.push("-Xfriend-paths=${std.text.join(friends, ",")}") }
+    if p.fragments.len() > 0 {
+        // Which part of a Multiplatform module each file belongs to: the deepest folder that has it.
+        let parts: Vec<str> = []
+        for f in kotlin {
+            let best = ""
+            let part = ""
+            for x in p.fragments { let y = x.split("\t"); if f.starts_with("${y[1]}/") && y[1].len() > best.len() { best = y[1].clone(); part = y[0].clone() } }
+            parts.push("$part:$f")
+        }
+        args.push("-Xfragment-sources=${std.text.join(parts, ",")}")
+    }
     let sources = kotlin.clone()
     for j in java { sources.push(j.clone()) }
     let key = "kotlin ${p.module.kotlin} ${std.text.join(args, " ")}${if o.kc != "" { " kc ${o.kc}" } else { "" }}${set_mark(p)}"
@@ -187,7 +200,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     // Snapshots tell the Kotlin compiler what changed on the classpath, so only options force a full build.
     // Taken over from Gradle, there are classes but no compiler caches yet. A module descriptor changes the rules.
     let cache = "${p.build_dir}/bloodle/kotlin-$set-cache"
-    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key || modular || !std.sys.Fs.exists("$cache/shrunk-classpath-snapshot.bin")?
+    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key || modular || p.fragments.len() > 0 || !std.sys.Fs.exists("$cache/shrunk-classpath-snapshot.bin")?
     prep.state.whole = full
     let r = Request.new("kotlinc", id)
     if o.kc != "" { r.add("kc", o.kc) }
@@ -568,7 +581,7 @@ fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool, modules: Vec<u64>,
     for m in modules { if m != me { own.push(m) } }
     for m in own {
         for d in main_dirs(plans[m]) { out.push(d.clone()) }
-        out.push("${plans[m].build_dir}/resources/${own_set(plans[m])}")
+        out.push(resources_dir(plans[m], own_set(plans[m])))
     }
     let live: Vec<str> = []
     for d in out { if std.sys.Fs.exists(d)? { live.push(d.clone()) } }
@@ -669,7 +682,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
 fn copy_resources(p: Plan, for_test: bool, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let set = if for_test { "test".clone() } else { own_set(p) }
     let files = if for_test { p.test_resources.clone() } else { p.resources.clone() }
-    let dest = "${p.build_dir}/resources/$set"
+    let dest = resources_dir(p, set)
     let folders = if for_test { p.resource_test_dirs.clone() } else { p.resource_dirs.clone() }
     let prep = prepare(p, "resources-$set", "resources", "", files, o)?
     if files.len() == 0 {

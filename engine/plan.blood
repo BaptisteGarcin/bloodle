@@ -104,6 +104,9 @@ pub struct Plan {
     kapt_test: bool = false,
     /// For a source set of its own (`integrationTest`): its name. The plan then holds that set where others hold `main`, and no tests' folder.
     set: str = "",
+    /// The JVM side of a Multiplatform module: where it is under the build's folders (`jvm/main`), and its source folders, each after the part it belongs to.
+    place: str = "",
+    fragments: Vec<str> = [],
     /// Modules whose `internal` declarations each compile may use, besides a test's own module.
     friends: Vec<u64> = [],
     test_friends: Vec<u64> = [],

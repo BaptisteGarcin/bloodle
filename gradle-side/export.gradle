@@ -5,6 +5,15 @@ import java.security.MessageDigest
 
 class Custom extends RuntimeException { Custom(String why) { super(why) } }
 
+/** The JVM side of a Multiplatform module, `main` or `test`: a source set to bloodle. `place`: where it is under the build's folders. */
+class Side {
+    String name, place, processResourcesTaskName, jarTaskName, compileJavaTaskName, kotlin
+    Object of
+    String getCompileTaskName(String language) { language == 'kotlin' ? kotlin : null }
+    Object getOutput() { of.output }
+    Map getAllSource() { [srcDirs: of.allKotlinSourceSets.collectMany { it.kotlin.srcDirs }] }
+}
+
 class Export {
     static final Set<String> SKIPPED = ['build', '.gradle', '.git', '.idea', '.kotlin', 'node_modules', 'src', 'out'] as Set
     /** bloodle may do these, or leave them to Gradle after all. */
@@ -23,11 +32,45 @@ class Export {
     /** Source sets other than `main` and `test` are modules of their own, which compile against `main` as others do. */
     String home(Project p, String set) { set == 'main' || (set == 'test' && !(p.path in shared)) ? p.path : p.path + '#' + set }
 
-    static Object setOf(Project p, Closure what) { p.plugins.hasPlugin('java-base') ? p.sourceSets.find(what) : null }
+    static Object setOf(Project p, Closure what) { sets(p).find(what) }
+
+    static boolean multi(Project p) { p.plugins.hasPlugin('org.jetbrains.kotlin.multiplatform') }
+
+    static Collection sets(Project p) {
+        if (!multi(p)) return p.plugins.hasPlugin('java-base') ? p.sourceSets : []
+        p.kotlin.targets.findAll { it.platformType.name == 'jvm' }.collectMany { target ->
+            target.compilations.findAll { it.name in ['main', 'test'] }.collect { c ->
+                new Side(name: "$target.name-$c.name", place: "$target.name/$c.name", of: c, kotlin: c.compileKotlinTaskName, processResourcesTaskName: c.processResourcesTaskName, jarTaskName: c.name == 'main' ? target.artifactsTaskName : null)
+            }
+        }
+    }
+
+    /** Folders for Java that a Multiplatform module does not have: once there, the build is another one. */
+    Set<String> vacant = [] as Set
+
+    /** Its sources: which part of the module each folder belongs to, and which part sees which. */
+    Map parted(Project p, Task t, Side side) {
+        def all = side.of.allKotlinSourceSets, s = t.multiplatformStructure, names = s.fragments.get()*.fragmentName
+        def folders = all.collectMany { ks -> ks.kotlin.srcDirs.collect { [ks.name, it] } }
+        need(t.multiPlatformEnabled.get() && names as Set == all*.name as Set, 'parts of a Multiplatform module')
+        need(all.every { it.kotlin.includes.isEmpty() && it.kotlin.excludes.isEmpty() }, 'source patterns')
+        need(folders*.get(1).toSet().size() == folders.size() && folders.every { !it[1].path.contains(',') }, 'source folders')
+        s.fragments.get().each { f -> need(f.sources.files.every { x -> folders.any { it[0] == f.fragmentName && x.path.startsWith(it[1].path + File.separator) } }, 'sources from elsewhere') }
+        def args = ['-Xmulti-platform', '-Xfragments=' + names.join(',')]
+        def edges = s.refinesEdges.get().collect { "$it.fromFragmentName:$it.toFragmentName".toString() }
+        if (edges) args << '-Xfragment-refines=' + edges.join(',')
+        // Whatever else Kotlin's plugin decided on, bloodle has to know.
+        def known = args + t.compilerOptions.freeCompilerArgs.get()
+        t.serializedCompilerArguments.findAll { it.startsWith('-X') }.each { a ->
+            need(a in known || ['-Xallow-no-source-files', '-Xplugin=', '-Xfriend-paths=', '-Xfragment', '-Xjava-source-roots=', '-Xjvm-default='].any { a.startsWith(it) } && !a.startsWith('-Xfragment-dep'), "$a in a Multiplatform module")
+        }
+        need(!(t.compilerOptions.languageVersion.orNull?.version?.startsWith('1.')), 'an old Kotlin language')
+        [args: args, call: folders.collect { "${it[0]}\t${it[1].path}".toString() }, dirs: folders*.get(1), jdk: hidden(hidden(t, 'DefaultKotlinJavaToolchain').get(), 'BuildJvm').get().javaHome.path]
+    }
 
     /** Folders of classes in a language that stays in Gradle: Groovy, say. KSP has a folder elsewhere. */
     static List<File> foreigners(Project p, Object ss) {
-        def compiled = new File(p.layout.buildDirectory.get().asFile, 'classes'), known = ['java', 'kotlin'].collect { new File(compiled, "$it/$ss.name") }
+        def compiled = new File(p.layout.buildDirectory.get().asFile, 'classes'), at = ss instanceof Side ? ss.place : ss.name, known = ['java', 'kotlin'].collect { new File(compiled, "$it/$at") }
         ss.output.classesDirs.files.findAll { it.path.startsWith(compiled.path + File.separator) && !(it in known) } as List
     }
 
@@ -516,8 +559,9 @@ class Export {
     }
 
     Map kotlinc(Project p, Task t, String set, String folder = 'classes/kotlin/') {
-        def c = t.compilerOptions, args = []
-        need(t.destinationDirectory.get().asFile == new File(p.layout.buildDirectory.get().asFile, "$folder$set"), 'output folder')
+        def c = t.compilerOptions, args = [], side = multi(p) ? setOf(p) { it.name == set } : null, parts = side ? parted(p, t, side) : null
+        need(t.destinationDirectory.get().asFile == new File(p.layout.buildDirectory.get().asFile, folder + (side ? side.place : set)), 'output folder')
+        if (parts) args += parts.args
         if (c.languageVersion.orNull) args += ['-language-version', c.languageVersion.get().version]
         if (c.apiVersion.orNull) args += ['-api-version', c.apiVersion.get().version]
         if (c.javaParameters.getOrElse(false)) args << '-java-parameters'
@@ -532,7 +576,8 @@ class Export {
         // Classes whose `internal` declarations this set may use.
         def friends = t.friendPaths.files.collect { outputs[it] }.findAll { it && it != home(p, set) && !(set == 'test' && it == p.path + '#test') }.unique()
         [level: JavaVersion.toVersion(c.jvmTarget.get().target).majorVersion as int, args: args, module: c.moduleName.get(), plugins: plugins.findAll { !it.contains('kotlin-scripting') }, options: options, friends: friends,
-         kotlin_dirs: dirs(((p.kotlin.sourceSets[set].kotlin.srcDirs as List) + made(p, set)).unique())] + split(t.libraries.files, home(p, set), set, true)
+         call: parts ? parts.call : [], jdk: parts ? parts.jdk : '',
+         kotlin_dirs: dirs(parts ? parts.dirs : ((p.kotlin.sourceSets[set].kotlin.srcDirs as List) + made(p, set)).unique())] + split(t.libraries.files, home(p, set), set, true)
     }
 
     Map test(Project p, Task t) {
@@ -565,6 +610,8 @@ class Export {
         need(t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
         def ss = tested(p, t)
         need(ss != null && ss.name != 'main', 'test classes')
+        // Kotlin's plugin puts the target behind the name of each test.
+        if (ss instanceof Side && t.targetName) tags << "suffix\t+[$t.targetName]".toString()
         def roots = foreigners(p, ss).collect { it.path }
         need(!(home(p, ss.name) in foreign), 'classes compiled by Gradle')
         need(t.reports.junitXml.outputLocation.get().asFile == new File(p.layout.buildDirectory.get().asFile, "test-results/$t.name"), 'report folder')
@@ -734,8 +781,8 @@ class Export {
         copies(t)
         def dir = new File(p.layout.buildDirectory.get().asFile, 'libs')
         need(t.archiveFile.get().asFile.parentFile == dir, 'jar folder')
-        need(!mixed(p, p.sourceSets[set]), 'classes of another language')
-        need(t.source.files.every { f -> slashes(f.path).endsWith("/tmp/$t.name/MANIFEST.MF") || p.sourceSets[set].output.files.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
+        need(!mixed(p, setOf(p) { it.name == set }), 'classes of another language')
+        need(t.source.files.every { f -> slashes(f.path).endsWith("/tmp/$t.name/MANIFEST.MF") || setOf(p) { it.name == set }.output.files.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
         [file: t.archiveFileName.get(), attributes: attributes(t)]
     }
 
@@ -765,11 +812,12 @@ class Export {
         // KSP adds its own folder.
         def made = p.plugins.hasPlugin('com.google.devtools.ksp') ? [new File(p.layout.buildDirectory.get().asFile, "generated/ksp/$set/resources")] : []
         copies(t, made.size())
-        def d = p.sourceSets[set].resources
-        need(t.source.files.every { f -> (d.srcDirs + made).any { f.path.startsWith(it.path + File.separator) } }, 'resources from elsewhere')
-        need(t.destinationDir == new File(p.layout.buildDirectory.get().asFile, "resources/$set"), 'output folder')
-        need(d.includes.isEmpty() && d.excludes.isEmpty(), 'resource patterns')
-        [dirs: dirs(d.srcDirs + made)]
+        def side = multi(p) ? setOf(p) { it.name == set } : null
+        def all = side ? side.of.allKotlinSourceSets*.resources : [p.sourceSets[set].resources], from = all.collectMany { it.srcDirs }
+        need(t.source.files.every { f -> (from + made).any { f.path.startsWith(it.path + File.separator) } }, 'resources from elsewhere')
+        need(t.destinationDir == new File(p.layout.buildDirectory.get().asFile, side ? "processedResources/$side.place" : "resources/$set"), 'output folder')
+        need(all.every { it.includes.isEmpty() && it.excludes.isEmpty() }, 'resource patterns')
+        [dirs: dirs(from + made)]
     }
 
     /** Whether a task is the one of a source set that processors have: `kaptKotlin`, `kaptTestKotlin`. */
@@ -791,7 +839,11 @@ class Export {
             def first = t instanceof Test || t.name == 'bootRun'
             plain(t, first)
             if (first && prepared(t)) e.first = true
-            if (t instanceof Delete && t.name == 'clean') { need(t.targetFiles.files == ([p.layout.buildDirectory.get().asFile] as Set), 'clean'); e.kind = 'clean' }
+            if (multi(p) && t instanceof JavaCompile) {
+                parts(t.source, { need(false, 'Java in a Multiplatform module') }, { root, patterns -> need(!root.exists(), 'Java in a Multiplatform module'); vacant << root.path })
+                e.kind = 'group'
+            }
+            else if (t instanceof Delete && t.name == 'clean') { need(t.targetFiles.files == ([p.layout.buildDirectory.get().asFile] as Set), 'clean'); e.kind = 'clean' }
             else if (t instanceof JavaCompile && t.name == 'compileJava') { e.data = javac(p, t, 'main'); e.kind = 'compileJava' }
             else if (t instanceof JavaCompile && t.name == 'compileTestJava' && !(p.path in shared)) { e.data = javac(p, t, 'test'); e.kind = 'compileTestJava' }
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileKotlin') { e.data = kotlinc(p, t, 'main'); e.kind = 'compileKotlin' }
@@ -901,7 +953,13 @@ class Export {
     void owners(Gradle gradle) {
         def all = gradle.rootProject.allprojects
         all.each { p ->
-            if (!p.plugins.hasPlugin('java-base')) return
+            if (multi(p)) sets(p).each { side ->
+                def at = p.path + '#' + side.name
+                (side.output.classesDirs.files + side.output.resourcesDir).each { outputs[it] = at }
+                def j = side.jarTaskName in p.tasks.names ? p.tasks.getByName(side.jarTaskName) : null
+                if (j instanceof Jar && j.enabled) outputs[j.archiveFile.get().asFile] = at
+            }
+            if (multi(p) || !p.plugins.hasPlugin('java-base')) return
             def b = p.layout.buildDirectory.get().asFile
             p.sourceSets.each { ss ->
                 def at = ss.name == 'main' ? p.path : p.path + '#' + ss.name
@@ -1031,7 +1089,7 @@ class Export {
             tasks.add(tasks.indexOf(e) + 1, [id: id, project: e.project, kind: 'other', why: 'doLast', data: [dirs: [results]], inputs: [results], outputs: ([results] + e.data.outputs + t.outputs.files.files.findAll { !(it in [t.binaryResultsDirectory.get().asFile, t.reports.html.outputLocation.get().asFile]) }.collect { it.path }).unique(), after: [e.id], closes: listeners(t, 'testListener') != null ? [e.id] : []])
         }
         def modules = all.collectMany { p ->
-            def boot = p.plugins.findPlugin('org.springframework.boot'), kotlin = p.plugins.findPlugin('org.jetbrains.kotlin.jvm')
+            def boot = p.plugins.findPlugin('org.springframework.boot'), kotlin = p.plugins.findPlugin('org.jetbrains.kotlin.jvm') ?: p.plugins.findPlugin('org.jetbrains.kotlin.multiplatform')
             def own = p.tasks.findByName('jar')
             def m = [jar: own ? own.archiveFileName.get() : '', path: p.path, dir: p.projectDir.path, name: p.name, version: p.version.toString(), group: p.group.toString(), build: p.layout.buildDirectory.get().asFile.path,
                      boot: boot ? bootVersion(p) : '', kotlin: '', compiler: []]
@@ -1041,12 +1099,12 @@ class Export {
                 def c = p.configurations.findByName('kotlinBuildToolsApiClasspath')
                 m.compiler = c ? c.files.collect { it.path } : []
             }
-            def sets = p.plugins.hasPlugin('java-base') ? p.sourceSets.collect { it.name }.findAll { home(p, it) != p.path } : []
-            [m] + sets.collect { m + [path: home(p, it), set: it, boot: '', jar: '#' + it + '.jar'] }
+            [m] + sets(p).findAll { home(p, it.name) != p.path }.collect { m + [path: home(p, it.name), set: it.name, place: it instanceof Side ? it.place : '', boot: '', jar: '#' + it.name + '.jar'] }
         }
         def files = watched(gradle)
         // Whoever runs detekt.
         graph.findAll { it.class.name.startsWith('io.gitlab.arturbosch.detekt.Detekt_') }*.project.unique().collectMany { absent(it) }.unique().each { files << [path: it, size: 0, hash: ''] }
+        vacant.each { files << [path: it, size: 0, hash: ''] }
         def text = scripts(files)
         versioned(all, files, text)
         tasks.each { e ->
