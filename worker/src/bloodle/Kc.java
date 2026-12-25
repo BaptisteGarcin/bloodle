@@ -28,6 +28,8 @@ final class Kc {
     private static final Map<Program, Deque<Server>> IDLE = new ConcurrentHashMap<>();
     private static final Pattern COMPILER = Pattern.compile("kotlin-compiler(?:-embeddable)?-(\\d+)\\.(\\d+)[^/\\\\]*\\.jar$");
     private static final Pattern ANSWER = Pattern.compile("^\\{\"code\":(\\d+),\"out\":\"");
+    /** Plugins kc has itself, and which do nothing without the options that follow. */
+    private static final List<String> OWN = List.of("allopen", "noarg", "sam-with-receiver", "assignment");
     /** What the official compiler's plugins need beside them, and the plugin that only compiles scripts. */
     private static final List<String> HARMLESS = List.of("kotlin-stdlib", "kotlin-scripting", "kotlin-script-runtime", "kotlinx-coroutines", "annotations-");
 
@@ -112,7 +114,7 @@ final class Kc {
                 for (String jar : o.substring(o.indexOf('=') + 1).split(",")) {
                     String name = new File(jar).getName();
                     if (name.contains("serialization-compiler-plugin")) { if (!args.contains("-serialization")) args.add("-serialization"); }
-                    else if (!name.contains("allopen-compiler-plugin") && !name.contains("noarg-compiler-plugin") && HARMLESS.stream().noneMatch(name::startsWith))
+                    else if (OWN.stream().noneMatch(p -> name.contains(p + "-compiler-plugin")) && HARMLESS.stream().noneMatch(name::startsWith))
                         return "it has no plugin like " + name;
                 }
             } else {

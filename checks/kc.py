@@ -49,5 +49,21 @@ p=os.path.join(S,'kc-multi'); shutil.rmtree(p,ignore_errors=True); shutil.copytr
 edit('2.2.20','2.4.21',p+'/build.gradle.kts'); code,out,_=run(p,'test'); caches=glob.glob(p+'/*/build/bloodle/kotlin-*-cache')
 say(code==0 and not caches,'several modules, with Java between them, compile with kc and pass their tests',out)
 
+p=make('kc-plugins',{'settings.gradle.kts':'rootProject.name = "plugins"\n','build.gradle.kts':"""plugins { kotlin("jvm") version "2.4.21"; kotlin("plugin.sam.with.receiver") version "2.4.21"; kotlin("plugin.assignment") version "2.4.21" }
+repositories { mavenCentral() }
+kotlin { jvmToolchain(21) }
+samWithReceiver { annotation("p.Receives") }
+assignment { annotation("p.Assigned") }
+""",'src/main/java/p/Receives.java':'package p;\npublic @interface Receives { }\n','src/main/java/p/Assigned.java':'package p;\npublic @interface Assigned { }\n',
+ 'src/main/java/p/Act.java':'package p;\n@Receives public interface Act { int on(String s); }\n',
+ 'src/main/kotlin/p/Main.kt':'package p\n@Assigned class Prop { var now = ""; fun assign(s: String) { now = s } }\nclass Holder { val prop = Prop() }\nfun main() { val h = Holder(); h.prop = "four"; println("n=" + Act { length }.on(h.prop.now)) }\n'})
+e=dict(os.environ,BLOODLE_HOME=os.path.join(S,'kc-home')); shutil.copytree(H+'/fixtures/multi/gradle/wrapper',p+'/gradle/wrapper'); shutil.copy(host.gradlew(H+'/fixtures/multi'),p)
+# Gradle describes this build first: bloodle does not know these plugins by their names.
+r=subprocess.run([B,'classes'],cwd=p,env=e,capture_output=True,text=True,encoding='utf-8',errors='replace'); say(r.returncode==0,'sam-with-receiver and assignment, first in Gradle',r.stdout+r.stderr)
+edit('"n="','"m="',p+'/src/main/kotlin/p/Main.kt'); code,out,_=run(p,'classes')
+say(code==0 and by_kc(p) and 'official' not in out,'then compiled with kc',out)
+r=subprocess.run([shutil.which('java'),'-cp',os.pathsep.join([p+'/build/classes/kotlin/main',p+'/build/classes/java/main',*glob.glob(os.path.expanduser('~/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.4.21/*/kotlin-stdlib-2.4.21.jar'))]),'p.MainKt'],capture_output=True,text=True)
+say(r.stdout.strip()=='m=4','and does what it says',out+r.stdout+r.stderr)
+
 subprocess.run([B,'--stop'],env=dict(os.environ,BLOODLE_HOME=os.path.join(S,'kc-home')),capture_output=True)
 sys.exit(1 if bad else 0)
