@@ -136,7 +136,7 @@ on changes, and at least once a day.
   KSP processor may be a module of the same build.
 - kapt (Kotlin 2.x, JDK 17 or later) runs in bloodle too, with the project's own Kotlin and processors: stubs, processors, then the
   compiles. The processors run again only if stubs, Java sources, options or what the classpath shows changed, always over the
-  whole module; a failure there goes to Gradle. Computed processor options, processor statistics and kapt in a JVM with its own arguments leave the build to Gradle.
+  whole module; a failure there goes to Gradle. Processor statistics and kapt in a JVM with its own arguments leave the build to Gradle.
 - `test`, other `Test` tasks on the same classes, and `bootRun` may have JVM arguments, environment variables, JUnit tags and
   `doFirst` actions. When they only set properties, variables or arguments, bloodle keeps the outcome until the
   build files change, or the files they name (`file(".env").readLines()`). Anything else (writing a file, printing, a value
@@ -147,7 +147,8 @@ on changes, and at least once a day.
   do in Gradle. With `maxParallelForks` tests run in that many JVMs at once, each in Gradle's order, shared out by how long each class took the last time, and in
   fewer when there is little to run. Coverage and `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
   Develocity's test distribution and test selection stay with Gradle.
-- JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit. Its categories, and TestNG, stay with Gradle.
+- JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit and its categories.
+- TestNG 6.9 to 7.x runs in bloodle, with groups, listeners and what to do when a set-up fails. Its suite files, threads and own reports stay with Gradle.
 - With the test-retry plugin, or Develocity's, bloodle tries JUnit Jupiter tests that failed again, in a new JVM, and every try is in the reports.
   Other engines, JUnit 4 and the plugin's own filters leave a build with a failed test to Gradle, which then runs it again. With
   `failOnPassedAfterRetry`, the first failure settles it.

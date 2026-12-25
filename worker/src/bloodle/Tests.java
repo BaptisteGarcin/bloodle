@@ -117,7 +117,7 @@ final class Tests {
         // followed one by one. Nor are the tests of several JVMs, or JUnit 4's own runs. All tests run then.
         List<String> covering = req.all("jvmarg").stream().filter(a -> a.startsWith("-javaagent:") && a.contains("destfile=")).toList();
         boolean whole = !covering.isEmpty() && (covering.size() > 1 || !COVER.matcher(covering.get(0)).matches()
-            || set.every > 0 || set.retries > 0 || req.all("option").contains("main\told")
+            || set.every > 0 || set.retries > 0 || req.all("option").contains("main\told") || req.all("option").contains("main\tng")
             || req.all("classpath").stream().anyMatch(c -> c.endsWith(".jar") && c.replace('\\', '/').contains("/build/libs/")));
         Affected reach = record != null && !whole && (wanted || Files.exists(record)) ? Affected.read(req.get("key"), req.all("classpath"), aot) : null;
         Set<String> settled = req.get("affected", "").equals("yes") && reach != null ? reach.settled(record, reports) : Set.of();
@@ -516,7 +516,7 @@ final class Tests {
         // Each time class data outgrows a threshold that starts at 21 MB, the whole heap is marked: Spring passes it many times. A project's own value wins.
         cmd.add("-XX:MetaspaceSize=256m");
         cmd.addAll(req.all("jvmarg"));
-        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), req.all("option").contains("main\told") ? "bloodle.junit.Old" : "bloodle.junit.TestMain", notes.toString()));
+        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), req.all("option").contains("main\told") ? "bloodle.junit.Old" : req.all("option").contains("main\tng") ? "bloodle.junit.Ng" : "bloodle.junit.TestMain", notes.toString()));
         Map<String, String> env = environment(req);
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });

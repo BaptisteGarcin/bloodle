@@ -21,6 +21,7 @@ fetch org/junit/platform/junit-platform-engine/1.8.2/junit-platform-engine-1.8.2
 fetch org/junit/platform/junit-platform-commons/1.8.2/junit-platform-commons-1.8.2.jar
 fetch org/opentest4j/opentest4j/1.2.0/opentest4j-1.2.0.jar
 fetch junit/junit/4.13.2/junit-4.13.2.jar
+fetch org/testng/testng/7.5.1/testng-7.5.1.jar
 fetch org/apiguardian/apiguardian-api/1.1.2/apiguardian-api-1.1.2.jar
 rm -rf out dist
 mkdir -p dist

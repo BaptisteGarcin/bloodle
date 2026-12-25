@@ -22,6 +22,8 @@ tasks.check { dependsOn(integrationTest) }
 '''
 for kind,add in ('ksp','kspIntegrationTest'),('kapt','kaptIntegrationTest'):
     F,o,n=C[kind]; F=dict(F); s=F['build.gradle.kts']; at=s.index('  '+kind+'('); s=s[:at].replace('dependencies {',SET+'dependencies {')+s[at:].replace(kind+'(','"'+add+'"(',1); F['build.gradle.kts']=s
+    # An option worked out by the build: without it, MapStruct writes the time down.
+    if kind=='kapt': F['build.gradle.kts']+='tasks.withType<org.jetbrains.kotlin.gradle.internal.KaptTask>().configureEach { annotationProcessorOptionProviders.add(listOf(CommandLineArgumentProvider { listOf("-Amapstruct.suppressGeneratorTimestamp=true") })) }\n'
     # `test` has none of its own; the other set has all of it.
     F['src/integrationTest/kotlin/A.kt']=F.pop('src/main/kotlin/A.kt')+'fun seen() = base()\n'; F['src/integrationTest/kotlin/T.kt']=F.pop('src/test/kotlin/T.kt').replace('class T {','class T { @Test fun s() = Assertions.assertEquals(1, seen())\n')
     F['src/main/kotlin/Base.kt']='internal fun base() = 1\n'; C[kind+' sets']=(F,o,n,'src/integrationTest/kotlin/A.kt')

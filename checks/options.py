@@ -1,12 +1,13 @@
 # Test tasks as builds set them up, and Gradle's command line options, against Gradle: several JVMs, patterns, ignored failures, JUnit 4, Java 8,
 # listeners, `doFirst` with `doLast`, tests tried again. Usage: python3 checks/options.py WORKDIR [module...]. Needs a JDK 8 for `eight`, which is left out without one.
-import glob,os,re,shutil,subprocess,sys,time
+import glob,json,os,re,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 import xml.etree.ElementTree as T
 import host
 S=os.path.abspath(sys.argv[1]); H=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); B=host.bloodle(H)
 FIVE="dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.3' }\n"
+NINE="dependencies { testImplementation 'org.testng:testng:7.5.1' }\n"
 FOUR="dependencies { testImplementation 'junit:junit:4.13.2' }\n"
 # The loop keeps bloodle from reading the script by itself.
 HEAD="plugins { id 'java' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\n"
@@ -28,13 +29,20 @@ M={'forks':(HEAD+FIVE+"test { useJUnitPlatform(); maxParallelForks = 3 }\n",{f's
  'retried':(HEAD.replace("id 'java'","id 'java'; id 'org.gradle.test-retry' version '1.6.2'")+FIVE+"test { useJUnitPlatform(); testLogging { events 'passed', 'failed' }; retry { maxRetries = 2; maxFailures = 5 } }\n",{'src/test/java/ATest.java':five('ATest','java.io.File f = new java.io.File("build/seen"); if (f.exists()) f.delete(); else { f.createNewFile(); Assertions.fail("first try"); }',' @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(ints = {1, 2}) void p(int n) throws Exception { java.io.File f = new java.io.File("build/p"); if (n == 1) return; if (f.exists()) f.delete(); else { f.createNewFile(); Assertions.fail("p"); } }')}),
  'retriedold':(HEAD.replace("id 'java'","id 'java'; id 'org.gradle.test-retry' version '1.6.2'")+FOUR+"test { retry { maxRetries = 1 } }\n",{'src/test/java/ATest.java':'import org.junit.*;\npublic class ATest { @Test public void a() { } }\n'}),
  'old':(HEAD+FOUR,OLD),'oldpart':(HEAD+FOUR+"test { include '**/P*Test*' }\n",OLD),
+ 'categories':(HEAD+FOUR+"test { useJUnit { includeCategories 'Slow'; excludeCategories 'Odd' } }\n",{'src/test/java/Slow.java':'public interface Slow { }\n','src/test/java/Slower.java':'public interface Slower extends Slow { }\n','src/test/java/Odd.java':'public interface Odd { }\n',
+  'src/test/java/ATest.java':'import org.junit.*; import org.junit.experimental.categories.*;\npublic class ATest { @Category(Slow.class) @Test public void slow() { } @Category(Slower.class) @Test public void slower() { } @Category({Slow.class, Odd.class}) @Test public void odd() { } @Test public void plain() { } }\n',
+  'src/test/java/BTest.java':'import org.junit.*; import org.junit.experimental.categories.*;\n@Category(Slow.class) public class BTest { @Test public void all() { } @Category(Odd.class) @Test public void but() { } }\n','src/test/java/CTest.java':'public class CTest { @org.junit.Test public void none() { } }\n'}),
+ 'testng':(HEAD+NINE+"test { ignoreFailures = true; useTestNG { excludeGroups 'slow' } }\n",{
+  'src/test/java/ATest.java':'import org.testng.*;\nimport org.testng.annotations.*;\npublic class ATest { @BeforeMethod public void before() { } @Test public void a() { System.out.println("said"); } @Test(groups = "slow") public void slow() { } @DataProvider public Object[][] d() { return new Object[][] {{1, "x"}, {2, null}}; } @Test(dataProvider = "d") public void p(int n, String s) { } @Test(dependsOnMethods = "a") public void after() { } @Test public void skips() { throw new SkipException("no"); } @Test public void fails() { Assert.fail("on purpose"); } @Test(dependsOnMethods = "fails") public void never() { } @Test(enabled = false) public void off() { } }\n',
+  'src/test/java/BTest.java':'import org.testng.*;\nimport org.testng.annotations.*;\n@Test public class BTest extends Base { public void whole() { } }\n','src/test/java/Base.java':'import org.testng.*;\nimport org.testng.annotations.*;\npublic abstract class Base { @Test public void inherited() { } }\n',
+  'src/test/java/CTest.java':'import org.testng.*;\nimport org.testng.annotations.*;\npublic class CTest { @BeforeClass public void broken() { throw new IllegalStateException("set-up"); } @Test public void c() { } }\n'}),
  'eight':(HEAD+FIVE+"java { toolchain { languageVersion = JavaLanguageVersion.of(8) } }\ntest { useJUnitPlatform() }\n",{'src/test/java/ATest.java':five('ATest','Assertions.assertEquals("1.8", System.getProperty("java.specification.version"));')}),
 }
 # What a build prints that both must print.
-SAYS=re.compile(r'^(one |all |after: |\w+ > .* (?:PASSED|SKIPPED|FAILED)|    said so|  Test )')
+SAYS=re.compile(r'^(one |all |after: |\w[\w ]* > .* (?:PASSED|SKIPPED|FAILED)|    said so|  Test )')
 # Tests of these fail once more at the end: what follows them runs once, as in Gradle.
 BREAK=('listened','plugged')
-OK=True
+OK=True; BEGAN=time.time()
 def results(d): return sorted((c.get('classname'),c.get('name').replace('()',''),c.find('failure') is not None,c.find('skipped') is not None) for f in glob.glob(d+'/build/test-results/test/*.xml') for c in T.parse(f).getroot().iter('testcase'))
 def call(w,m,args): 
     d=f'{S}/opt-{w}'; E=dict(os.environ,BLOODLE_HOME=S+'/home'); t=time.perf_counter()
@@ -49,6 +57,9 @@ def step(m,label,args=('@test',),code=0,native=True,same=True):
     for w,(r,_) in got.items():
         if r.returncode!=code: bad.append(f'\n{w}: exit {r.returncode}: {out[w][-1500:]}')
     if native and 'using Gradle' in out['b']: bad.append(out['b'][:300])
+    # Handed to Gradle as a task of its own, which bloodle does not say.
+    for f in glob.glob(f'{S}/home/models/*/*.json') if native else []:
+        bad+=[f"Gradle runs the tests: {t['why']}" for t in json.load(open(f))['tasks'] if t['id']==f':{m}:test' and t['kind']!='test' and os.path.getmtime(f)>BEGAN]
     if same:
         x,y=results(f'{S}/opt-g/{m}'),results(f'{S}/opt-b/{m}')
         if x!=y or not x: bad.append(f'\ntests only in Gradle {[i for i in x if i not in y]} only in bloodle {[i for i in y if i not in x]} of {len(x)}')
@@ -73,6 +84,8 @@ def main():
         step(m,'first build',native=False); edit(m,n); step(m,'after an edit'); step(m,'nothing to do',same=False)
     m=todo[0]
     for label,args in (('--rerun',('@test','--rerun')),('--info',('@test','--info','-Dorg.gradle.caching=false')),('--dry-run',('@test','-m'))): step(m,label,args,same=label=='--rerun')
+    if 'testng' in todo:
+        step('testng','--tests, a method',('@test','--tests','ATest.p')); step('testng','--tests, a class',('@test','--tests','BTest'))
     for w in 'gb': call(w,m,('@classes','-Dmine=1'))
     out=step(m,'-D, told apart',('@classes','-Dmine=1'),same=False)
     a,b=(re.findall(r':\S+ SKIPPED',(call(w,m,('@test','-m'))[0].stdout)) for w in 'gb')

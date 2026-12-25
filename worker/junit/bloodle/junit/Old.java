@@ -1,10 +1,7 @@
 package bloodle.junit;
 
-import java.io.IOException;
 import java.lang.reflect.*;
-import java.nio.file.*;
 import java.util.*;
-import java.util.stream.*;
 import org.junit.*;
 import org.junit.runner.*;
 import org.junit.runner.manipulation.*;
@@ -15,21 +12,11 @@ public final class Old extends Runner {
     public static void main(String[] args) throws Exception { new Old().serve(args); }
 
     @Override boolean run() throws Exception {
-        List<String> names = new ArrayList<>();
-        for (Path root : roots) {
-            try (Stream<Path> walk = Files.walk(root)) {
-                for (Path f : (Iterable<Path>) walk::iterator) {
-                    String n = root.relativize(f).toString().replace(java.io.File.separatorChar, '.');
-                    if (n.endsWith(".class") && !n.endsWith("-info.class")) names.add(n.substring(0, n.length() - 6));
-                }
-            }
-        }
-        Collections.sort(names);
         RunNotifier notifier = new RunNotifier();
         Listener listener = new Listener();
         notifier.addListener(listener);
         boolean any = false;
-        for (String n : names) {
+        for (String n : names()) {
             if (!takes(n)) continue;
             Class<?> c;
             // Gradle only reads the class file, and does not trip over a helper whose library is not there.
@@ -42,7 +29,9 @@ public final class Old extends Runner {
                 }
                 @Override public String describe() { return "tests asked for"; }
             });
+            if (options.containsKey("category\t+") || options.containsKey("category\t-")) request = request.filterWith(new Categories());
             org.junit.runner.Runner runner = request.getRunner();
+            if (nothing(runner)) continue;
             // What the filter leaves of a class without such a test: an error that says so.
             if (filtered() && runner.getDescription().getChildren().stream().allMatch(d -> "initializationError".equals(d.getMethodName())) && !wants(n) ) continue;
             any = true;
@@ -51,6 +40,40 @@ public final class Old extends Runner {
             runner.run(notifier);
         }
         return any;
+    }
+
+    /** What JUnit makes of a class whose filter leaves nothing. */
+    private static boolean nothing(org.junit.runner.Runner r) {
+        return r instanceof org.junit.internal.runners.ErrorReportingRunner && !r.getDescription().getChildren().isEmpty()
+            && r.getDescription().getChildren().get(0).getTestClass() == Filter.class;
+    }
+
+    /** Gradle's rule: a test has the categories of its method and of its class, and those they extend. */
+    private final class Categories extends Filter {
+        private final List<Class<?>> with = load("category\t+"), without = load("category\t-");
+
+        private List<Class<?>> load(String kind) {
+            List<Class<?>> all = new ArrayList<>();
+            for (String n : options.getOrDefault(kind, Collections.emptyList()))
+                try { all.add(Class.forName(n, false, ClassLoader.getSystemClassLoader())); } catch (ClassNotFoundException e) { throw new IllegalArgumentException("Can't load category class [" + n + "].", e); }
+            return all;
+        }
+
+        @Override public boolean shouldRun(Description d) {
+            if (!d.isTest()) return d.getChildren().stream().anyMatch(this::shouldRun);
+            Set<Class<?>> own = new HashSet<>();
+            org.junit.experimental.categories.Category here = d.getAnnotation(org.junit.experimental.categories.Category.class);
+            if (here != null) Collections.addAll(own, here.value());
+            if (d.getTestClass() != null) {
+                org.junit.experimental.categories.Category above = d.getTestClass().getAnnotation(org.junit.experimental.categories.Category.class);
+                if (above != null) Collections.addAll(own, above.value());
+            }
+            return (with.isEmpty() || any(with, own)) && !any(without, own);
+        }
+
+        private boolean any(List<Class<?>> wanted, Set<Class<?>> own) { return own.stream().anyMatch(o -> wanted.stream().anyMatch(w -> w.isAssignableFrom(o))); }
+
+        @Override public String describe() { return "categories"; }
     }
 
     /** `test[0]`, one case of a parameterized test, goes by the name of the method too. */

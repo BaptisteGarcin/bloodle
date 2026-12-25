@@ -485,7 +485,11 @@ class Export {
             need(!path.modules.any { m -> def q = p.rootProject.project(m.replaceAll(/(?<=.)#.*/, '')); q.plugins.hasPlugin('java-base') && q.sourceSets.main.resources.srcDirs.any { new File(it, 'META-INF/services/javax.annotation.processing.Processor').exists() } }, 'a processor on the compile classpath')
         }
         t.annotationProcessorFqNames.get().each { call << 'processor:' + it }
-        need(t.annotationProcessorOptionProviders.every { it.empty } && !(t.hasProperty('annotationProcessorOptionsProviders') && t.annotationProcessorOptionsProviders.get()), 'computed processor options')
+        // Lists of them in some versions of Kotlin.
+        (t.annotationProcessorOptionProviders + (t.hasProperty('annotationProcessorOptionsProviders') ? t.annotationProcessorOptionsProviders.get() : [])).flatten().each { a ->
+            need(a instanceof org.gradle.process.CommandLineArgumentProvider, 'computed processor options')
+            a.asArguments().each { need(it.startsWith('-A'), 'computed processor options'); call << 'option:' + it.substring(2) + (it.contains('=') ? '' : '=') }
+        }
         t.kaptPluginOptions.get().each { cfg -> cfg.allOptions().each { id, list -> list.each { call << "option:${it.key}=${it.value}".toString() } } }
         t.javacOptions.get().each { k, v -> call << "javac:$k=$v".toString() }
         need(!call.any { it.contains('\n') || it.contains('\r') }, 'line breaks in options')
@@ -522,10 +526,13 @@ class Export {
     Map test(Project p, Task t) {
         always(t)
         def o = t.options, old = t.testFramework.class.name ==~ /.*\.JUnitTestFramework(_Decorated)?/
-        need(old || t.testFramework.class.name.contains('JUnitPlatform'), 'TestNG')
-        if (old) need(!o.includeCategories && !o.excludeCategories, 'JUnit categories')
+        def ng = t.testFramework.class.name ==~ /.*\.TestNGTestFramework(_Decorated)?/
+        need(old || ng || t.testFramework.class.name.contains('JUnitPlatform'), 'a test framework')
+        if (ng) need(!o.parallel && !o.useDefaultListeners && !o.suiteXmlFiles && !o.suiteXmlBuilder && !(o.hasProperty('threadPoolFactoryClass') && o.threadPoolFactoryClass) && (!o.hasProperty('suiteThreadPoolSize') || (o.suiteThreadPoolSize instanceof Provider ? o.suiteThreadPoolSize.getOrElse(1) : o.suiteThreadPoolSize) in [null, 1]), "TestNG's threads, suites or reports")
         need(!t.hasProperty('dryRun') || !t.dryRun.getOrElse(false), 'a dry run')
-        def tags = old ? ['main\told'] : o.includeTags.collect { 'tag\t+' + it } + o.excludeTags.collect { 'tag\t-' + it } + o.includeEngines.collect { 'engine\t+' + it } + o.excludeEngines.collect { 'engine\t-' + it }
+        def tags = old ? ['main\told'] + o.includeCategories.collect { 'category\t+' + it } + o.excludeCategories.collect { 'category\t-' + it }
+            : ng ? ['main\tng', "ng\t+policy=$o.configFailurePolicy".toString(), "ng\t+ordered=$o.preserveOrder".toString(), "ng\t+grouped=$o.groupByInstances".toString()] + o.listeners.collect { 'ng\t+listener=' + it } + o.includeGroups.collect { 'group\t+' + it } + o.excludeGroups.collect { 'group\t-' + it }
+            : o.includeTags.collect { 'tag\t+' + it } + o.excludeTags.collect { 'tag\t-' + it } + o.includeEngines.collect { 'engine\t+' + it } + o.excludeEngines.collect { 'engine\t-' + it }
         t.includes.each { tags << 'file\t+' + it }
         t.excludes.each { tags << 'file\t-' + it }
         t.filter.includePatterns.each { tags << 'name\t+' + it }
@@ -553,6 +560,7 @@ class Export {
         need(t.reports.junitXml.outputLocation.get().asFile == new File(p.layout.buildDirectory.get().asFile, "test-results/$t.name"), 'report folder')
         def path = loose ? split(t.classpath.files, null, 'main', true) : split(t.classpath.files, home(p, ss.name), ss.name, true)
         if (old) need(path.jars.any { it =~ /[\/\\]junit-(dep-)?4\.\d+[^\/\\]*\.jar$/ }, 'no JUnit 4')
+        else if (ng) need(path.jars.any { it =~ /[\/\\]testng-(6\.(9|1\d)|7)\.[^\/\\]*\.jar$/ }, 'an old TestNG')
         else if (!path.jars.any { it =~ /junit-platform-launcher-[^\/]*$/ }) {
             // Gradle would take it from its own installation.
             def engine = path.jars.findResult { def m = it =~ /junit-platform-engine-([^\/]*)\.jar$/; m ? m[0][1] : null }

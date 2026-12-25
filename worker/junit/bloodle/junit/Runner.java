@@ -4,7 +4,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
+import java.util.stream.*;
 
 /** What every test JVM does, whatever runs its tests: takes its orders, keeps what tests print, and writes one XML report per class. In Java 8. */
 abstract class Runner {
@@ -89,6 +89,9 @@ abstract class Runner {
 
     private boolean logs(String what) { return options.getOrDefault("log\t+", Collections.emptyList()).contains(what); }
 
+    /** What Gradle prints before the name of a class. */
+    String above() { return ""; }
+
     private static String brief(String type) { return type.substring(type.lastIndexOf('.') + 1); }
 
     /** What is printed from now on is this class's. */
@@ -100,7 +103,7 @@ abstract class Runner {
 
     void begin(String type, String name) {
         now(type);
-        if (logs("started")) say(Arrays.asList("", brief(type) + " > " + name + " STARTED"));
+        if (logs("started")) say(Arrays.asList("", above() + brief(type) + " > " + name + " STARTED"));
     }
 
     /** What came of a test. `shown`: its name when printed. `state` as in `Page`; `id` names it for another try, and is empty if there is no way to. */
@@ -114,7 +117,7 @@ abstract class Runner {
             if (failed) failures++;
         }
         if (!failed && !logs(state)) return;
-        List<String> lines = new ArrayList<>(Arrays.asList("", brief(type) + " > " + shown + " " + state.toUpperCase(Locale.ROOT)));
+        List<String> lines = new ArrayList<>(Arrays.asList("", above() + brief(type) + " > " + shown + " " + state.toUpperCase(Locale.ROOT)));
         if (failed && t != null && logs("full")) for (String l : trace.toString().split("\r?\n")) lines.add("    " + l);
         else if (failed && t != null) {
             for (String l : String.valueOf(t).split("\r?\n")) lines.add("    " + l);
@@ -181,6 +184,21 @@ abstract class Runner {
         only.addAll(more);
         rest = false;
         return !more.isEmpty();
+    }
+
+    /** Every class in the test folders, in order. */
+    List<String> names() throws IOException {
+        List<String> names = new ArrayList<>();
+        for (Path root : roots) {
+            try (Stream<Path> walk = Files.walk(root)) {
+                for (Path f : (Iterable<Path>) walk::iterator) {
+                    String n = root.relativize(f).toString().replace(java.io.File.separatorChar, '.');
+                    if (n.endsWith(".class") && !n.endsWith("-info.class")) names.add(n.substring(0, n.length() - 6));
+                }
+            }
+        }
+        Collections.sort(names);
+        return names;
     }
 
     /** Whether this JVM is to look for tests in a class. */
