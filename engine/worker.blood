@@ -17,7 +17,8 @@ fn Request.add(mut r: Request, key: str, value: str) {
 fn Request.add_all(mut r: Request, key: str, values: Vec<str>) { for v in values { r.add(key, v) } }
 
 /// `heap`: megabytes the worker may use.
-pub struct Tools { home: str, lib: str, jdk: str, heap: u64 }
+/// `light`: another program compiles Kotlin.
+pub struct Tools { home: str, lib: str, jdk: str, heap: u64, light: bool = false }
 
 fn Tools.socket(t: Tools) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let id = "${t.jdk} ${t.heap}"
@@ -136,7 +137,10 @@ fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { s
     // G1 gives memory back between builds. Pauses may be long, as nobody waits on one, and marking in the background
     // only takes time from the compiler: what it would find is dead anyway.
     // On a GraalVM, the classic compiler warms the Kotlin compiler up a third faster than Graal.
-    for a in ["-Xmx${t.heap}m", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=1000", "-XX:G1NewSizePercent=30", "-XX:-G1UseAdaptiveIHOP", "-XX:InitiatingHeapOccupancyPercent=90", "-XX:-UseJVMCICompiler", "-Dfile.encoding=UTF-8"] { cmd.args.push(a.clone()) }
+    for a in ["-Xmx${t.heap}m", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=1000", "-XX:-G1UseAdaptiveIHOP", "-XX:InitiatingHeapOccupancyPercent=90", "-XX:-UseJVMCICompiler", "-Dfile.encoding=UTF-8"] { cmd.args.push(a.clone()) }
+    // The Kotlin compiler wants room at once. Without it, the heap may start small and grow if it has to.
+    let room: Vec<str> = if t.light { ["-Xms32m", "-XX:G1NewSizePercent=5"] } else { ["-XX:G1NewSizePercent=30"] }
+    for a in room { cmd.args.push(a.clone()) }
     // Kapt works on the inside of the Java compiler.
     for p in ["api", "code", "comp", "file", "jvm", "main", "model", "parser", "processing", "tree", "util"] { cmd.args.push("--add-opens=jdk.compiler/com.sun.tools.javac.$p=ALL-UNNAMED") }
     cmd.args.push("-cp")

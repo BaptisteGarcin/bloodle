@@ -147,7 +147,10 @@ final class Kc {
         Server s = idle.pollFirst();
         if (s == null || !s.process.isAlive()) {
             // Two class paths, a module's and its tests', stay in memory.
-            Process p = new ProcessBuilder(kc.path, "-serve", "-libraries", "2").redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            ProcessBuilder b = new ProcessBuilder(kc.path, "-serve", "-libraries", "2").redirectError(ProcessBuilder.Redirect.DISCARD);
+            // Go lets garbage double the memory in use. Half that costs little time.
+            b.environment().putIfAbsent("GOGC", "50");
+            Process p = b.start();
             s = new Server(p, new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8)), new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8));
         }
         boolean good = false;

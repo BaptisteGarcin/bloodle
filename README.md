@@ -173,9 +173,10 @@ On Windows, where Blood has no Unix sockets, the worker listens on a port of `12
 Kotlin compiler written in Go, to which `plugin.spring` and `plugin.jpa` were added. Build it with `go build ./cmd/kc`. It is for Kotlin 2.4
 and 2.5. Whatever it refuses, other Kotlin versions and other compiler plugins go to the official compiler, and bloodle says so.
 
-It compiles a whole module each time. On a busy Mac, with 300 Kotlin files in a module, the first build took 2 to 3 s instead
-of 20 s, but a one-line edit 0.5 s instead of 0.3 s, with about as much memory. So it suits builds from scratch and small
-modules. It was only tried with bloodle on macOS so far.
+It compiles a whole module each time. On a busy Mac, with 300 Kotlin files, the first build took 2 s instead of 17 to 20 s,
+but a one-line edit 0.5 s instead of 0.3 s. The highest memory was about 520 MB instead of 840 MB. So it suits builds from
+scratch, small modules and small machines. It was only tried with bloodle on macOS so far; kc itself passes its Spring and JPA test on
+Linux and Windows.
 
 ## Checks
 
