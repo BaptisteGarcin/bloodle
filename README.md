@@ -151,7 +151,7 @@ on changes, and at least once a day.
   Other engines, JUnit 4 and the plugin's own filters leave a build with a failed test to Gradle, which then runs it again. With
   `failOnPassedAfterRetry`, the first failure settles it.
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
-  like `main` and `test`. One with unusual compiler options, or in another language, stays with Gradle.
+  like `main` and `test`, with kapt and KSP 2 if they use them. One with unusual compiler options, or in another language, stays with Gradle.
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo.
 - ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files. If it
   finds nothing, the task is done. If it finds anything, the real task runs in Gradle and has the last word. Sonar stays
@@ -166,8 +166,7 @@ on changes, and at least once a day.
   of each module afterwards still compiles that module in full. Meanwhile bloodle warms up its compilers and gets a JVM
   ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
 
-Always Gradle, whole build: KSP 1, Android modules, Kotlin Multiplatform, kapt or KSP in a source set other than
-`main` and `test`, and tasks that fail when run apart. In an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
+Always Gradle, whole build: KSP 1, Android modules, Kotlin Multiplatform, and tasks that fail when run apart. In an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
 
 ## Spring Boot
 

@@ -62,7 +62,7 @@ fn has_kapt(p: Plan) -> bool { p.kapt && p.java_main.len() + p.kotlin_main.len()
 /// What goes into a module's jar, in order.
 fn output_dirs(p: Plan) -> Vec<str> {
     let out: Vec<str> = [classes_dir(p, "java", own_set(p)), classes_dir(p, "kotlin", own_set(p))]
-    if p.kapt { out.push(kapt_dir(p, "main")) }
+    if p.kapt { out.push(kapt_dir(p, own_set(p))) }
     out.push("${p.build_dir}/resources/${own_set(p)}")
     out
 }
@@ -76,7 +76,7 @@ fn main_dirs(p: Plan) -> Vec<str> {
     let out: Vec<str> = []
     if p.java_main.len() > 0 { out.push(classes_dir(p, "java", own_set(p))) }
     if p.kotlin_main.len() > 0 { out.push(classes_dir(p, "kotlin", own_set(p))) }
-    if has_kapt(p) { out.push(kapt_dir(p, "main")) }
+    if has_kapt(p) { out.push(kapt_dir(p, own_set(p))) }
     out
 }
 
@@ -308,7 +308,7 @@ fn start_ksp(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> St
     if sources.len() == 0 { return .Done(.NoSource) }
     let cp = compile_classpath(plans, t.module, for_test)?
     let key = "ksp ${std.text.join(t.ksp.sets, " ")} ${std.text.join(t.ksp.tool, " ")} ${processors_key(plans, t.ksp.processors)?}"
-    let prep = prepare(p, if for_test { "ksp-test" } else { "ksp-main" }, key, cp.hash, sources, o)?
+    let prep = prepare(p, if for_test { "ksp-test" } else { "ksp-${own_set(p)}" }, key, cp.hash, sources, o)?
     // Finding nothing to generate is a result too.
     let nothing = !o.rerun && prep.old.outputs.len() == 0 && prep.old.key == prep.state.key && prep.old.classpath == prep.state.classpath && prep.old.inputs.len() > 0 && same_inputs(prep.old.inputs, prep.state.inputs)
     if prep.fresh || nothing { return .Done(.UpToDate) }
@@ -340,7 +340,7 @@ fn within(path: str, dirs: Vec<str>) -> bool {
 fn start_stubs(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, root: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let p = plans[t.module]
     let for_test = t.job == Job.KaptTestStubs
-    let set = if for_test { "test" } else { "main" }
+    let set = if for_test { "test".clone() } else { own_set(p) }
     let dest = "${p.build_dir}/tmp/kapt3/incrementalData/$set"
     let file = "${p.build_dir}/bloodle/kapt-stubs-$set.state"
     // What processors make is not there for them to see.
@@ -358,7 +358,9 @@ fn start_stubs(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, root
     let cp = compile_classpath(plans, t.module, for_test)?
     let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", if p.level == 8 { "1.8" } else { "${p.level}" }, "-module-name", if for_test { p.kotlin_test_name.clone() } else { p.kotlin_name.clone() }, "-d", dest.clone()]
     for a in t.ksp.sets { args.push(a.clone()) }
-    if for_test { args.push("-Xfriend-paths=${std.text.join(main_dirs(p), ",")}") }
+    let friends: Vec<str> = if for_test { main_dirs(p) } else { [] }
+    for m in if for_test { p.test_friends.clone() } else { p.friends.clone() } { for d in main_dirs(plans[m]) { if !friends.contains(d) { friends.push(d.clone()) } } }
+    if for_test || friends.len() > 0 { args.push("-Xfriend-paths=${std.text.join(friends, ",")}") }
     let sources = kotlin.clone()
     for j in java { sources.push(j.clone()) }
     let prep = prepare(p, "kapt-stubs-$set", "stubs ${p.module.kotlin} ${std.text.join(args, " ")}", cp.hash, sources, o)?
@@ -392,7 +394,7 @@ fn start_stubs(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, root
 fn start_kapt(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let p = plans[t.module]
     let for_test = t.job == Job.KaptTest
-    let set = if for_test { "test" } else { "main" }
+    let set = if for_test { "test".clone() } else { own_set(p) }
     let java: Vec<str> = []
     for f in below_all(t.ksp.sources, ".java")? { if !within(f, t.ksp.outputs) { java.push(f.clone()) } }
     let stubs = "${p.build_dir}/tmp/kapt3/stubs/$set"
@@ -1390,9 +1392,9 @@ fn take_over(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, i: u64, request:
         .KotlinTest => "$own/kotlin-test-cache",
         .JavaMain => "$own/java-${own_set(p)}.classes",
         .JavaTest => "$own/java-test.classes",
-        .KaptStubs => "$own/kapt-stubs-main-cache",
+        .KaptStubs => "$own/kapt-stubs-${own_set(p)}-cache",
         .KaptTestStubs => "$own/kapt-stubs-test-cache",
-        .KaptMain => "$own/kapt-main.abi",
+        .KaptMain => "$own/kapt-${own_set(p)}.abi",
         .KaptTest => "$own/kapt-test.abi",
         _ => "",
     }

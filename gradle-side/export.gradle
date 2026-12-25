@@ -432,9 +432,8 @@ class Export {
 
     Map stubs(Project p, Task t, String set) {
         always(t)
-        need(set == 'main' || home(p, set) == p.path, 'processors for tests that others build on')
         def e = kotlinc(p, t, set, 'tmp/kapt3/incrementalData/'), whole = 'plugin:org.jetbrains.kotlin.kapt3:configuration='
-        def stubs = t.stubsDir.get().asFile, main = p.tasks.getByName(set == 'main' ? 'compileKotlin' : 'compileTestKotlin')
+        def stubs = t.stubsDir.get().asFile, main = p.tasks.getByName(p.sourceSets[set].getCompileTaskName('kotlin'))
         need(stubs == built(p, "tmp/kapt3/stubs/$set"), 'stubs folder')
         // Kapt's settings as Gradle hands them over, in one piece.
         def mine = t.serializedCompilerArguments.findAll { it.startsWith(whole) }
@@ -448,7 +447,7 @@ class Export {
         // Kotlin's own two: there are processors, and sources.
         need(t.onlyIf.specs.findAll { it.description != 'Task is enabled' }.with { it.size() <= 2 && it.every { s -> s.description == 'Task satisfies onlyIf spec' } }, 'a condition')
         need(!t.kaptProcessJvmArgs.get(), 'processors in a JVM of their own')
-        def call = [], out = made(p, set), main = p.tasks.getByName(set == 'main' ? 'compileKotlin' : 'compileTestKotlin'), java = p.sourceSets[set].java.srcDirs as List
+        def call = [], out = made(p, set), main = p.tasks.getByName(p.sourceSets[set].getCompileTaskName('kotlin')), java = p.sourceSets[set].java.srcDirs as List
         need(out == [built(p, "generated/source/kapt/$set"), built(p, "generated/source/kaptKotlin/$set")] && t.classesDir.get().asFile == built(p, "tmp/kapt3/classes/$set") && t.stubsDir.get().asFile == built(p, "tmp/kapt3/stubs/$set"), 'output folders')
         need(!p.extensions.kapt.showProcessorStats, 'processor statistics')
         if (t.verbose.get()) call << 'flag:VERBOSE'
@@ -538,7 +537,7 @@ class Export {
         set + [options: tags, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
     }
 
-    Map ksp(Project p, Task t) {
+    Map ksp(Project p, Task t, String set) {
         def c = t.kspConfig, call = []
         // Files in some versions, Gradle's own folder type in others.
         def path = { it instanceof File ? it.path : it instanceof FileSystemLocation ? it.asFile.path : it }
@@ -549,7 +548,7 @@ class Export {
         put('incrementalLog', false)
         put('mapAnnotationArgumentsInJava', false)
         // The task lists today's files; tomorrow's come from the same folders, minus what KSP itself writes there.
-        def set = t.name == 'kspKotlin' ? 'main' : 'test', own = path(c.outputBaseDir.get()) + File.separator
+        def own = path(c.outputBaseDir.get()) + File.separator
         def roots = { Iterable<File> all -> all.findAll { !it.path.startsWith(own) } }
         def kt = roots(p.kotlin.sourceSets[set].kotlin.srcDirs), jv = roots(p.sourceSets[set].java.srcDirs)
         need(c.sourceRoots.files.every { f -> kt.any { f == it || f.path.startsWith(it.path + File.separator) } }, 'KSP source roots')
@@ -725,6 +724,12 @@ class Export {
         [dirs: dirs(d.srcDirs + made)]
     }
 
+    /** Whether a task is the one of a source set that processors have: `kaptKotlin`, `kaptTestKotlin`. */
+    static boolean named(Task t, Object set, String verb) { t.name == verb + (set.name == 'main' ? '' : set.name.capitalize()) + 'Kotlin' }
+
+    /** Whether a set is a module's tests, and not one that stands on its own. */
+    boolean tests(Project p, Object set) { set.name == 'test' && home(p, 'test') == p.path }
+
     Map describe(Task t) {
         def p = t.project
         def e = [id: t.path, project: p.path, kind: '', why: '', data: [:], inputs: [], outputs: []]
@@ -754,11 +759,11 @@ class Export {
             else if (t.name == 'bootJar') { e.data = bootJar(p, t); e.kind = 'bootJar' }
             else if (t.name == 'bootRun') { e.data = bootRun(p, t); e.kind = 'bootRun' }
             else if (t.name == 'resolveMainClassName') { e.data = [main: t.configuredMainClassName.getOrElse('')]; e.kind = 'resolveMainClassName' }
-            else if (t.name in ['kspKotlin', 'kspTestKotlin'] && type.startsWith('com.google.devtools.ksp.gradle.KspAATask')) { e.data = ksp(p, t); e.kind = t.name }
+            else if (type.startsWith('com.google.devtools.ksp.gradle.KspAATask') && (compiles = setOf(p) { named(t, it, 'ksp') })) { e.data = ksp(p, t, compiles.name); e.kind = tests(p, compiles) ? 'kspTestKotlin' : 'kspKotlin' }
             // Without processors Gradle skips both.
             else if (t.name ==~ /kapt(GenerateStubs)?\w*Kotlin/ && type.startsWith('org.jetbrains.kotlin.gradle.internal.Kapt') && t.kaptClasspath.files.empty) e.kind = 'group'
-            else if (t.name in ['kaptGenerateStubsKotlin', 'kaptGenerateStubsTestKotlin'] && type.startsWith('org.jetbrains.kotlin.gradle.internal.KaptGenerateStubsTask')) { e.data = stubs(p, t, t.name.contains('Test') ? 'test' : 'main'); e.kind = t.name }
-            else if (t.name in ['kaptKotlin', 'kaptTestKotlin'] && type.startsWith('org.jetbrains.kotlin.gradle.internal.KaptWithoutKotlincTask')) { e.data = processed(p, t, t.name.contains('Test') ? 'test' : 'main'); e.kind = t.name }
+            else if (type.startsWith('org.jetbrains.kotlin.gradle.internal.KaptGenerateStubsTask') && (compiles = setOf(p) { named(t, it, 'kaptGenerateStubs') })) { e.data = stubs(p, t, compiles.name); e.kind = tests(p, compiles) ? 'kaptGenerateStubsTestKotlin' : 'kaptGenerateStubsKotlin' }
+            else if (type.startsWith('org.jetbrains.kotlin.gradle.internal.KaptWithoutKotlincTask') && (compiles = setOf(p) { named(t, it, 'kapt') })) { e.data = processed(p, t, compiles.name); e.kind = tests(p, compiles) ? 'kaptTestKotlin' : 'kaptKotlin' }
             else if (t instanceof JacocoReport) { e.data = coverage(t); e.kind = 'coverage' }
             else if (t instanceof org.gradle.testing.jacoco.tasks.JacocoCoverageVerification) { e.data = coverage(t); e.kind = 'coverage' }
             else if (type.startsWith('io.gitlab.arturbosch.detekt.Detekt_')) { e.data = detekt(p, t); e.kind = 'detekt' }
@@ -853,7 +858,7 @@ class Export {
             p.sourceSets.each { ss ->
                 def at = ss.name == 'main' ? p.path : p.path + '#' + ss.name
                 ['classes/java/', 'classes/kotlin/', 'resources/'].each { outputs[new File(b, it + ss.name)] = at }
-                if (ss.name in ['main', 'test']) outputs[new File(b, 'tmp/kapt3/classes/' + ss.name)] = at
+                outputs[new File(b, 'tmp/kapt3/classes/' + ss.name)] = at
                 def j = ss.jarTaskName in p.tasks.names ? p.tasks.getByName(ss.jarTaskName) : null
                 if (j instanceof Jar) outputs[j.archiveFile.get().asFile] = at
             }
