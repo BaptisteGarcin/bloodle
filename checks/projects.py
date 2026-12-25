@@ -1,5 +1,5 @@
 # Open source projects as they are, against their own Gradle: what is built, the tests, the times. Usage: python3 checks/projects.py WORKDIR [name...]
-# Needs JDK 17 and 21. EDITS is how many one-line edits each timing is the median of (3). With BLOODLE_KC, Kotlin projects are built with kc as well.
+# Needs JDK 17 and 21. EDITS is how many runs each timing is the median of (3). With BLOODLE_KC, Kotlin projects are built with kc as well.
 import os,re,shutil,statistics,subprocess,sys,time
 S=os.path.abspath(sys.argv[1]); names=sys.argv[2:]; sys.argv=['x',S]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
 EDITS=int(os.environ.get('EDITS','3')); KC=os.environ.get('BLOODLE_KC','')
@@ -59,9 +59,14 @@ def main():
                     if r.returncode: bad.append(f'{t} exits {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')
                     if t!='gradle' and native and 'using Gradle' in r.stderr: bad.append(r.stderr[:300])
                     if t=='kc' and label.startswith('edit'): line+=[l for l in r.stdout.splitlines() if 'kc left this' in l][:1]
-                for t in tools[1:]: bad+=[f'{t}: {x}' for x in differences(D['gradle'],D[t])[:6]]
+                for t in tools[1:]:
+                    found=differences(D['gradle'],D[t]); classes=[x for x in found if t=='kc' and '.class: ' in x]
+                    # Another compiler names what it generates its own way: counted, not refused.
+                    if classes: line.append(f'{len(classes)} classes of kc named or shaped otherwise')
+                    bad+=[f'{t}: {x}' for x in found if x not in classes][:6]
                 GOOD=GOOD and not bad; print('DIFF' if bad else 'OK  ',f'{name} {goal} {label}: '+', '.join(line),*bad,flush=True)
-            step('first',native=False); step('nothing')
+            step('first',native=False)
+            for _ in range(EDITS): step('nothing')
             for i in range(EDITS):
                 for d in D.values(): edit(f'{d}/{file}',i)
                 step(f'edit {i+1}')

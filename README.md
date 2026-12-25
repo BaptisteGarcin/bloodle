@@ -62,6 +62,33 @@ Physical memory after a full rebuild and five edits, 14 s after the last one. Sa
   and gets 2 GB from then on. Projects share a worker, unless a larger one than the one that runs is needed.
 - A build that needs Gradle, to be described or for a task of its own, also has Gradle's daemon until 2 to 10 minutes after.
 
+## Real projects
+
+Same Mac, JDK 21, warm Gradle daemon, other programs open: medians of three runs. `checks/projects.py` repeats them at fixed
+commits. Tests that need Docker are skipped on both sides.
+
+| Project | Step | Gradle | bloodle |
+|---|---|---|---|
+| spring-petclinic (Spring Boot 4.2.0, Gradle 9.9.3) | nothing to do, `classes` | 0.9 s | 0.02 s |
+| | one line, `classes` | 1.0 s | 0.3 s |
+| | one line, `test` (84 tests) | 19.2 s | 14.9 s |
+| spring-petclinic-kotlin (Spring Boot 4.2.1, Kotlin 2.5.0, Gradle 9.9.4) | nothing to do, `classes` | 1.0 s | 0.01 s |
+| | one line, `classes` | 1.2 s | 0.4 s |
+| | one line, `test` (54 tests) | 9.8 s | 7.2 s |
+| | the same with `BLOODLE_KC` | 9.8 s | 7.3 s |
+| resilience4j-core (Gradle 9.4.1) | nothing to do, `classes` | 0.7 s | 0.01 s |
+| | one line, `classes` | 0.7 s | 0.04 s |
+| | one line, `test` (250 tests) | 17.9 s | 18.9 s |
+
+- The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's,
+  as bloodle then compiles the module in full.
+- spring-petclinic's SBOM, checked resources and ahead-of-time contexts are made by its own Gradle tasks, and only when what they
+  declare changed.
+- resilience4j-core runs its tests in Gradle, as its test-retry plugin asks for, so nothing is gained there.
+- With kc, all 54 tests pass. kc leaves the test sources to the official compiler, as it cannot infer a type in `OwnerControllerTest.kt`, and names a few
+  generated classes otherwise than Kotlin does.
+- reactor-core goes to Gradle whole: error-prone adds an action to `compileJava` that bloodle does not run.
+
 ## What runs natively, and what goes to Gradle
 
 bloodle reads the whole build before running anything. If it meets something it does not fully understand, it says so on
@@ -177,7 +204,7 @@ and 2.5. Whatever it refuses, other Kotlin versions and other compiler plugins g
 
 It compiles a whole module each time. On a busy Mac, with 300 Kotlin files, the first build took 2 s instead of 17 to 20 s,
 but a one-line edit 0.5 s instead of 0.3 s. The highest memory was about 520 MB instead of 840 MB. So it suits builds from
-scratch, small modules and small machines. It was only tried with bloodle on macOS so far; kc itself passes its Spring and JPA test on
+scratch, small modules and small machines. With bloodle, it was only checked on macOS; kc itself passes its Spring and JPA test on
 Linux and Windows.
 
 ## Checks
