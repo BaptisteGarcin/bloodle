@@ -1,0 +1,45 @@
+# Open source projects against their own Gradle, with times. Not on every push: it depends on other people's repositories.
+name: projects
+on:
+  push:
+    branches: [main]
+    paths: [checks/projects.py, .github/workflows/projects.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  projects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [petclinic, petclinic-kotlin, resilience4j]
+    name: ${{ matrix.project }}
+    env:
+      BLOOD_TARGET: x86_64-unknown-linux-musl
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          # The last one is the default.
+          java-version: |
+            17
+            21
+      - run: sudo apt-get update -q && sudo apt-get install -qy clang lld gcc git musl-dev
+      - run: sh ci/blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: |
+          export BLOOD_CC="$PWD/ci/musl-cc.sh"
+          (cd engine && blood pkg fetch)
+          ./build.sh
+      - if: matrix.project == 'petclinic-kotlin'
+        run: |
+          git clone -q --depth 1 https://github.com/BaptisteGarcin/kotlin-compiler-go "$RUNNER_TEMP/kc-src"
+          (cd "$RUNNER_TEMP/kc-src" && git log -1 --format='kc %H' && go build -o "$RUNNER_TEMP/kc" ./cmd/kc)
+          echo "BLOODLE_KC=$RUNNER_TEMP/kc" >> "$GITHUB_ENV"
+      - run: |
+          nproc; free -h | head -2
+          mkdir -p "$RUNNER_TEMP/w"
+          python3 checks/projects.py "$RUNNER_TEMP/w" ${{ matrix.project }}
