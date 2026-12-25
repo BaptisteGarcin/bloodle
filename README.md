@@ -167,7 +167,10 @@ on changes, and at least once a day.
   of each module afterwards still compiles that module in full. Meanwhile bloodle warms up its compilers and gets a JVM
   ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
 
-Always Gradle, whole build: KSP 1, Android modules, Kotlin Multiplatform, and tasks that fail when run apart. In an Android project, plain Kotlin or Java modules still benefit when built by themselves (`:domain:test`).
+Always Gradle, whole build: KSP 1, Android modules, Kotlin Multiplatform, Kotlin 1.x, and tasks that fail when run apart. When nothing
+changed since Gradle ran such a build, bloodle says so in about 0.02 s without starting it: it remembers every file the build's
+tasks declare. It cannot if one of them runs each time, or has a condition written in the project. In an Android project, plain Kotlin or
+Java modules still benefit when built by themselves (`:domain:test`).
 
 ## Spring Boot
 
@@ -247,8 +250,10 @@ On Windows, where Blood has no Unix sockets, the worker listens on a port of `12
 ### A native Kotlin compiler (experimental)
 
 `BLOODLE_KC=/path/to/kc` compiles Kotlin with [this fork of kc](https://github.com/BaptisteGarcin/kotlin-compiler-go), a
-Kotlin compiler written in Go, to which `plugin.spring` and `plugin.jpa` were added. Build it with `go build ./cmd/kc`. It is for Kotlin 2.4
+Kotlin compiler written in Go, to which `plugin.spring`, `plugin.jpa`, sam-with-receiver, assignment, power-assert and lombok were added. Build it with `go build ./cmd/kc`. It is for Kotlin 2.4
 and 2.5. Whatever it refuses, other Kotlin versions and other compiler plugins go to the official compiler, and bloodle says so.
+With power-assert, so do modules that use `@PowerAssert` or builders such as `buildList { }`, where kc gives no message. It cannot tell
+for builders of your own that infer their types: a failed assertion there has no diagram.
 
 It compiles a whole module each time. On a busy Mac, with 300 Kotlin files, the first build took 2 s instead of 17 to 20 s,
 but a one-line edit 0.5 s instead of 0.3 s. The highest memory was about 520 MB instead of 840 MB. So it suits builds from
@@ -273,6 +278,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/kapt.py DIR` * | kapt with Kotlin 2.1 and 2.4: MapStruct, Dagger, Spring Boot |
 | `checks/android.py DIR` * | an Android app beside a plain module; needs `ANDROID_HOME` |
 | `checks/adoption.py DIR` * | sources edited while Gradle is running |
+| `checks/whole.py DIR` * | builds Gradle runs whole, when nothing changed: Multiplatform, KSP 1, Kotlin 1.9; `adoption.py` runs it too |
 | `checks/clean.py DIR` * | `clean` in every order |
 | `checks/house_rules.py DIR` * | all at once: in-build KSP processor, `doFirst`, tags, Mockito, JaCoCo, ktlint; `JAVA_LEVEL=25` for Gradle 9.1 |
 | `checks/lint.py DIR` * | detekt, coverage limits, what tests print; after `spring.py DIR java3` |

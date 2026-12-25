@@ -62,8 +62,32 @@ e=dict(os.environ,BLOODLE_HOME=os.path.join(S,'kc-home')); shutil.copytree(H+'/f
 r=subprocess.run([B,'classes'],cwd=p,env=e,capture_output=True,text=True,encoding='utf-8',errors='replace'); say(r.returncode==0,'sam-with-receiver and assignment, first in Gradle',r.stdout+r.stderr)
 edit('"n="','"m="',p+'/src/main/kotlin/p/Main.kt'); code,out,_=run(p,'classes')
 say(code==0 and by_kc(p) and 'official' not in out,'then compiled with kc',out)
-r=subprocess.run([shutil.which('java'),'-cp',os.pathsep.join([p+'/build/classes/kotlin/main',p+'/build/classes/java/main',*glob.glob(os.path.expanduser('~/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.4.21/*/kotlin-stdlib-2.4.21.jar'))]),'p.MainKt'],capture_output=True,text=True)
+r=subprocess.run([os.path.join(os.environ['JAVA_HOME'],'bin','java'),'-cp',os.pathsep.join([p+'/build/classes/kotlin/main',p+'/build/classes/java/main',*glob.glob(os.path.expanduser('~/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.4.21/*/kotlin-stdlib-2.4.21.jar'))]),'p.MainKt'],capture_output=True,text=True)
 say(r.stdout.strip()=='m=4','and does what it says',out+r.stdout+r.stderr)
+
+MAIN='package p\nfun check(n: Int) { val list = listOf(1, 2); assert(list.size == n) }\nfun main() { try { check(3) } catch (e: AssertionError) { println(e.message) } }\n'
+p=make('kc-assert',{'settings.gradle.kts':'rootProject.name = "asserts"\n','build.gradle.kts':"""plugins { kotlin("jvm") version "2.4.21"; kotlin("plugin.power-assert") version "2.4.21" }
+repositories { mavenCentral() }
+kotlin { jvmToolchain(21) }
+powerAssert { functions = listOf("kotlin.assert"); includedSourceSets = listOf("main") }
+""",'src/main/kotlin/p/Main.kt':MAIN})
+shutil.copytree(H+'/fixtures/multi/gradle/wrapper',p+'/gradle/wrapper'); shutil.copy(host.gradlew(H+'/fixtures/multi'),p)
+def shown(): return subprocess.run([os.path.join(os.environ['JAVA_HOME'],'bin','java'),'-ea','-cp',os.pathsep.join([p+'/build/classes/kotlin/main',*glob.glob(os.path.expanduser('~/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.4.21/*/kotlin-stdlib-2.4.21.jar'))]),'p.MainKt'],capture_output=True,text=True).stdout
+r=subprocess.run([B,'classes'],cwd=p,env=e,capture_output=True,text=True,encoding='utf-8',errors='replace'); theirs=shown(); say(r.returncode==0 and '|' in theirs,'power-assert, first in Gradle',r.stdout+r.stderr+theirs)
+edit('fun main','// more\nfun main',p+'/src/main/kotlin/p/Main.kt'); code,out,_=run(p,'classes'); say(code==0 and by_kc(p) and 'official' not in out and shown()==theirs,'then compiled with kc, with the same message',out+shown())
+edit('// more','fun more() = buildList { assert(add(1)) }',p+'/src/main/kotlin/p/Main.kt'); code,out,_=run(p,'classes'); say(code==0 and not by_kc(p) and 'power-assert here' in out,'what kc leaves without a message keeps the official compiler, and bloodle says so',out)
+
+p=make('kc-lombok',{'settings.gradle.kts':'rootProject.name = "lombok"\n','build.gradle.kts':"""plugins { kotlin("jvm") version "2.4.21"; kotlin("plugin.lombok") version "2.4.21" }
+repositories { mavenCentral() }
+kotlin { jvmToolchain(21) }
+dependencies { compileOnly("org.projectlombok:lombok:1.18.42"); annotationProcessor("org.projectlombok:lombok:1.18.42") }
+""",'src/main/java/p/Cup.java':'package p;\n@lombok.Data @lombok.Builder public class Cup { private int size; private String name; }\n',
+ 'src/main/kotlin/p/Main.kt':'package p\nfun main() { val c = Cup.builder().size(3).name("tea").build(); c.size = c.size + 1; println(c.name + c.size) }\n'})
+shutil.copytree(H+'/fixtures/multi/gradle/wrapper',p+'/gradle/wrapper'); shutil.copy(host.gradlew(H+'/fixtures/multi'),p)
+def told(): return subprocess.run([os.path.join(os.environ['JAVA_HOME'],'bin','java'),'-cp',os.pathsep.join([p+'/build/classes/kotlin/main',p+'/build/classes/java/main',*glob.glob(os.path.expanduser('~/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.4.21/*/kotlin-stdlib-2.4.21.jar'))]),'p.MainKt'],capture_output=True,text=True).stdout.strip()
+r=subprocess.run([B,'classes'],cwd=p,env=e,capture_output=True,text=True,encoding='utf-8',errors='replace'); say(r.returncode==0 and told()=='tea4','lombok, first in Gradle',r.stdout+r.stderr+told())
+edit('+ 1','+ 2',p+'/src/main/kotlin/p/Main.kt'); code,out,_=run(p,'classes'); say(code==0 and by_kc(p) and 'official' not in out and told()=='tea5','then compiled with kc',out+told())
+edit('private int size;','private int size; private int more;',p+'/src/main/java/p/Cup.java'); edit('c.name +','c.more.toString() + c.name +',p+'/src/main/kotlin/p/Main.kt'); code,out,_=run(p,'classes'); say(code==0 and by_kc(p) and told()=='0tea5','a new field in Java is seen',out+told())
 
 subprocess.run([B,'--stop'],env=dict(os.environ,BLOODLE_HOME=os.path.join(S,'kc-home')),capture_output=True)
 sys.exit(1 if bad else 0)

@@ -1,6 +1,6 @@
 # An Android app next to a plain Kotlin module: the app is Gradle's, the module is not. Usage: python3 checks/android.py WORKDIR
 # Needs an Android SDK in ANDROID_HOME (copied first: the Android plugin installs what it misses), and checks/spring.py WORKDIR java3 run before.
-import glob,os,shutil,subprocess,sys,time
+import glob,os,re,shutil,subprocess,sys,time
 sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X
 sdk=X.S+'/android-sdk'
 for part in 'platforms','licenses','build-tools':
@@ -25,7 +25,11 @@ def step(name,args,edit=None,alone=True):
     if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append(L.stderr[:300])
     if X.tests(g)!=X.tests(b) or not X.tests(g) and 'test' in args[0]: bad.append((X.tests(g),X.tests(b)))
     p,q=X.tree(g+'/domain'),X.tree(b+'/domain'); bad+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]
+    # Gradle must have found nothing to do either.
+    if alone and 'app' in args[0] and re.search(r'> Task \S+\n',G.stdout): bad.append('Gradle had work: '+' '.join(re.findall(r'> Task (\S+)\n',G.stdout)))
     if 'assemble' in args[0] and len(glob.glob(b+'/app/build/outputs/apk/debug/*.apk'))!=1: bad.append('no APK')
     print('DIFF' if bad else 'OK  ',f'{name:32}',f'{t1-t:.2f}s/{t2-t1:.2f}s',*bad,flush=True)
 step('plain module, first',[':domain:test'],alone=None); step('plain module, one line',[':domain:test'],('x * 2','2 * x')); step('plain module, again',[':domain:test'],('2 * x','x + x'))
-step('the app',[':app:assembleDebug'],alone=False); step('the app, one line',[':app:assembleDebug'],('x + x','x * 2'),alone=False)
+step('the app',[':app:assembleDebug'],alone=False); step('the app, again',[':app:assembleDebug']); step('the app, one line',[':app:assembleDebug'],('x + x','x * 2'),alone=False); step('the app, again',[':app:assembleDebug'])
+for d in g,b: os.makedirs(d+'/app/src/debug/kotlin'); open(d+'/app/src/debug/kotlin/More.kt','w').write('package com.ex\nclass More\n')
+step('a file in a new folder',[':app:assembleDebug'],alone=False); step('the app, again',[':app:assembleDebug'])

@@ -865,6 +865,66 @@ class Export {
         }
     }
 
+    static String scripts(List<Map> files) { files.findAll { it.hash && it.path ==~ /.*\.(gradle|kts|kt|java|groovy|properties)/ }.collect { new File(it.path).text }.join('\n') }
+
+    /** Adds the current commit to the files a build depends on, if a version comes from there. */
+    static void versioned(Iterable<Project> all, List<Map> files, String text) {
+        // A version nobody wrote down is computed, most likely from the current commit.
+        if (all.any { p -> p.version.toString() != 'unspecified' && !text.contains(p.version.toString()) }) {
+            for (File d = all.first().rootDir; d != null; d = d.parentFile) {
+                def head = new File(d, '.git/HEAD')
+                if (!head.exists()) continue
+                def ref = head.text.trim()
+                ([head] + (ref.startsWith('ref: ') ? [new File(d, '.git/' + ref.substring(5))] : [])).each { if (it.exists()) files << [path: it.path, size: it.length(), hash: sha(it)] }
+                break
+            }
+        }
+    }
+
+    /** Environment variables the scripts may look at. */
+    static List<Map> surroundings(String text) {
+        def words = text.findAll(/[A-Za-z_][A-Za-z0-9_]*/).toSet()
+        def env = System.getenv().findAll { k, v -> k in words || k == 'CI' || k.startsWith('ORG_GRADLE_PROJECT_') }
+        words.findAll { it ==~ /[A-Z][A-Z0-9_]{2,}/ && it.length() < 64 }.collect { [name: it, value: System.getenv(it) ?: ''] } + env.findAll { !(it.key in words) }.collect { [name: it.key, value: it.value] }
+    }
+
+    /** Where a condition was written. */
+    static String origin(Object spec) {
+        for (int i = 0; i < 5; i++) {
+            if (!spec.class.name.startsWith('org.gradle.')) break
+            def f = null
+            for (def c = spec.class; c != null && f == null; c = c.superclass) f = c.declaredFields.find { it.name in ['spec', 'closure', 'delegate'] }
+            if (f == null) break
+            f.accessible = true
+            spec = f.get(spec)
+        }
+        spec.class.name
+    }
+
+    /** What a build bloodle leaves to Gradle reads and writes, and what keeps bloodle from telling if it has anything to do. */
+    final Set<String> reads = new TreeSet<String>(), writes = new TreeSet<String>()
+    String kept
+
+    /** Adds a task to them. Right after it ran, its files are known and Gradle still lets us ask. */
+    void count(Task t) {
+        def from = [] as Set, to = [] as Set, why = null
+        try {
+            if (t.actions.isEmpty() || !t.enabled) return
+            t.onlyIf.specs.each { s -> def by = origin(s); need(['org.gradle.', 'org.jetbrains.kotlin.', 'com.android.', 'com.google.'].any { by.startsWith(it) }, 'has a condition') }
+            // This only looks at how the plugins are set up.
+            if (t.name == 'checkKotlinGradlePluginConfigurationErrors') return
+            need(t.outputs.hasOutput && settles(t), 'runs each time')
+            t.outputs.files.files.each { to << it.path }
+            // Without sources Gradle never looks at the rest, which may not even be there.
+            def files = t.state.noSource ? t.inputs.sourceFiles : t.inputs.files
+            files.files.each { from << it.path }
+            // Folders searched for files: one may appear where there was none.
+            parts(files, { from << it.path }, { root, patterns -> from << root.path + '/**' }, { from << it.path })
+        } catch (Throwable x) { why = "$t.path ${x.message ?: x}".toString() }
+        // Other tasks may be at it too.
+        synchronized (reads) { reads.addAll(from); writes.addAll(to); if (why) kept = why }
+    }
+
     Map run(Gradle gradle, List<Task> graph) {
         def all = gradle.rootProject.allprojects
         owners(gradle)
@@ -926,6 +986,7 @@ class Export {
                      boot: boot ? bootVersion(p) : '', kotlin: '', compiler: []]
             if (kotlin) {
                 m.kotlin = kotlin.pluginVersion
+                need(m.kotlin.startsWith('2.'), "Kotlin $m.kotlin")
                 def c = p.configurations.findByName('kotlinBuildToolsApiClasspath')
                 m.compiler = c ? c.files.collect { it.path } : []
             }
@@ -935,17 +996,8 @@ class Export {
         def files = watched(gradle)
         // Whoever runs detekt.
         graph.findAll { it.class.name.startsWith('io.gitlab.arturbosch.detekt.Detekt_') }*.project.unique().collectMany { absent(it) }.unique().each { files << [path: it, size: 0, hash: ''] }
-        def text = files.findAll { it.hash && it.path ==~ /.*\.(gradle|kts|kt|java|groovy|properties)/ }.collect { new File(it.path).text }.join('\n')
-        // A version nobody wrote down is computed, most likely from the current commit.
-        if (all.any { p -> p.version.toString() != 'unspecified' && !text.contains(p.version.toString()) }) {
-            for (File d = gradle.rootProject.projectDir; d != null; d = d.parentFile) {
-                def head = new File(d, '.git/HEAD')
-                if (!head.exists()) continue
-                def ref = head.text.trim()
-                ([head] + (ref.startsWith('ref: ') ? [new File(d, '.git/' + ref.substring(5))] : [])).each { if (it.exists()) files << [path: it.path, size: it.length(), hash: sha(it)] }
-                break
-            }
-        }
+        def text = scripts(files)
+        versioned(all, files, text)
         tasks.each { e ->
             if (!e.first) return
             def t = graph.find { it.path == e.id }, read = new TreeSet<String>()
@@ -964,9 +1016,7 @@ class Export {
         def codes = [blocks(text), blocks(text, 'doLast')]
         def named = null in codes || !codes.any() ? text : codes.flatten().join('\n')
         if (tasks.any { it.first || it.last }) files.each { if (named.contains(new File(it.path).name)) it.first = true }
-        def words = text.findAll(/[A-Za-z_][A-Za-z0-9_]*/).toSet()
-        def env = System.getenv().findAll { k, v -> k in words || k == 'CI' || k.startsWith('ORG_GRADLE_PROJECT_') }
-        [reason: '', home: gradle.gradleHomeDir?.path ?: '', java: System.getProperty('java.home'), modules: modules, tasks: tasks, files: files, env: words.findAll { it ==~ /[A-Z][A-Z0-9_]{2,}/ && it.length() < 64 }.collect { [name: it, value: System.getenv(it) ?: ''] } + env.findAll { !(it.key in words) }.collect { [name: it.key, value: it.value] }]
+        [reason: '', home: gradle.gradleHomeDir?.path ?: '', java: System.getProperty('java.home'), modules: modules, tasks: tasks, files: files, env: surroundings(text)]
     }
 }
 
@@ -1039,9 +1089,29 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
 } else if (gradle.parent == null && System.getProperty('bloodle.model')) {
     def target = new File(System.getProperty('bloodle.model'))
     gradle.taskGraph.whenReady { graph ->
-        def out, export = new Export()
-        try { out = export.run(gradle, graph.allTasks) }
-        catch (Throwable x) { out = [reason: x.toString(), modules: [], tasks: [], files: Export.watched(gradle), env: []] }
+        def out, export = new Export(), why = System.getProperty('bloodle.whole')
+        try {
+            if (why) throw new Custom(why)
+            out = export.run(gradle, graph.allTasks)
+        } catch (Throwable x) {
+            def files = Export.watched(gradle), text = Export.scripts(files), began = System.currentTimeMillis()
+            Export.versioned(gradle.rootProject.allprojects, files, text)
+            // Android's plugin finds its tools through these.
+            def env = Export.surroundings(text + ' ANDROID_HOME ANDROID_SDK_ROOT')
+            out = [reason: x instanceof Custom ? x.message : x.toString(), modules: [], tasks: [], files: files, env: env, unfinished: true]
+            graph.afterTask { t -> export.count(t) }
+            gradle.buildFinished { result ->
+                if (result.failure) return
+                out.unfinished = false
+                if (export.kept) out.kept = export.kept
+                else if (export.writes) out.whole = [reads: export.reads.findAll { !(it in export.writes) }, writes: export.writes, known: true]
+                try {
+                    save(target, out)
+                    // Whatever was edited since the build began counts as new.
+                    target.setLastModified(began)
+                } catch (Throwable no) { System.err.println("bloodle: cannot save the build model: $no") }
+            }
+        }
         try {
             save(target, out)
         } catch (Throwable x) { System.err.println("bloodle: cannot save the build model: $x") }

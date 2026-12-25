@@ -29,7 +29,9 @@ final class Kc {
     private static final Pattern COMPILER = Pattern.compile("kotlin-compiler(?:-embeddable)?-(\\d+)\\.(\\d+)[^/\\\\]*\\.jar$");
     private static final Pattern ANSWER = Pattern.compile("^\\{\"code\":(\\d+),\"out\":\"");
     /** Plugins kc has itself, and which do nothing without the options that follow. */
-    private static final List<String> OWN = List.of("allopen", "noarg", "sam-with-receiver", "assignment");
+    private static final List<String> OWN = List.of("allopen", "noarg", "sam-with-receiver", "assignment", "power-assert");
+    /** With power-assert, kc gives no message in lambdas whose types come from what they do, and does not know the annotation. */
+    private static final Pattern UNEXPLAINED = Pattern.compile("\\b(?:PowerAssert|CallExplanation)\\b|\\b(?:build[A-Z]\\w*|sequence|iterator|flow|channelFlow|callbackFlow|produce)\\s*(?:<[^{}]*>)?\\s*(?:\\([^{}]*\\))?\\s*\\{");
     /** What the official compiler's plugins need beside them, and the plugin that only compiles scripts. */
     private static final List<String> HARMLESS = List.of("kotlin-stdlib", "kotlin-scripting", "kotlin-script-runtime", "kotlinx-coroutines", "annotations-");
 
@@ -114,14 +116,25 @@ final class Kc {
                 for (String jar : o.substring(o.indexOf('=') + 1).split(",")) {
                     String name = new File(jar).getName();
                     if (name.contains("serialization-compiler-plugin")) { if (!args.contains("-serialization")) args.add("-serialization"); }
+                    else if (name.contains("lombok-compiler-plugin")) { if (!args.contains("-lombok")) args.add("-lombok"); }
                     else if (OWN.stream().noneMatch(p -> name.contains(p + "-compiler-plugin")) && HARMLESS.stream().noneMatch(name::startsWith))
                         return "it has no plugin like " + name;
+                    if (name.contains("power-assert") && unexplained(req)) return "power-assert here needs more than kc does";
                 }
             } else {
                 args.add(o);
             }
         }
         return null;
+    }
+
+    private static boolean unexplained(Request req) {
+        try {
+            for (String s : req.all("source")) if (UNEXPLAINED.matcher(Files.readString(Path.of(s))).find()) return true;
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
     }
 
     /** kc writes the metadata of its own Kotlin, which a compiler reads up to one minor version ahead. */

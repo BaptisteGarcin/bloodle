@@ -40,3 +40,5 @@ def drop():
     for d in g,b: os.remove(f'{d}/core/src/main/kotlin/Old.kt')
 during(drop); compare('file deleted during a Gradle build')
 both(CONV,'\n// more\n'); compare('nothing changes during a Gradle build',True); compare('and the next one')
+# Builds that Gradle runs whole, and that bloodle must recognise when nothing changed.
+sys.exit(subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),'whole.py'),S]).returncode)

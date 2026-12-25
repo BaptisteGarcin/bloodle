@@ -250,18 +250,21 @@ fn gradle_program(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// A build Gradle described before: what to run, or how to have it described now.
-enum Imported { Ready { plans: Vec<Plan>, tasks: Vec<Task>, jdk: str, gradle: GradleHome }, Refused { what: str }, Unknown { path: str } }
+enum Imported { Ready { plans: Vec<Plan>, tasks: Vec<Task>, jdk: str, gradle: GradleHome }, Refused { what: str }, Whole { path: str, what: str, all: ModelWhole }, Unknown { path: str, whole: str } }
 
 fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     let path = model_path(home, lib, root, start, c)?
-    let .Some(m) = read_model(path)? else { return .Unknown { path } }
-    if m.reason != "" { return .Refused { what: m.reason.clone() } }
+    let .Some(m) = read_model(path)? else { return .Unknown { path, whole: "" } }
+    if m.reason != "" {
+        if m.unfinished { return .Unknown { path, whole: m.reason.clone() } }
+        return if m.whole.known { .Whole { path, what: m.reason.clone(), all: m.whole.clone() } } else { .Refused { what: m.reason.clone() } }
+    }
     try {
         let made = from_model(m)?
         check_levels(made.0, made.1)?
         let jdk = worker_jdk(made.0, home)?
         Imported.Ready { plans: made.0.clone(), tasks: made.1.clone(), jdk, gradle: GradleHome { program: gradle_program(root)?, home: m.home.clone(), java: m.java.clone(), dir: start.clone(), model: path.clone() } }
-    } catch { Unsupported { what } => Imported.Refused { what }, _ => ? }
+    } catch { Unsupported { what } => Imported.Unknown { path, whole: what }, _ => ? }
 }
 
 /// Whether a coverage report, or a task of the project's own that follows tests, may want what all of them covered.
@@ -412,7 +415,12 @@ fn set_gradle(mut c: Cli, g: GradleHome) {
 /// Gives up if a source moved since Gradle started, as it may not have been compiled.
 fn adopt(home: str, lib: str, root: str, start: str, c: Cli, since: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
     note_written(model_path(home, lib, root, start, c)?)?
-    let .Ready { plans, tasks, jdk, gradle } = imported(home, lib, root, start, c)? else { return }
+    let (plans, tasks, jdk, gradle) = match imported(home, lib, root, start, c)? {
+        .Ready { plans, tasks, jdk, gradle } => (plans.clone(), tasks.clone(), jdk.clone(), gradle.clone()),
+        // With a filter, the tests left out would seem done.
+        .Whole { path, all, .. } => { if c.options.filters.len() == 0 { whole_done(path, all, since)? }; return },
+        _ => return,
+    }
     let mine = c.clone()
     set_gradle(mut mine, gradle.clone())
     mine.options.adopt = since
@@ -488,14 +496,26 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
                     }
                     set_gradle(mut c, gradle.clone()); (plans.clone(), tasks.clone(), jdk.clone(), true) },
                 .Refused { what: why } => return to_gradle(args, root, why, allowed)?,
-                .Unknown { path } => {
+                .Whole { path, what: why, all } => {
+                    let plain = !c.dry && c.options.filters.len() == 0 && !c.options.rerun && c.options.again.len() == 0
+                    if plain && whole_fresh(path, all)? {
+                        if !c.options.quiet { std.sys.Stdio.write_out("\nBUILD SUCCESSFUL in ${elapsed(began)}\nNothing changed since Gradle ran this build\n")? }
+                        return 0
+                    }
+                    let since = std.sys.Clock.wall().ns
+                    let code = to_gradle(args, root, why, allowed)?
+                    if code == 0 && allowed && !c.dry && c.options.filters.len() == 0 { whole_done(path, all, since) catch { _ => {} } }
+                    return code
+                },
+                .Unknown { path, whole } => {
                     // Nothing would be built then, so there would be nothing to take over.
                     if c.dry { return to_gradle(args, root, what, allowed)? }
                     // This build runs in Gradle, which writes down what it does for the next one.
                     let with = args.clone()
                     for a in ["--no-configuration-cache", "-I", "$lib/export.gradle", DAEMON_LEAVES, "-Dbloodle.home=$home", "-Dbloodle.model=$path"] { with.push(a.clone()) }
+                    if whole != "" { with.push("-Dbloodle.whole=$whole") }
                     let since = std.sys.Clock.wall().ns
-                    let code = to_gradle(with, root, "$what; next time without it if possible", allowed)?
+                    let code = to_gradle(with, root, if whole != "" { whole } else { "$what; next time without it if possible" }, allowed)?
                     // Gradle's result stands whatever happens here.
                     if code == 0 && allowed { adopt(home, lib, root, start, c, since) catch { _ => {} } }
                     return code
