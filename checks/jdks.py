@@ -42,4 +42,4 @@ def above():
 if __name__=='__main__':
     print('\n'.join(above()),flush=True)
     for r in ThreadPoolExecutor(3).map(one,C): print('\n'.join(r),flush=True)
-    import gradle7; gradle7.main()
+    import gradles; gradles.main()

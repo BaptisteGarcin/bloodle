@@ -1683,6 +1683,8 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                     let prep = prepare_other(plans, tasks[i], o)?
                     let file = prep.file.clone()
                     finish(mut prep.state, file, tasks[i].writes)?
+                    // Got ready while the tests ran, so never marked as started: after a failed test it would run again.
+                    e.started[i] = true
                     settle(mut e, tasks, i, .Executed, [], o)?
                 } else { take_first(mut e, mut plans, tasks, i, x.to, o)? }
                 std.sys.Fs.remove(x.to)?

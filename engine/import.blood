@@ -197,7 +197,8 @@ fn read_model(path: str) -> Option<Model> needs { std.sys.Fs, std.sys.Env, std.s
         let there = std.sys.Fs.exists(f.path)?
         if f.hash == "" { if there { return .None }; continue }
         if !there { return .None }
-        let st = std.sys.Fs.stat(f.path)?
+        // Through a link, as Java looks at it.
+        let st = std.sys.Fs.stat(std.sys.Fs.resolve(f.path)?)?
         if st.len != f.size { return .None }
         if st.modified.ns + 1_000_000_000 < made { continue }
         if std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(f.path)?)) != f.hash { return .None }

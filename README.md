@@ -287,7 +287,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/house_rules.py DIR` * | all at once: in-build KSP processor, `doFirst`, tags, Mockito, JaCoCo, ktlint; `JAVA_LEVEL=25` for Gradle 9.1 |
 | `checks/lint.py DIR` * | detekt, coverage limits, what tests print; after `spring.py DIR java3` |
 | `checks/jdks.py DIR` * | a JDK above 21, given in `JDK_NEW` |
-| `checks/gradle7.py DIR` | Gradle 7.5 on JDK 17: no toolchain, an older Lombok, test listeners; `jdks.py` runs it too |
+| `checks/gradles.py DIR` | Gradle 7.5 on JDK 17: no toolchain, an older Lombok, test listeners; JUnit 4 on Gradle 9; `jdks.py` runs it too |
 | `checks/first.py DIR` | `doFirst` actions, kept or run each time, and custom tasks around them |
 | `checks/sets.py DIR` * | other source sets, JVM test suites, test fixtures, `doLast` on tests |
 | `checks/options.py DIR` * | how a build sets up its tests (`forkEvery`, filters, listeners, JUnit 4, retries), and command line options; `first.py` runs it too |

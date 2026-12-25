@@ -108,6 +108,17 @@ class Export {
         get.invoke(of).source
     }
 
+    /** Whether no listener wants what tests print. The test-logger plugin always adds one, which by default has no use for it. */
+    static boolean quiet(Task t) {
+        if (listeners(t, 'testOutputListener') == null) return true
+        def f = AbstractTestTask.declaredFields.find { it.name == 'testOutputListenerSubscriptions' }, log = t.extensions.findByName('testlogger')
+        if (f == null || log == null) return false
+        f.accessible = true
+        def of = f.get(t), all = of.class.getDeclaredField('subscribedListeners')
+        all.accessible = true
+        all.get(of).every { it.class.name.startsWith('com.adarshr.gradle.testlogger.') } && !log.showStandardStreams
+    }
+
     /** An object of Gradle's that only answers. */
     static Object answers(Class type, String shown, Map values) {
         java.lang.reflect.Proxy.newProxyInstance(type.classLoader, [type] as Class[], { self, m, args ->
@@ -145,7 +156,9 @@ class Export {
         def suites = files.collect { new groovy.xml.XmlSlurper(false, false).parse(it) }
         def broken = suites.any { it.testcase.any { c -> !c.failure.isEmpty() } }
         if (to == null) return broken
-        def described = { String name, String shown, String type, Object parent -> answers(TestDescriptor, shown, [getName: name, getDisplayName: type && parent && name != type ? name : shown.replaceAll(/^Test class /, ''), getClassName: type, isComposite: type == null || name == type, getParent: parent]) }
+        // The test-logger plugin tells tests apart by the number Gradle keeps to itself.
+        int number = 0
+        def described = { String name, String shown, String type, Object parent -> answers(org.gradle.api.internal.tasks.testing.TestDescriptorInternal, shown, [getId: 'bloodle.' + (++number), getClassDisplayName: type, getName: name, getDisplayName: type && parent && name != type ? name : shown.replaceAll(/^Test class /, ''), getClassName: type, isComposite: type == null || name == type, getParent: parent]) }
         // Groovy trips over `long` here.
         def told = { from, millis, all, bad, off, errors ->
             answers(TestResult, 'test result', [getResultType: bad ? TestResult.ResultType.FAILURE : off == all && all == 1 ? TestResult.ResultType.SKIPPED : TestResult.ResultType.SUCCESS, getStartTime: from, getEndTime: from + millis,
@@ -504,7 +517,7 @@ class Export {
 
     Map test(Project p, Task t) {
         always(t)
-        def o = t.options, old = t.testFramework.class.name.endsWith('.JUnitTestFramework')
+        def o = t.options, old = t.testFramework.class.name ==~ /.*\.JUnitTestFramework(_Decorated)?/
         need(old || t.testFramework.class.name.contains('JUnitPlatform'), 'TestNG')
         if (old) need(!o.includeCategories && !o.excludeCategories, 'JUnit categories')
         need(!t.hasProperty('dryRun') || !t.dryRun.getOrElse(false), 'a dry run')
@@ -519,7 +532,10 @@ class Export {
         if (t.forkEvery > 0) tags << "every\t${t.forkEvery}".toString()
         tags += shown(t.testLogging)
         def develocity = t.extensions.findByName('develocity'), again = retrier(t)
-        need(develocity || !t.actions.any { a -> a.hasProperty('action') && a.action?.class?.name?.startsWith(DEVELOCITY) }, 'an old Develocity')
+        // Until Gradle Enterprise became Develocity.
+        def before = ['distribution', 'predictiveSelection'].collect { t.extensions.findByName(it) }
+        need(develocity || before.every() || !t.actions.any { a -> a.hasProperty('action') && a.action?.class?.name?.startsWith(DEVELOCITY) }, 'an old Develocity')
+        if (!develocity) before.each { x -> need(!x?.hasProperty('enabled') || !x.enabled.getOrElse(false), 'a feature of Gradle Enterprise') }
         ['testDistribution', 'predictiveTestSelection'].each { n -> need(!develocity?."$n"?.enabled?.getOrElse(false), "Develocity's $n") }
         // Choices of its own, which the plugin has to make.
         if (again && own(again)) tags << "retry\t${again.maxRetries.get()} ${again.maxFailures.getOrElse(0)}".toString()
@@ -759,7 +775,7 @@ class Export {
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileTestKotlin' && !(p.path in shared)) { e.data = kotlinc(p, t, 'test'); e.kind = 'compileTestKotlin' }
             else if (t.name == 'processResources' && t instanceof ProcessResources) { e.data = resources(p, t, 'main'); e.kind = 'processResources' }
             else if (t.name == 'processTestResources' && !(p.path in shared) && t instanceof ProcessResources) { e.data = resources(p, t, 'test'); e.kind = 'processTestResources' }
-            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.retries = retrier(t).with { it != null && !own(it) }; e.project = home(p, tested(p, t).name); need(listeners(t, 'testOutputListener') == null, 'a listener for what tests print'); e.last = followed(t) || listeners(t, 'testListener') != null }
+            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.retries = retrier(t).with { it != null && !own(it) }; e.project = home(p, tested(p, t).name); need(quiet(t), 'a listener for what tests print'); e.last = followed(t) || listeners(t, 'testListener') != null }
             else if (t instanceof JavaCompile && (compiles = setOf(p) { it.compileJavaTaskName == t.name })) { e.data = javac(p, t, compiles.name); e.kind = 'compileJava' }
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && (compiles = setOf(p) { it.getCompileTaskName('kotlin') == t.name })) { e.data = kotlinc(p, t, compiles.name); e.kind = 'compileKotlin' }
             else if (t instanceof ProcessResources && (compiles = setOf(p) { it.processResourcesTaskName == t.name })) { e.data = resources(p, t, compiles.name); e.kind = 'processResources' }

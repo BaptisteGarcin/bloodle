@@ -1,5 +1,5 @@
 # Gradle 7.5 on JDK 17, where tasks name no JDK unless there is a toolchain, with an older Lombok, test listeners, and tests that write next to the script.
-# Usage: python3 checks/gradle7.py WORKDIR. Needs a JDK 17, in JAVA_HOME_17 or where macOS keeps them.
+# Then Gradle 9 with JUnit 4. Usage: python3 checks/gradles.py WORKDIR. JAVA_HOME must be a JDK 21. Needs a JDK 17, in JAVA_HOME_17 or where macOS keeps them.
 import glob,os,shutil,subprocess,sys,time
 import xml.etree.ElementTree as T
 import host
@@ -16,11 +16,13 @@ dependencies { compileOnly 'org.projectlombok:lombok:1.18.26'; annotationProcess
 test { useJUnitPlatform(); afterTest { d, r -> println "one $d.name $r.resultType" } }
 """,'src/main/java/p/A.java':'package p;\n@lombok.Value public class A { String name; static int n() { return 0; } }\n',
 'src/test/java/p/ATest.java':'package p;\nimport java.nio.file.*; import org.junit.jupiter.api.*;\nclass ATest {\n  @Test void named() throws Exception { Files.writeString(Path.of("data.db"), "x", StandardOpenOption.APPEND); Assertions.assertEquals("a", new A("a").getName()); }\n}\n'}
-def main():
-    good=True; D={w:f'{S}/g7-{w}' for w in 'gb'}; home=S+'/g7-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=jdk())
+NINE={'settings.gradle':"rootProject.name = 'g9'\n",'data.db':'','build.gradle':"plugins { id 'java' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ndependencies { testImplementation 'junit:junit:4.13.2' }\n",
+'src/main/java/p/A.java':'package p;\npublic class A { static int n() { return 0; } }\n','src/test/java/p/ATest.java':'package p;\npublic class ATest { @org.junit.Test public void named() { org.junit.Assert.assertTrue(A.n() >= 0); } @org.junit.Ignore @org.junit.Test public void off() { } }\n'}
+def project(version,F,java):
+    n=version[0]; D={w:f'{S}/g{n}-{w}' for w in 'gb'}; home=f'{S}/g{n}-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=java); good=True
     for d in D.values():
         shutil.rmtree(d,ignore_errors=True); shutil.copytree(H+'/fixtures/multi/gradle/wrapper',d+'/gradle/wrapper'); shutil.copy(host.gradlew(H+'/fixtures/multi'),d)
-        p=d+'/gradle/wrapper/gradle-wrapper.properties'; t=open(p).read().replace('8.8-bin','7.5-bin'); open(p,'w').write(t)
+        p=d+'/gradle/wrapper/gradle-wrapper.properties'; t=open(p).read().replace('8.8-bin',version+'-bin'); open(p,'w').write(t)
         for p,t in F.items(): os.makedirs(os.path.dirname(f'{d}/{p}'),exist_ok=True); open(f'{d}/{p}','w').write(t)
     def step(label,*edits,native=True):
         nonlocal good; bad=[]; line=[]; seen={}
@@ -31,12 +33,18 @@ def main():
             if w=='b' and native!=('using Gradle' not in r.stderr): bad.append(r.stderr[:300] or 'did not go to Gradle')
             seen[w]=(sorted((c.get('classname'),c.get('name'),len(c)) for f in glob.glob(d+'/build/test-results/test/*.xml') for c in T.parse(f).getroot().iter('testcase')),[l for l in r.stdout.splitlines() if l.startswith('one ')],open(d+'/data.db').read())
         if seen['g']!=seen['b'] or not seen['g'][0]: bad.append(seen)
-        good=good and not bad; print('DIFF' if bad else 'OK  ',f'Gradle 7: {label:40}','/'.join(line),*bad,flush=True)
-    A='src/main/java/p/A.java'
+        good=good and not bad; print('DIFF' if bad else 'OK  ',f'Gradle {version}: {label:40}','/'.join(line),*bad,flush=True)
+    return step,lambda: (subprocess.run([B,'--stop'],env=E,capture_output=True),good)[1]
+A='src/main/java/p/A.java'
+def main():
+    step,end=project('7.5',F,jdk())
     step('first build',native=False)
     # The tests changed a file next to the script, which could be a setting: Gradle describes the build once more, and finds it the same.
     step('after the tests wrote next to the script',(A,'return 0;','return 1;'),native=False)
     step('one line',(A,'return 1;','return 2;')); step('another',(A,'return 2;','return 3;'))
     step('the script changes',('build.gradle','[1]','[1, 2]'),(A,'return 3;','return 4;'),native=False)
-    subprocess.run([B,'--stop'],env=E,capture_output=True); return good
+    good=end()
+    step,end=project('9.1.0',NINE,os.environ['JAVA_HOME'])
+    step('first build',native=False); step('one line',(A,'return 0;','return 1;'))
+    return end() and good
 if __name__=='__main__': sys.exit(0 if main() else 1)
