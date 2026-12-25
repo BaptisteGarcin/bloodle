@@ -1,0 +1,226 @@
+package bloodle.junit;
+
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/** What every test JVM does, whatever runs its tests: takes its orders, keeps what tests print, and writes one XML report per class. In Java 8. */
+abstract class Runner {
+    private final Map<String, List<Page.Row>> suites = new TreeMap<>();
+    private int failures;
+    /** Tests may replace it. */
+    private final PrintStream out = System.out;
+
+    Path contexts;
+    final Set<Path> roots = new LinkedHashSet<>();
+    /** `again`: only these tests, which failed before. */
+    final List<String> filters = new ArrayList<>(), again = new ArrayList<>();
+    private final Set<String> skips = new HashSet<>(), only = new HashSet<>();
+    /** With several JVMs: whether the tests that belong to no class are for this one. */
+    boolean rest = true;
+    /** By kind, then `+` or `-`. */
+    final Map<String, List<String>> options = new HashMap<>();
+    private Pattern with, without;
+
+    /** Whether there was any test to run. */
+    abstract boolean run() throws Exception;
+
+    /** What tests print, by class: standard output, then errors. */
+    private final Map<String, StringBuilder[]> printed = new HashMap<>();
+    private volatile String current;
+
+    /** Passes everything on, and keeps what the running class prints for its report. */
+    private final class Tee extends OutputStream {
+        private final PrintStream to;
+        private final int kind;
+        /** The build has Gradle print these lines, whatever comes of the tests. */
+        private final boolean shown;
+        private String last;
+        private final ByteArrayOutputStream part = new ByteArrayOutputStream();
+        Tee(PrintStream to, int kind, boolean shown) { this.to = to; this.kind = kind; this.shown = shown; }
+
+        @Override public synchronized void write(int b) { if (!shown) to.write(b); part.write(b); if (b == '\n') keep(); }
+
+        @Override public synchronized void write(byte[] b, int from, int count) {
+            if (!shown) to.write(b, from, count);
+            part.write(b, from, count);
+            if (count > 0 && b[from + count - 1] == '\n') keep();
+        }
+
+        @Override public void flush() { to.flush(); }
+
+        synchronized void keep() {
+            String type = current;
+            if (part.size() == 0) return;
+            String text = new String(part.toByteArray(), java.nio.charset.Charset.defaultCharset());
+            if (type != null) synchronized (printed) { said(type)[kind].append(text); }
+            if (shown) {
+                List<String> lines = new ArrayList<>();
+                if (type != null && !type.equals(last)) Collections.addAll(lines, "", brief(type) + (kind == 0 ? " STANDARD_OUT" : " STANDARD_ERROR"));
+                last = type;
+                for (String l : text.split("\r?\n")) lines.add("    " + l);
+                say(lines);
+            }
+            part.reset();
+        }
+    }
+
+    private StringBuilder[] said(String type) { return printed.computeIfAbsent(type, k -> new StringBuilder[] {new StringBuilder(), new StringBuilder()}); }
+
+    private Tee[] tees;
+
+    private void listen() throws UnsupportedEncodingException {
+        tees = new Tee[] {new Tee(System.out, 0, logs("out")), new Tee(System.err, 1, logs("err"))};
+        System.setOut(new PrintStream(tees[0], true, java.nio.charset.Charset.defaultCharset().name()));
+        System.setErr(new PrintStream(tees[1], true, java.nio.charset.Charset.defaultCharset().name()));
+    }
+
+    /** Shown even if every test passes. In one piece, as tests may run side by side. */
+    private void say(List<String> lines) {
+        StringBuilder s = new StringBuilder();
+        for (String l : lines) s.append("say: ").append(l).append(System.lineSeparator());
+        synchronized (out) { out.print(s); out.flush(); }
+    }
+
+    private boolean logs(String what) { return options.getOrDefault("log\t+", Collections.emptyList()).contains(what); }
+
+    private static String brief(String type) { return type.substring(type.lastIndexOf('.') + 1); }
+
+    /** What is printed from now on is this class's. */
+    void now(String type) {
+        if (type == null || type.equals(current)) return;
+        for (Tee e : tees) e.keep();
+        current = type;
+    }
+
+    void begin(String type, String name) {
+        now(type);
+        if (logs("started")) say(Arrays.asList("", brief(type) + " > " + name + " STARTED"));
+    }
+
+    /** What came of a test. `shown`: its name when printed. `state` as in `Page`; `id` names it for another try, and is empty if there is no way to. */
+    void end(String type, String name, String shown, double seconds, String state, Throwable t, String id) {
+        for (Tee e : tees) e.keep();
+        boolean failed = state.equals("failed");
+        StringWriter trace = new StringWriter();
+        if (failed && t != null) t.printStackTrace(new PrintWriter(trace));
+        synchronized (this) {
+            suites.computeIfAbsent(type, k -> new ArrayList<>()).add(new Page.Row(name, seconds, state, trace.toString(), failed ? String.valueOf(t) : "", failed && t != null ? t.getClass().getName() : "", id));
+            if (failed) failures++;
+        }
+        if (!failed && !logs(state)) return;
+        List<String> lines = new ArrayList<>(Arrays.asList("", brief(type) + " > " + shown + " " + state.toUpperCase(Locale.ROOT)));
+        if (failed && t != null && logs("full")) for (String l : trace.toString().split("\r?\n")) lines.add("    " + l);
+        else if (failed && t != null) {
+            for (String l : String.valueOf(t).split("\r?\n")) lines.add("    " + l);
+            for (StackTraceElement f : t.getStackTrace()) if (f.getClassName().equals(type)) { lines.add("        at " + f.getFileName() + ":" + f.getLineNumber()); break; }
+        }
+        say(lines);
+    }
+
+    void serve(String[] args) throws Exception {
+        String token = "";
+        prepare(Paths.get(args[0]));
+        Path reports = null, html = null, part = null;
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
+        for (String line; ; ) {
+            // The worker is gone, or no longer needs this JVM.
+            if ((line = in.readLine()) == null) System.exit(0);
+            if (line.equals("go")) break;
+            String value = line.substring(line.indexOf('\t') + 1);
+            switch (line.substring(0, line.indexOf('\t'))) {
+                case "reports": reports = Paths.get(value); break;
+                case "html": html = Paths.get(value); break;
+                case "part": part = Paths.get(value); break;
+                case "only": only.add(value); break;
+                case "rest": rest = value.equals("yes"); break;
+                case "again": again.add(value); break;
+                case "token": token = value; break;
+                case "root": roots.add(Paths.get(value)); break;
+                case "filter": filters.add(value); break;
+                case "skip": skips.add(value); break;
+                case "contexts": contexts = Paths.get(value); break;
+                // tag or engine, say, then + or - and its name.
+                default: options.computeIfAbsent(line.substring(0, line.indexOf('\t') + 2), k -> new ArrayList<>()).add(value.substring(1));
+            }
+        }
+        // Gradle's `include` and `exclude`, which pick class files.
+        if (options.containsKey("file\t+")) with = files(options.get("file\t+"));
+        if (options.containsKey("file\t-")) without = files(options.get("file\t-"));
+        listen();
+        boolean any = run();
+        for (Tee e : tees) e.keep();
+        // What exit hooks print belongs to no class.
+        current = null;
+        List<Page.Suite> pages = new ArrayList<>();
+        suites.forEach((type, rows) -> { StringBuilder[] said = said(type); pages.add(new Page.Suite(type, rows, said[0].toString(), said[1].toString())); });
+        long total = pages.stream().mapToLong(s -> s.rows.size()).sum(), skipped = pages.stream().mapToLong(s -> s.count("skipped")).sum();
+        out.println("tests: " + total + " run, " + failures + " failed, " + skipped + " skipped");
+        Page.xml(reports, pages);
+        if (part != null) Page.part(part, pages);
+        else if (html != null) Page.write(html, pages);
+        int code = !any && suites.isEmpty() ? 3 : failures > 0 ? 1 : 0;
+        // The result is final here. Exit hooks can take long: Spring Boot stops each test's web server in turn, 2 s each.
+        System.out.flush();
+        if (!token.isEmpty()) { out.println(token + code); out.flush(); }
+        System.exit(code);
+    }
+
+    /** Whether this JVM is to look for tests in a class. */
+    boolean takes(String name) {
+        String top = outermost(name), file = name.replace('.', '/') + ".class";
+        return !skips.contains(top) && (only.isEmpty() || only.contains(top)) && (with == null || with.matcher(file).matches()) && (without == null || !without.matcher(file).matches());
+    }
+
+    boolean filtered() { return !filters.isEmpty() || options.containsKey("name\t+") || options.containsKey("name\t-"); }
+
+    /** Whether both the command line and the build want a test, `Class.method`. */
+    boolean wants(String id) {
+        List<String> own = options.getOrDefault("name\t+", Collections.emptyList());
+        return (filters.isEmpty() || filters.stream().anyMatch(f -> matches(f, id))) && (own.isEmpty() || own.stream().anyMatch(f -> matches(f, id)))
+            && options.getOrDefault("name\t-", Collections.emptyList()).stream().noneMatch(f -> matches(f, id));
+    }
+
+    /** Loads and verifies, without initializing, the library classes of the last run, until there is work to do. */
+    private static void prepare(Path notes) throws IOException {
+        if (!Files.exists(notes)) return;
+        List<String> names = Files.readAllLines(notes);
+        ClassLoader loader = ClassLoader.getSystemClassLoader();
+        for (int i = 1; i < names.size(); i++) {
+            if (i % 64 == 0 && System.in.available() > 0) return;
+            // A class whose optional parts are missing fails here as it would later, when nobody may ask for it.
+            try { Class.forName(names.get(i), false, loader).getDeclaredMethods(); } catch (Throwable ignored) { }
+        }
+    }
+
+    static String outermost(String name) {
+        int at = name.indexOf('$', name.lastIndexOf('.') + 2);
+        return at < 0 ? name : name.substring(0, at);
+    }
+
+    /** Ant's patterns as one expression: `**` is any number of folders, `*` anything within one. */
+    static Pattern files(List<String> patterns) {
+        StringBuilder all = new StringBuilder();
+        for (String p : patterns) {
+            if (all.length() > 0) all.append('|');
+            String[] parts = (p.endsWith("/") ? p + "**" : p).replace('\\', '/').split("/", -1);
+            for (int i = 0; i < parts.length; i++) {
+                boolean last = i == parts.length - 1;
+                if (parts[i].equals("**")) { all.append(last ? ".*" : "(?:.*/)?"); continue; }
+                for (char c : parts[i].toCharArray()) all.append(c == '*' ? "[^/]*" : c == '?' ? "[^/]" : Pattern.quote(String.valueOf(c)));
+                // `a/**` is also `a` itself.
+                if (!last) all.append(i == parts.length - 2 && parts[i + 1].equals("**") ? "(?:/|$)" : "/");
+            }
+        }
+        return Pattern.compile(all.toString());
+    }
+
+    /** Gradle's --tests rules: `*` is a wildcard, a simple class name works, and a class selects its methods. */
+    static boolean matches(String filter, String id) {
+        String regex = Arrays.stream(filter.split("\\*", -1)).map(Pattern::quote).collect(Collectors.joining(".*"));
+        String prefix = !filter.isEmpty() && Character.isUpperCase(filter.charAt(0)) ? "(.*\\.)?" : "";
+        return id.matches(prefix + regex + "([.$].*)?");
+    }
+}

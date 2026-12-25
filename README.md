@@ -140,14 +140,16 @@ on changes, and at least once a day.
   `doFirst` actions. When they only set properties, variables or arguments, bloodle keeps the outcome until the
   build files change, or the files they name (`file(".env").readLines()`). Anything else (writing a file, printing, a value
   set by another task) runs in Gradle's daemon each time, which is made ready while bloodle compiles.
-  After a `test` with a `doLast`, Gradle runs only those actions. A task with both, or with
-  a `doLast` and test listeners (`afterSuite`), stays with Gradle.
-- `include` and `exclude` on a test task pick class files, as in Gradle. With `maxParallelForks` its tests run in that many JVMs
-  at once, shared out by how long each class took the last time, and in fewer when there is little to run. Coverage and
-  `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready. `forkEvery`, and Develocity's test
-  distribution and test selection, stay with Gradle.
-- With the test-retry plugin, or Develocity's, tests run in bloodle. If one fails and may be tried again, the build runs again in Gradle, which
-  does the retries. With `failOnPassedAfterRetry`, the first failure settles it.
+  After a `test` with a `doLast`, or with listeners (`afterTest`, `afterSuite`), Gradle runs only those: the listeners are told what
+  the reports say, once all tests are done. A listener for what tests print (`onOutput`) stays with Gradle.
+- `include`, `exclude` and `filter {}`, `ignoreFailures`, `forkEvery` and `testLogging` (events, standard streams, full traces) do what they
+  do in Gradle. With `maxParallelForks` tests run in that many JVMs at once, shared out by how long each class took the last time, and in
+  fewer when there is little to run. Coverage and `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
+  Develocity's test distribution and test selection stay with Gradle.
+- JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit. Its categories, and TestNG, stay with Gradle.
+- With the test-retry plugin, or Develocity's, bloodle tries JUnit Jupiter tests that failed again, in a new JVM, and every try is in the reports.
+  Other engines, JUnit 4 and the plugin's own filters leave a build with a failed test to Gradle, which then runs it again. With
+  `failOnPassedAfterRetry`, the first failure settles it.
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
   like `main` and `test`. One with unusual compiler options, or in another language, stays with Gradle.
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo.
@@ -277,6 +279,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/jdks.py DIR` * | a JDK above 21, given in `JDK_NEW` |
 | `checks/first.py DIR` | `doFirst` actions, kept or run each time, and custom tasks around them |
 | `checks/sets.py DIR` * | other source sets, JVM test suites, test fixtures, `doLast` on tests |
+| `checks/options.py DIR` * | how a build sets up its tests (`forkEvery`, filters, listeners, JUnit 4, retries), and command line options; `first.py` runs it too |
 | `checks/retry.py DIR` * | the test-retry plugin; `sets.py` runs it too |
 | `checks/affected.py DIR` * | which tests `--affected` runs after each kind of edit; `sets.py` runs it too |
 | `checks/closing.py DIR` | test JVMs that close down late (bloodle alone) |

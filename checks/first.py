@@ -1,5 +1,5 @@
 # Tests with `doFirst` actions, against Gradle: settings kept from one build to the next, actions that must run each
-# time, and tasks of the project's own along with them. Usage: python3 checks/first.py WORKDIR, after checks/spring.py WORKDIR java3
+# time, and tasks of the project's own along with them; then checks/options.py. Usage: python3 checks/first.py WORKDIR, after checks/spring.py WORKDIR java3
 import glob,os,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
 sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
@@ -92,4 +92,5 @@ def main():
     for d in D.values(): os.remove(d+'/runs/stop')
     edit('runs/src/test/java/T.java','A.n() > 0','A.n() < 0'); step('a test fails',code=1,alone=False); edit('runs/src/test/java/T.java','A.n() < 0','A.n() > 0')
     step('and works again')
-if __name__=='__main__': main(); sys.exit(0 if OK else 1)
+if __name__=='__main__':
+    main(); import options; options.main(); sys.exit(0 if OK and options.OK else 1)

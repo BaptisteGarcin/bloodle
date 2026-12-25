@@ -29,15 +29,15 @@ def step(label,module,seen,never,code,through):
         if r.returncode!=code: bad.append(f'{w}: exit {r.returncode}: {out[w][-1500:]}')
     step.n+=1
     if through is not None and ('using Gradle' in out['b'])!=through: bad.append(out['b'][:400])
-    # Gradle writes down every try, and bloodle's second run starts afresh.
+    # Both write down every try.
     if not through and not code and X.tests(D['g'])!=X.tests(D['b']): bad.append((X.tests(D['g']),X.tests(D['b'])))
     OK=OK and not bad; print('DIFF' if bad else 'OK  ',f'retry: {label}',*bad,flush=True)
 step.n=0
 def main():
     for d in D.values(): shutil.rmtree(d,ignore_errors=True); X.put(d,F); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
     for m in 'again','strict','off': step(f'{m}, first build',m,True,False,0,None)
-    step('all pass','again',True,False,0,False); step('one passes at the second try','again',False,False,0,True)
-    step('bloodle again afterwards','again',True,False,0,False); step('one never passes','again',True,True,1,True)
+    step('all pass','again',True,False,0,False); step('one passes at the second try','again',False,False,0,False)
+    step('bloodle again afterwards','again',True,False,0,False); step('one never passes','again',True,True,1,False)
     step('the second try does not count','strict',False,False,1,False); step('no second try','off',False,False,1,False)
     return OK
 if __name__=='__main__': sys.exit(0 if main() else 1)

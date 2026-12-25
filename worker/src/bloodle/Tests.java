@@ -6,6 +6,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.regex.*;
+import bloodle.junit.Page;
 
 /**
  * Runs test JVMs. Every run gets a JVM that has never run any test, but a spare one is started ahead of time and has
@@ -101,7 +102,10 @@ final class Tests {
         boolean aot = req.all("jvmarg").stream().anyMatch(a -> a.contains("spring.aot")) || req.all("classpath").stream().anyMatch(c -> Files.exists(Path.of(c, "spring.properties")));
         Affected reach = record != null && (wanted || Files.exists(record)) ? Affected.read(req.get("key"), req.all("classpath"), aot) : null;
         Set<String> settled = req.get("affected", "").equals("yes") && reach != null ? reach.settled(record, reports) : Set.of();
-        Map<String, Double> times = times(reports);
+        // The reports only have the last run, which may have been a part, or nothing after a `clean`.
+        Path clock = home.resolve("tests").resolve(Hash.of(reports.toString()) + ".times");
+        Map<String, Double> times = clock(clock);
+        times.putAll(times(reports));
         Affected.clear(reports, settled);
         Path contexts = reach == null ? null : Files.createTempFile("bloodle", ".contexts");
         if (record != null) Files.deleteIfExists(record);
@@ -118,64 +122,110 @@ final class Tests {
 
         String build = req.get("build", "");
         settle(build);
-        int forks = 1;
-        List<String> options = new ArrayList<>();
-        for (String o : req.all("option")) if (o.startsWith("forks\t")) forks = Integer.parseInt(o.substring(6)); else options.add(o);
-        List<List<String>> shares = forks == 1 || !req.all("filter").isEmpty() || watched(plan) ? List.of(List.of()) : shares(req.all("root"), settled, times, Math.min(forks, Runtime.getRuntime().availableProcessors()));
+        for (String a : plan.command) {
+            Matcher m = COVER.matcher(a);
+            if (m.matches()) Files.deleteIfExists(Path.of(req.get("cwd")).resolve(m.group(2)));
+        }
+        Settings set = Settings.of(req);
+        List<String> options = req.all("option").stream().filter(o -> !Settings.mine(o)).toList();
+        boolean filtered = !req.all("filter").isEmpty() || options.stream().anyMatch(o -> o.startsWith("name\t"));
+        List<List<String>> shares = set.every == 0 && (set.forks == 1 || !req.all("filter").isEmpty() || watched(plan)) ? List.of(List.of()) : shares(req.all("root"), settled, times, set, req.all("filter"));
         Spare first = take(plan, classpath, known);
         if (first == null) first = start(plan);
         Path loaded = first.loaded;
         Process p = first.process;
         long from = System.nanoTime();
         int code;
-        if (shares.size() == 1) {
+        // Tests may end their JVM with the code that says some failed.
+        boolean[] counted = {false};
+        if (shares.size() == 1 && set.retries == 0) {
             code = talk(req, first, build, w -> {
                 if (!html.isEmpty()) w.write("html\t" + html + "\n");
                 if (contexts != null) w.write("contexts\t" + contexts + "\n");
                 for (String c : settled) w.write("skip\t" + c.replace('/', '.') + "\n");
                 for (String o : options) w.write(o + "\n");
-            }, log);
+            }, line -> { if (COUNTS.matcher(line).matches()) counted[0] = true; log.accept(line); });
         } else {
-            code = 0;
-            int[] sums = new int[3];
-            Consumer<String> counted = line -> {
-                synchronized (sums) {
-                    Matcher m = COUNTS.matcher(line);
-                    if (m.matches()) for (int i = 0; i < 3; i++) sums[i] += Integer.parseInt(m.group(i + 1));
-                    else log.accept(line);
-                }
-            };
+            Consumer<String> uncounted = line -> { if (!COUNTS.matcher(line).matches()) synchronized (set) { log.accept(line); } };
             Path dir = Files.createTempDirectory("bloodle");
             List<Path> pages = new ArrayList<>(), found = new ArrayList<>();
-            List<java.util.concurrent.FutureTask<Integer>> running = new ArrayList<>();
-            List<Spare> all = new ArrayList<>();
+            for (int i = 0; i < shares.size(); i++) { pages.add(dir.resolve(i + ".page")); found.add(dir.resolve(i + ".contexts")); }
+            List<java.util.concurrent.FutureTask<Integer>> lanes = new ArrayList<>();
+            var next = new java.util.concurrent.atomic.AtomicInteger();
+            Set<Process> all = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            all.add(p);
+            Spare ready = first;
             try {
-                for (int i = 0; i < shares.size(); i++) {
-                    List<String> own = shares.get(i);
-                    Path page = dir.resolve(i + ".page"), context = dir.resolve(i + ".contexts");
-                    pages.add(page);
-                    found.add(context);
-                    Spare s = i == 0 ? first : start(plan.another(i + 1));
-                    all.add(s);
-                    var task = new java.util.concurrent.FutureTask<>(() -> talk(req, s, build, w -> {
-                        w.write("part\t" + page + "\n");
-                        if (contexts != null) w.write("contexts\t" + context + "\n");
-                        for (String c : own) w.write("only\t" + c + "\n");
-                        for (String o : options) w.write(o + "\n");
-                    }, counted));
-                    running.add(task);
-                    new Thread(task, "tests " + i).start();
+                for (int lane = 0; lane < Math.min(set.forks, shares.size()); lane++) {
+                    // Each takes the next share once it is done with one. There is only more than one for each with `forkEvery`.
+                    var task = new java.util.concurrent.FutureTask<>(() -> {
+                        int worst = 0, none = 0, had = 0;
+                        for (int i; (i = next.getAndIncrement()) < shares.size(); had++) {
+                            int n = i;
+                            Spare s = i == 0 ? ready : start(plan.another(i + 1));
+                            all.add(s.process);
+                            int c = Math.abs(talk(req, s, build, w -> {
+                                w.write("part\t" + pages.get(n) + "\n");
+                                if (contexts != null) w.write("contexts\t" + found.get(n) + "\n");
+                                if (shares.size() == 1) for (String x : settled) w.write("skip\t" + x.replace('/', '.') + "\n");
+                                for (String x : shares.get(n)) w.write("only\t" + x + "\n");
+                                // Tests that belong to no class run once.
+                                if (n > 0) w.write("rest\tno\n");
+                                for (String o : options) w.write(o + "\n");
+                            }, uncounted));
+                            if (c == 3) none++; else worst = Math.max(worst, c);
+                        }
+                        return worst == 0 && none == had ? 3 : worst;
+                    });
+                    lanes.add(task);
+                    new Thread(task, "tests " + lane).start();
                 }
-                for (var t : running) code = Math.max(code, Math.abs(t.get()));
-                if (!html.isEmpty()) bloodle.junit.Page.merge(Path.of(html), pages);
+                List<Integer> codes = new ArrayList<>();
+                for (var t : lanes) codes.add(t.get());
+                code = codes.stream().allMatch(c -> c == 3) ? 3 : codes.stream().filter(c -> c != 3).max(Comparator.naturalOrder()).get();
+                List<Page.Suite> suites = Page.read(pages);
+                List<String> failed = suites.stream().flatMap(s -> s.failed().stream()).toList();
+                long failures = failed.size();
+                for (int round = 1; code == 1 && round <= set.retries && (set.enough == 0 || failed.size() < set.enough); round++) {
+                    // Some can't be named for another try. Gradle's plugin finds a way of its own.
+                    if (failed.contains("")) return "retry";
+                    // What the JVMs before still hold has to be free.
+                    settle("");
+                    Set<String> again = new LinkedHashSet<>(failed);
+                    Path page = dir.resolve("again" + round);
+                    Spare s = start(plan.another(shares.size() + round));
+                    all.add(s.process);
+                    code = Math.abs(talk(req, s, build, w -> {
+                        w.write("part\t" + page + "\n");
+                        for (String id : again) w.write("again\t" + id + "\n");
+                        for (String o : options) if (o.startsWith("log\t")) w.write(o + "\n");
+                    }, uncounted));
+                    List<Page.Suite> more = Page.read(List.of(page));
+                    // Gone, or skipped this time: the plugin has rules for that.
+                    if (code == 3 || more.stream().anyMatch(x -> x.count("skipped") > 0)) return "retry";
+                    failed = more.stream().flatMap(x -> x.failed().stream()).toList();
+                    failures = failed.size();
+                    pages.add(page);
+                }
+                if (pages.size() > shares.size()) {
+                    // Every try is in the reports.
+                    suites = Page.read(pages);
+                    Page.xml(reports, suites);
+                }
+                counted[0] = failures > 0;
+                if (!html.isEmpty()) Page.write(Path.of(html), suites);
                 if (contexts != null) for (Path f : found) if (Files.exists(f)) Files.write(contexts, Files.readAllBytes(f), StandardOpenOption.APPEND);
+                log.accept("tests: " + suites.stream().mapToLong(s -> s.count("passed") + s.count("failed") + s.count("skipped")).sum() + " run, " + failures + " failed, " + suites.stream().mapToLong(s -> s.count("skipped")).sum() + " skipped");
             } finally {
-                for (Spare s : all) if (!CLOSING.containsKey(s.process)) s.process.destroyForcibly();
+                next.set(shares.size());
+                for (Process x : all) if (!CLOSING.containsKey(x)) x.destroyForcibly();
                 JavaCompiler.deleteTree(dir);
             }
-            log.accept("tests: " + sums[0] + " run, " + sums[1] + " failed, " + sums[2] + " skipped");
         }
+        if (code == 3 && (!filtered || set.lenient)) code = 0;
         double seconds = (System.nanoTime() - from) / 1e9;
+        times.putAll(times(reports));
+        if (!times.isEmpty()) write(clock, times.entrySet().stream().map(e -> e.getKey() + "\t" + e.getValue()).sorted().toList());
         if (reach != null) reach.record(record, reports, contexts);
         if (contexts != null) Files.deleteIfExists(contexts);
         if (!settled.isEmpty()) log.accept("--affected: " + settled.size() + (settled.size() == 1 ? " test class" : " test classes") + " not run again, as nothing they use has changed");
@@ -200,7 +250,29 @@ final class Tests {
             write(notes, known);
         }
         if (Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
-        return switch (code) { case 0 -> "ok"; case 3 -> shares.size() == 1 ? "nomatch" : "failed"; default -> "failed"; };
+        if (code == 1 && set.ignore && counted[0]) {
+            for (String l : List.of("", "There were failing tests. See the reports at: " + (html.isEmpty() ? reports : Path.of(html, "index.html")).toUri())) log.accept("say: " + l);
+            return "ok";
+        }
+        return switch (code) { case 0 -> "ok"; case 3 -> "nomatch"; default -> "failed"; };
+    }
+
+    /** What a build says about its tests as a whole. The rest of the options is for each test JVM. */
+    private record Settings(int forks, int every, boolean ignore, boolean lenient, int retries, int enough) {
+        private static final Set<String> KINDS = Set.of("forks", "every", "ignore", "lenient", "retry", "main");
+
+        static boolean mine(String option) { return KINDS.contains(option.substring(0, option.indexOf('\t'))); }
+
+        static Settings of(Request req) {
+            Map<String, String> of = new HashMap<>();
+            for (String o : req.all("option")) if (mine(o)) of.put(o.substring(0, o.indexOf('\t')), o.substring(o.indexOf('\t') + 1));
+            String[] retry = of.getOrDefault("retry", "0 0").split(" ");
+            // `--max-workers`.
+            int most = Integer.parseInt(req.get("workers", "0"));
+            int forks = Math.min(Integer.parseInt(of.getOrDefault("forks", "1")), Runtime.getRuntime().availableProcessors());
+            return new Settings(most > 0 ? Math.min(forks, most) : forks, Integer.parseInt(of.getOrDefault("every", "0")), of.containsKey("ignore"), of.containsKey("lenient"),
+                Integer.parseInt(retry[0]), Integer.parseInt(retry[1]));
+        }
     }
 
     private static Path jars(Path notes) { return notes.resolveSibling(notes.getFileName() + ".jars"); }
@@ -281,13 +353,24 @@ final class Tests {
                 if (!m.matches()) continue;
                 Path to = Path.of(req.get("cwd")).resolve(m.group(2));
                 Files.createDirectories(to.getParent());
-                Files.move(s.cover, to, StandardCopyOption.REPLACE_EXISTING);
+                // Such files may follow one another in one.
+                synchronized (COVER) {
+                    if (!Files.exists(to)) { Files.move(s.cover, to, StandardCopyOption.REPLACE_EXISTING); continue; }
+                    try (OutputStream all = Files.newOutputStream(to, StandardOpenOption.APPEND)) { Files.copy(s.cover, all); }
+                    Files.delete(s.cover);
+                }
             }
         }
         return code;
     }
 
     private static final Pattern SUITE = Pattern.compile("<testsuite name=\"([^\"]*)\".* time=\"([0-9.]+)\"");
+
+    private static Map<String, Double> clock(Path file) throws IOException {
+        Map<String, Double> times = new HashMap<>();
+        if (Files.exists(file)) for (String l : Files.readAllLines(file)) { int at = l.indexOf('\t'); times.put(l.substring(0, at), Double.valueOf(l.substring(at + 1))); }
+        return times;
+    }
 
     /** How long each class took the last time, with those inside it. */
     private static Map<String, Double> times(Path reports) throws IOException {
@@ -312,8 +395,13 @@ final class Tests {
         return at < 0 ? name : name.substring(0, at);
     }
 
-    /** Test classes for each JVM, so that all take about as long. Not more JVMs than are worth starting. */
-    private static List<List<String>> shares(List<String> roots, Set<String> settled, Map<String, Double> times, int most) throws IOException {
+    /** Whether `--tests` may pick something in a class: only one that names another for certain leaves it out. */
+    private static boolean may(String filter, String name) {
+        return filter.contains("*") || ("." + filter + ".").contains("." + name.substring(name.lastIndexOf('.') + 1) + ".") || filter.contains("$");
+    }
+
+    /** Test classes for each JVM, so that all take about as long. Not more JVMs than are worth starting, unless the build says how many classes each may have. */
+    private static List<List<String>> shares(List<String> roots, Set<String> settled, Map<String, Double> times, Settings set, List<String> filters) throws IOException {
         Set<String> names = new TreeSet<>();
         for (String root : roots) {
             Path dir = Path.of(root);
@@ -325,8 +413,9 @@ final class Tests {
             }
         }
         for (String s : settled) names.remove(s.replace('/', '.'));
+        if (!filters.isEmpty()) names.removeIf(n -> filters.stream().noneMatch(f -> may(f, n)));
         double total = names.stream().mapToDouble(n -> times.getOrDefault(n, 0.)).sum();
-        int count = Math.min(times.isEmpty() ? most : Math.min(most, 1 + (int) (total / WORTH)), names.size());
+        int count = set.every > 0 ? (names.size() + set.every - 1) / set.every : Math.min(times.isEmpty() ? set.forks : Math.min(set.forks, 1 + (int) (total / WORTH)), names.size());
         if (count < 2) return List.of(List.of());
         // One not seen before, or that has no tests, goes where there is room.
         List<String> order = new ArrayList<>(names);
@@ -335,8 +424,8 @@ final class Tests {
         List<List<String>> shares = new ArrayList<>();
         for (int i = 0; i < count; i++) shares.add(new ArrayList<>());
         for (String n : order) {
-            int to = 0;
-            for (int i = 1; i < count; i++) if (load[i] < load[to]) to = i;
+            int to = -1;
+            for (int i = 0; i < count; i++) if ((set.every == 0 || shares.get(i).size() < set.every) && (to < 0 || load[i] < load[to])) to = i;
             shares.get(to).add(n);
             load[to] += Math.max(times.getOrDefault(n, 0.), .01);
         }
@@ -363,7 +452,7 @@ final class Tests {
         // Each time class data outgrows a threshold that starts at 21 MB, the whole heap is marked: Spring passes it many times. A project's own value wins.
         cmd.add("-XX:MetaspaceSize=256m");
         cmd.addAll(req.all("jvmarg"));
-        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), "bloodle.junit.TestMain", notes.toString()));
+        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), req.all("option").contains("main\told") ? "bloodle.junit.Old" : "bloodle.junit.TestMain", notes.toString()));
         Map<String, String> env = environment(req);
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });

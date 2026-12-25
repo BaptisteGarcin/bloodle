@@ -31,32 +31,42 @@ class Export {
 
     static boolean standard(Object a) { ['StandardTaskAction', 'IncrementalTaskAction', 'IncrementalInputsTaskAction'].any { a.class.name.contains(it) } }
 
-    /** What a task does, without the test-retry plugin's own: they only prepare for tests that fail, and those builds go to Gradle. */
+    /** What a task does, without the test-retry plugin's own: they only prepare for tests that fail, which bloodle does itself or leaves to a build in Gradle. */
     static List<Object> actions(Task t) { t.actions.findAll { a -> !(a.hasProperty('action') && a.action?.class?.name?.with { it.startsWith('org.gradle.testretry.') || it.startsWith(DEVELOCITY) }) } }
 
     /** Develocity puts actions on every test task. They only act if one of its features is on, which `test` looks at. */
     static final String DEVELOCITY = 'com.gradle.enterprise.gradleplugin.testacceleration.'
 
-    /** Whether a test that failed once may still pass. Where that is to fail the build all the same, the first run settles it. */
-    static boolean retried(Task t) {
-        [t.extensions.findByName('retry'), t.extensions.findByName('develocity')?.testRetry].any { r ->
+    /** The plugin's settings if a test that failed once may still pass. Where that is to fail the build all the same, the first run settles it. */
+    static Object retrier(Task t) {
+        [t.extensions.findByName('retry'), t.extensions.findByName('develocity')?.testRetry].find { r ->
             r != null && (r.maxRetries.getOrElse(0) as int) > 0 && !r.failOnPassedAfterRetry.getOrElse(false)
         }
+    }
+
+    /** Whether bloodle can do what the test-retry plugin would: try each test that failed again. */
+    static boolean own(Object r) {
+        def none = { Object of, List<String> names -> of == null || names.every { n -> !of.hasProperty(n) || !of."$n".getOrElse([]) } }
+        none(r.hasProperty('filter') ? r.filter : null, ['includeClasses', 'includeAnnotationClasses', 'excludeClasses', 'excludeAnnotationClasses']) &&
+            none(r.hasProperty('classRetry') ? r.classRetry : null, ['includeClasses', 'includeAnnotationClasses'])
+    }
+
+    /** What Gradle prints of a test run, besides the tests that fail. */
+    static List<String> shown(Object log) {
+        def events = log.events*.name(), out = []
+        if ('PASSED' in events) out << 'log\t+passed'
+        if ('SKIPPED' in events) out << 'log\t+skipped'
+        if ('STARTED' in events) out << 'log\t+started'
+        if ('STANDARD_OUT' in events) out << 'log\t+out'
+        if ('STANDARD_ERROR' in events) out << 'log\t+err'
+        if (log.exceptionFormat.name() == 'FULL') out << 'log\t+full'
+        out
     }
 
     /** Extra actions, conditions or a disabled state change what a task does. `first`: it may have actions of its own before the real one. */
     static void plain(Task t, boolean first = false) {
         def main = actions(t).findIndexOf { standard(it) }
         if (followed(t)) {
-            need(!prepared(t), 'both doFirst and doLast')
-            // What these collect is lost here, and the actions may well be about it.
-            ['testListenerSubscriptions', 'testOutputListenerSubscriptions'].each { n ->
-                def f = AbstractTestTask.getDeclaredField(n)
-                f.accessible = true
-                def of = f.get(t), all = of.class.getDeclaredField('subscribedListeners')
-                all.accessible = true
-                need(all.get(of).empty, 'doLast and test listeners')
-            }
             return
         }
         actions(t).eachWithIndex { a, i ->
@@ -75,6 +85,88 @@ class Export {
             if (from?.startsWith('net.ltgt.gradle.errorprone.ErrorPronePlugin$') && shown.toString().contains('Configure forking for errorprone')) return
             throw new Custom("extra action ${shown} ${from}")
         }
+    }
+
+    /** A test task's own listeners, which Gradle keeps to itself: null if there are none. */
+    static Object listeners(Task t, String kind) {
+        def f = AbstractTestTask.getDeclaredField(kind + 'Subscriptions')
+        f.accessible = true
+        def of = f.get(t), all = of.class.getDeclaredField('subscribedListeners')
+        all.accessible = true
+        if (all.get(of).empty) return null
+        def get = of.class.getDeclaredMethod('get')
+        get.accessible = true
+        get.invoke(of).source
+    }
+
+    /** An object of Gradle's that only answers. */
+    static Object answers(Class type, String shown, Map values) {
+        java.lang.reflect.Proxy.newProxyInstance(type.classLoader, [type] as Class[], { self, m, args ->
+            if (m.name == 'toString') return shown
+            if (m.name == 'hashCode') return System.identityHashCode(self)
+            if (m.name == 'equals') return self.is(args[0])
+            values.containsKey(m.name) ? values[m.name] : List.isAssignableFrom(m.returnType) ? [] : m.returnType == int ? 0 : m.returnType == long ? 0L : m.returnType == boolean ? false : null
+        } as java.lang.reflect.InvocationHandler)
+    }
+
+    /** bloodle has Gradle keep quiet, and its daemon then sends nothing less than that. What the build's own actions log is printed. */
+    static void aloud(Object gradle, Closure does) {
+        def out = null, hears = null
+        if (!System.getProperty('bloodle.quiet')) try {
+            def type = Class.forName('org.gradle.internal.logging.events.OutputEventListener', true, gradle.class.classLoader)
+            hears = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, [type] as Class[], { self, m, args ->
+                if (m.name == 'equals') return self.is(args[0])
+                if (m.name == 'hashCode') return System.identityHashCode(self)
+                def e = m.name == 'onOutput' ? args[0] : null
+                if (e != null && e.class.simpleName == 'LogEvent' && e.logLevel in [LogLevel.LIFECYCLE, LogLevel.WARN]) {
+                    System.out.println(e.message)
+                    e.throwable?.printStackTrace(System.out)
+                }
+                null
+            } as java.lang.reflect.InvocationHandler)
+            out = gradle.services.get(Class.forName('org.gradle.internal.logging.LoggingOutputInternal', true, gradle.class.classLoader))
+            out.addOutputEventListener(hears)
+        } catch (Exception | LinkageError x) { out = null }
+        try { does() } finally { out?.removeOutputEventListener(hears) }
+    }
+
+    /** Tells a test task's listeners what the reports say of the tests bloodle has run. Whether one failed. */
+    static boolean replay(Task t) {
+        def to = listeners(t, 'testListener'), files = t.reports.junitXml.outputLocation.get().asFile.listFiles()?.findAll { it.name ==~ /TEST-.*\.xml/ }?.sort() ?: []
+        def suites = files.collect { new groovy.xml.XmlSlurper(false, false).parse(it) }
+        def broken = suites.any { it.testcase.any { c -> !c.failure.isEmpty() } }
+        if (to == null) return broken
+        def described = { String name, String shown, String type, Object parent -> answers(TestDescriptor, shown, [getName: name, getDisplayName: type && parent && name != type ? name : shown.replaceAll(/^Test class /, ''), getClassName: type, isComposite: type == null || name == type, getParent: parent]) }
+        // Groovy trips over `long` here.
+        def told = { from, millis, all, bad, off, errors ->
+            answers(TestResult, 'test result', [getResultType: bad ? TestResult.ResultType.FAILURE : off == all && all == 1 ? TestResult.ResultType.SKIPPED : TestResult.ResultType.SUCCESS, getStartTime: from, getEndTime: from + millis,
+                getTestCount: all as long, getSuccessfulTestCount: (all - bad - off) as long, getFailedTestCount: bad as long, getSkippedTestCount: off as long, getException: errors ? errors[0] : null, getExceptions: errors])
+        }
+        def ms = { x -> ((x.toString() ?: '0') as BigDecimal) * 1000 as long }
+        def now = System.currentTimeMillis(), whole = suites.sum(0L) { ms(it.@time) } as long, start = now - whole
+        def run = described("Gradle Test Run $t.path".toString(), "Gradle Test Run $t.path".toString(), null, null), worker = described('Gradle Test Executor 1', 'Gradle Test Executor 1', null, run)
+        def sum = { name -> suites.sum(0) { it."@$name".toString() as int } as int }
+        to.beforeSuite(run)
+        to.beforeSuite(worker)
+        long at = start
+        suites.each { s ->
+            def name = s.@name.toString(), own = described(name, "Test class $name".toString(), name, worker), first = at
+            to.beforeSuite(own)
+            s.testcase.each { c ->
+                def one = described(c.@name.toString(), "Test ${c.@name}($name)".toString(), name, own), bad = !c.failure.isEmpty()
+                to.beforeTest(one)
+                // The real one is gone with its JVM. This prints the same.
+                def text = c.failure.text().readLines(), error = !bad ? [] : [new Throwable(c.failure.@message.toString()) { String toString() { getMessage() } }]
+                error.each { e -> e.stackTrace = text.findAll { it =~ /^\s+at / }.collect { l -> def m = l =~ /at (?:.*\/)?([\w.$]+)\.([\w$<>]+)\(([^:)]*)(?::(\d+))?\)/; m ? new StackTraceElement(m[0][1], m[0][2], m[0][3], (m[0][4] ?: '-1') as int) : null }.findAll() as StackTraceElement[] }
+                to.afterTest(one, told(at, ms(c.@time), 1, bad ? 1 : 0, c.skipped.isEmpty() ? 0 : 1, error))
+                at += ms(c.@time)
+            }
+            to.afterSuite(own, told(first, at - first, s.@tests.toString() as int, s.@failures.toString() as int, s.@skipped.toString() as int, []))
+        }
+        def all = told(start, now - start, sum('tests'), sum('failures'), sum('skipped'), [])
+        to.afterSuite(worker, all)
+        to.afterSuite(run, all)
+        broken
     }
 
     /** Whether a test task has actions after the real one. */
@@ -404,17 +496,26 @@ class Export {
 
     Map test(Project p, Task t) {
         always(t)
-        need(t.testFramework.class.name.contains('JUnitPlatform'), 'not the JUnit Platform')
-        def o = t.options
-        def tags = o.includeTags.collect { 'tag\t+' + it } + o.excludeTags.collect { 'tag\t-' + it } + o.includeEngines.collect { 'engine\t+' + it } + o.excludeEngines.collect { 'engine\t-' + it }
+        def o = t.options, old = t.testFramework.class.name.endsWith('.JUnitTestFramework')
+        need(old || t.testFramework.class.name.contains('JUnitPlatform'), 'TestNG')
+        if (old) need(!o.includeCategories && !o.excludeCategories, 'JUnit categories')
+        need(!t.hasProperty('dryRun') || !t.dryRun.getOrElse(false), 'a dry run')
+        def tags = old ? ['main\told'] : o.includeTags.collect { 'tag\t+' + it } + o.excludeTags.collect { 'tag\t-' + it } + o.includeEngines.collect { 'engine\t+' + it } + o.excludeEngines.collect { 'engine\t-' + it }
         t.includes.each { tags << 'file\t+' + it }
         t.excludes.each { tags << 'file\t-' + it }
+        t.filter.includePatterns.each { tags << 'name\t+' + it }
+        t.filter.excludePatterns.each { tags << 'name\t-' + it }
+        if (!t.filter.failOnNoMatchingTests) tags << 'lenient\t+'
+        if (t.ignoreFailures) tags << 'ignore\t+'
         if (t.maxParallelForks > 1) tags << "forks\t${t.maxParallelForks}".toString()
-        def develocity = t.extensions.findByName('develocity')
+        if (t.forkEvery > 0) tags << "every\t${t.forkEvery}".toString()
+        tags += shown(t.testLogging)
+        def develocity = t.extensions.findByName('develocity'), again = retrier(t)
         need(develocity || !t.actions.any { a -> a.hasProperty('action') && a.action?.class?.name?.startsWith(DEVELOCITY) }, 'an old Develocity')
         ['testDistribution', 'predictiveTestSelection'].each { n -> need(!develocity?."$n"?.enabled?.getOrElse(false), "Develocity's $n") }
-        need(!t.filter.includePatterns && !t.filter.excludePatterns, 'test patterns')
-        need(t.forkEvery == 0 && !t.ignoreFailures && t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
+        // Choices of its own, which the plugin has to make.
+        if (again && own(again)) tags << "retry\t${again.maxRetries.get()} ${again.maxFailures.getOrElse(0)}".toString()
+        need(t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
         def ss = tested(p, t)
         need(ss != null && ss.name != 'main', 'test classes')
         // Groovy, say. KSP has a folder elsewhere.
@@ -423,7 +524,8 @@ class Export {
         need(!(home(p, ss.name) in foreign), 'classes compiled by Gradle')
         need(t.reports.junitXml.outputLocation.get().asFile == new File(p.layout.buildDirectory.get().asFile, "test-results/$t.name"), 'report folder')
         def path = loose ? split(t.classpath.files, null, 'main', true) : split(t.classpath.files, home(p, ss.name), ss.name, true)
-        if (!path.jars.any { it =~ /junit-platform-launcher-[^\/]*$/ }) {
+        if (old) need(path.jars.any { it =~ /[\/\\]junit-(dep-)?4\.\d+[^\/\\]*\.jar$/ }, 'no JUnit 4')
+        else if (!path.jars.any { it =~ /junit-platform-launcher-[^\/]*$/ }) {
             // Gradle would take it from its own installation.
             def engine = path.jars.findResult { def m = it =~ /junit-platform-engine-([^\/]*)\.jar$/; m ? m[0][1] : null }
             need(engine != null, 'no JUnit Platform engine')
@@ -643,7 +745,7 @@ class Export {
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileTestKotlin' && !(p.path in shared)) { e.data = kotlinc(p, t, 'test'); e.kind = 'compileTestKotlin' }
             else if (t.name == 'processResources' && t instanceof ProcessResources) { e.data = resources(p, t, 'main'); e.kind = 'processResources' }
             else if (t.name == 'processTestResources' && !(p.path in shared) && t instanceof ProcessResources) { e.data = resources(p, t, 'test'); e.kind = 'processTestResources' }
-            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.retries = retried(t); e.project = home(p, tested(p, t).name); e.last = followed(t) }
+            else if (t instanceof Test) { e.data = test(p, t); e.kind = 'test'; e.retries = retrier(t).with { it != null && !own(it) }; e.project = home(p, tested(p, t).name); e.last = followed(t) || listeners(t, 'testListener') != null; need(listeners(t, 'testOutputListener') == null, 'a listener for what tests print') }
             else if (t instanceof JavaCompile && (compiles = setOf(p) { it.compileJavaTaskName == t.name })) { e.data = javac(p, t, compiles.name); e.kind = 'compileJava' }
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && (compiles = setOf(p) { it.getCompileTaskName('kotlin') == t.name })) { e.data = kotlinc(p, t, compiles.name); e.kind = 'compileKotlin' }
             else if (t instanceof ProcessResources && (compiles = setOf(p) { it.processResourcesTaskName == t.name })) { e.data = resources(p, t, compiles.name); e.kind = 'processResources' }
@@ -807,7 +909,7 @@ class Export {
                 if (e.id in o.after) o.after << id
                 if (e.id in o.closes) o.closes << id
             }
-            tasks.add(tasks.indexOf(e) + 1, [id: id, project: e.project, kind: 'other', why: 'doLast', data: [dirs: [results]], inputs: [results], outputs: ([results] + e.data.outputs + t.outputs.files.files.findAll { !(it in [t.binaryResultsDirectory.get().asFile, t.reports.html.outputLocation.get().asFile]) }.collect { it.path }).unique(), after: [e.id], closes: []])
+            tasks.add(tasks.indexOf(e) + 1, [id: id, project: e.project, kind: 'other', why: 'doLast', data: [dirs: [results]], inputs: [results], outputs: ([results] + e.data.outputs + t.outputs.files.files.findAll { !(it in [t.binaryResultsDirectory.get().asFile, t.reports.html.outputLocation.get().asFile]) }.collect { it.path }).unique(), after: [e.id], closes: listeners(t, 'testListener') != null ? [e.id] : []])
         }
         tasks.findAll { it.missing }.each { gone ->
             if (tasks.any { it.data.modules?.contains(gone.project) }) throw new Custom("${gone.id} is disabled but needed")
@@ -842,7 +944,7 @@ class Export {
         tasks.each { e ->
             if (!e.first) return
             def t = graph.find { it.path == e.id }, read = new TreeSet<String>()
-            e.steady = steady(t, files.findAll { it.hash }.collect { new File(it.path) }, read)
+            e.steady = !followed(t) && steady(t, files.findAll { it.hash }.collect { new File(it.path) }, read)
             if (!e.steady) read.clear()
             // Relative to the project or to the root: both count.
             e.read = read.collectMany { n -> new File(n).absolute ? [n] : [new File(t.project.projectDir, n).path, new File(t.project.rootDir, n).path] }.unique()
@@ -890,11 +992,16 @@ if (gradle.parent == null && System.getProperty('bloodle.last')) {
             def cut = path.lastIndexOf(':'), name = path.substring(cut + 1 + 'bloodleLast_'.length())
             def p = gradle.rootProject.project(cut == 0 ? ':' : path.substring(0, cut))
             p.tasks.register('bloodleLast_' + name) {
+                try { logging.setLevelInternal(LogLevel.LIFECYCLE) } catch (Throwable x) { }
                 doLast {
                     def t = p.tasks.getByName(name)
                     def wait = System.getProperty('bloodle.wait')
                     if (wait && !waited(wait)) return
-                    Export.actions(t).with { it.drop(it.findIndexOf { a -> Export.standard(a) } + 1) }.each { it.execute(t) }
+                    Export.aloud(gradle) {
+                        def broken = Export.replay(t)
+                        // As in Gradle, a failed test ends its task.
+                        if (!broken || t.ignoreFailures) Export.actions(t).with { it.drop(it.findIndexOf { a -> Export.standard(a) } + 1) }.each { it.execute(t) }
+                    }
                     if (wait) new File(wait).text = ''
                 }
             }
@@ -908,13 +1015,14 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
             def cut = path.lastIndexOf(':'), name = path.substring(cut + 1), to = new File(target)
             def p = gradle.rootProject.project(cut == 0 ? ':' : path.substring(0, cut))
             p.tasks.register('bloodleFirst_' + name) {
+                try { logging.setLevelInternal(LogLevel.LIFECYCLE) } catch (Throwable x) { }
                 doLast {
                     def t = p.tasks.getByName(name)
                     if (!waited(target)) return
                     // bloodle deletes both, once Gradle is done: a lost connection may run this twice.
                     // Gradle 9 won't compute it without the task that finds it, which bloodle has run.
                     if (!(t instanceof Test)) t.mainClass = 'known.to.Bloodle'
-                    Export.actions(t).takeWhile { !Export.standard(it) }.each { it.execute(t) }
+                    Export.aloud(gradle) { Export.actions(t).takeWhile { !Export.standard(it) }.each { it.execute(t) } }
                     def export = new Export()
                     export.loose = true
                     export.owners(gradle)
