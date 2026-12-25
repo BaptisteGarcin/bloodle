@@ -152,6 +152,8 @@ compiler has to warm up; the worker then stays for 3 hours.
 - Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between
   modules can change it.
 - A `./gradlew` started by hand right after bloodle does not wait for test JVMs that are still closing down.
+- Java for an older JDK is compiled by the worker's javac with that JDK's level, not by the older javac. The classes do the same,
+  but their bytes can differ.
 - `--stop` stops bloodle's workers, not Gradle's daemons. A Gradle daemon that bloodle had to start leaves after 10 idle
   minutes instead of 3 hours.
 - Tested on macOS (Apple silicon), Linux (x86-64; ARM with fewer checks) and Windows Server 2025 (x86-64), on GitHub's
@@ -203,4 +205,5 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/closing.py DIR` | test JVMs that close down late (bloodle alone) |
 | `checks/isolation.py DIR` | the JVM started ahead of time cannot be noticed (bloodle alone) |
 | `checks/kc.py DIR` | Kotlin compiled by kc, given in `BLOODLE_KC` (bloodle alone) |
+| `checks/projects.py DIR` | open source projects as they are, with times; `BLOODLE_KC` adds kc |
 | `checks/bench.py DIR` | the timings without Spring |

@@ -1,0 +1,71 @@
+# Open source projects as they are, against their own Gradle: what is built, the tests, the times. Usage: python3 checks/projects.py WORKDIR [name...]
+# Needs JDK 17 and 21. EDITS is how many one-line edits each timing is the median of (3). With BLOODLE_KC, Kotlin projects are built with kc as well.
+import os,re,shutil,statistics,subprocess,sys,time
+S=os.path.abspath(sys.argv[1]); names=sys.argv[2:]; sys.argv=['x',S]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
+EDITS=int(os.environ.get('EDITS','3')); KC=os.environ.get('BLOODLE_KC','')
+JDKS=','.join(v for k,v in sorted(os.environ.items()) if re.match(r'JAVA_HOME_\d+_',k))
+PROJECTS={
+'petclinic':('spring-projects/spring-petclinic','3be767b4d6ebde5e331302c546d31a3e6884737c','src/main/java/org/springframework/samples/petclinic/owner/Owner.java',['classes','test']),
+'petclinic-kotlin':('spring-petclinic/spring-petclinic-kotlin','a2a84574c73051783dbe6ef8dc02490a47ebc0c0','src/main/kotlin/org/springframework/samples/petclinic/owner/Owner.kt',['classes','test']),
+'resilience4j':('resilience4j/resilience4j','2671d78c7b9852f9947199a932b26e050c0c6d65','resilience4j-core/src/main/java/io/github/resilience4j/core/ClassUtils.java',[':resilience4j-core:classes',':resilience4j-core:test']),
+}
+def git(*a): subprocess.run(['git',*a],check=True,capture_output=True)
+def fetch(name,repo,commit):
+    d=f'{S}/src-{name}'
+    if not os.path.exists(d+'/.git/bloodle-ready'):
+        shutil.rmtree(d,ignore_errors=True); git('init','-q',d); git('-C',d,'fetch','-q','--depth','1','https://github.com/'+repo,commit); git('-C',d,'checkout','-q','FETCH_HEAD'); open(d+'/.git/bloodle-ready','w').close()
+    return d
+def edit(f,i):
+    t=open(f,encoding='utf-8').read()
+    if f.endswith('.kt'): t+=f'\ninternal fun bloodle{i}(name: String) = name + "{i}"\n'
+    else: k=t.rstrip().rfind('}'); t=t[:k]+f'\n    static int bloodle{i}(int n) {{\n        return n + {i};\n    }}\n'+t[k:]
+    open(f,'w',encoding='utf-8').write(t)
+def shape(f):
+    # bloodle may use a newer javac for the same level: its code differs a little, what others see of the class does not.
+    return subprocess.run([os.environ['JAVA_HOME']+'/bin/javap','-p','-s','-constants',f],capture_output=True,text=True).stdout
+def differences(g,b):
+    p,q=X.tree(g),X.tree(b); out=[f'{k}: only one has it' for k in sorted(set(p)^set(q))]
+    for k in sorted(set(p)&set(q)):
+        # The SBOM has a serial number and a time. Spring's generated test contexts hold random names.
+        if p[k]==q[k] or '/sbom/' in k or '/aotTest/' in k: continue
+        if not k.endswith('.class') or shape(f'{g}/{k}')!=shape(f'{b}/{k}'): out.append(k+': differs')
+    # Some parameterized tests are named after an object's address.
+    named=lambda d: sorted((c,re.sub(r'@[0-9a-f]+\b','@',n),*r) for c,n,*r in X.tests(d))
+    if named(g)!=named(b): out.append('tests differ')
+    return out
+GOOD=True
+def main():
+    global GOOD
+    rows=[]
+    for name,(repo,commit,file,goals) in PROJECTS.items():
+        if names and name not in names: continue
+        src=fetch(name,repo,commit); tools=['gradle','bloodle']+(['kc'] if KC and file.endswith('.kt') else [])
+        D={t:f'{S}/{name}-{t}' for t in tools}
+        # Containers would time their download: tests that need Docker are skipped on both sides.
+        E={t:dict(os.environ,BLOODLE_HOME=f'{S}/projects-home',DOCKER_HOST='tcp://127.0.0.1:1') for t in tools}
+        for t in tools: E[t].pop('BLOODLE_KC',None)
+        if 'kc' in tools: E['kc']['BLOODLE_KC']=KC
+        for goal in goals:
+            for d in D.values():
+                shutil.rmtree(d,ignore_errors=True); shutil.copytree(src,d,symlinks=True)
+                with open(d+'/gradle.properties','a') as f: f.write('\norg.gradle.caching=false\n'+(f'org.gradle.java.installations.paths={JDKS}\n' if JDKS else ''))
+            took={}
+            def step(label,native=True):
+                global GOOD
+                line=[]; bad=[]
+                for t in tools:
+                    a=time.time(); r=subprocess.run([host.gradlew(D[t]),'--console=plain',goal] if t=='gradle' else [X.B,goal],cwd=D[t],env=E[t],capture_output=True,text=True,timeout=900); s=time.time()-a
+                    took.setdefault((t,label.split()[0]),[]).append(s); line.append(f'{t} {s:.2f}s')
+                    if r.returncode: bad.append(f'{t} exits {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')
+                    if t!='gradle' and native and 'using Gradle' in r.stderr: bad.append(r.stderr[:300])
+                    if t=='kc' and label.startswith('edit'): line+=[l for l in r.stdout.splitlines() if 'kc left this' in l][:1]
+                for t in tools[1:]: bad+=[f'{t}: {x}' for x in differences(D['gradle'],D[t])[:6]]
+                GOOD=GOOD and not bad; print('DIFF' if bad else 'OK  ',f'{name} {goal} {label}: '+', '.join(line),*bad,flush=True)
+            step('first',native=False); step('nothing')
+            for i in range(EDITS):
+                for d in D.values(): edit(f'{d}/{file}',i)
+                step(f'edit {i+1}')
+            for label in 'nothing','edit': rows.append((name,goal,label,len(X.tests(D['gradle'])),*[f'{t} {statistics.median(took[t,label][-EDITS:]):.2f}s' for t in tools]))
+    subprocess.run([X.B,'--stop'],env=dict(os.environ,BLOODLE_HOME=f'{S}/projects-home'),capture_output=True)
+    print('\nMedians:'); [print(*r,sep=' | ') for r in rows]
+if __name__=='__main__': main(); sys.exit(0 if GOOD else 1)
