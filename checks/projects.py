@@ -37,12 +37,15 @@ GOOD=True
 def main():
     global GOOD
     rows=[]
+    # Testcontainers finds Docker's socket whatever DOCKER_HOST says. GitHub's machines are thrown away afterwards.
+    if os.environ.get('GITHUB_ACTIONS')=='true' and sys.platform=='linux': subprocess.run(['sudo','systemctl','stop','docker.socket','docker.service'])
     for name,(repo,commit,file,goals) in PROJECTS.items():
         if names and name not in names: continue
         src=fetch(name,repo,commit); tools=['gradle','bloodle']+(['kc'] if KC and file.endswith('.kt') else [])
         D={t:f'{S}/{name}-{t}' for t in tools}
         # Containers would time their download: tests that need Docker are skipped on both sides.
-        E={t:dict(os.environ,BLOODLE_HOME=f'{S}/projects-home',DOCKER_HOST='tcp://127.0.0.1:1') for t in tools}
+        # Each with a worker of its own: one keeps a test JVM ready for the last project only, and two copies in turn would never have it.
+        E={t:dict(os.environ,BLOODLE_HOME=f'{S}/home-{t}',DOCKER_HOST='tcp://127.0.0.1:1') for t in tools}
         for t in tools: E[t].pop('BLOODLE_KC',None)
         if 'kc' in tools: E['kc']['BLOODLE_KC']=KC
         for goal in goals:
@@ -71,6 +74,6 @@ def main():
                 for d in D.values(): edit(f'{d}/{file}',i)
                 step(f'edit {i+1}')
             for label in 'nothing','edit': rows.append((name,goal,label,len(X.tests(D['gradle'])),*[f'{t} {statistics.median(took[t,label][-EDITS:]):.2f}s' for t in tools]))
-    subprocess.run([X.B,'--stop'],env=dict(os.environ,BLOODLE_HOME=f'{S}/projects-home'),capture_output=True)
+    for t in 'bloodle','kc': subprocess.run([X.B,'--stop'],env=dict(os.environ,BLOODLE_HOME=f'{S}/home-{t}'),capture_output=True)
     print('\nMedians:'); [print(*r,sep=' | ') for r in rows]
 if __name__=='__main__': main(); sys.exit(0 if GOOD else 1)

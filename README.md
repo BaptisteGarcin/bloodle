@@ -72,10 +72,11 @@ commits. Tests that need Docker are skipped on both sides.
 | spring-petclinic (Spring Boot 4.2.0, Gradle 9.9.3) | nothing to do, `classes` | 0.9 s | 0.02 s |
 | | one line, `classes` | 1.0 s | 0.3 s |
 | | one line, `test` (84 tests) | 19.2 s | 14.9 s |
-| spring-petclinic-kotlin (Spring Boot 4.2.1, Kotlin 2.5.0, Gradle 9.9.4) | nothing to do, `classes` | 1.0 s | 0.01 s |
-| | one line, `classes` | 1.2 s | 0.4 s |
-| | one line, `test` (54 tests) | 9.8 s | 7.2 s |
-| | the same with `BLOODLE_KC` | 9.8 s | 7.3 s |
+| spring-petclinic-kotlin (Spring Boot 4.2.1, Kotlin 2.5.0, Gradle 9.9.4) | nothing to do, `classes` | 0.9 s | 0.01 s |
+| | one line, `classes` | 1.1 s | 0.4 s |
+| | the same with `BLOODLE_KC` | 1.1 s | 0.04 s |
+| | one line, `test` (54 tests) | 9.5 s | 4.8 s |
+| | the same with `BLOODLE_KC` | 9.5 s | 4.2 s |
 | resilience4j-core (Gradle 9.4.1) | nothing to do, `classes` | 0.7 s | 0.01 s |
 | | one line, `classes` | 0.7 s | 0.04 s |
 | | one line, `test` (250 tests) | 17.8 s | 16.2 s |
@@ -85,8 +86,7 @@ commits. Tests that need Docker are skipped on both sides.
 - spring-petclinic's SBOM, checked resources and ahead-of-time contexts are made by its own Gradle tasks, and only when what they
   declare changed.
 - Nearly all of resilience4j-core's 16 s are the tests themselves, 11 s of them one class. With `--affected`, the same edit takes 1.3 s.
-- With kc, all 54 tests pass. kc leaves the test sources to the official compiler, as it cannot infer a type in `OwnerControllerTest.kt`, and names a few
-  generated classes otherwise than Kotlin does.
+- With kc, which compiles the tests too, all 54 pass. 15 classes are named or shaped otherwise than Kotlin does.
 - reactor-core goes to Gradle whole: error-prone adds an action to `compileJava` that bloodle does not run.
 
 ## What runs natively, and what goes to Gradle
