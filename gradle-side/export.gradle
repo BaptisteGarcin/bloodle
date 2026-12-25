@@ -778,11 +778,13 @@ class Export {
     }
 
     Map jar(Project p, Task t, String set = 'main') {
-        copies(t)
+        copies(t, multi(p) ? 1 : 0)
         def dir = new File(p.layout.buildDirectory.get().asFile, 'libs')
         need(t.archiveFile.get().asFile.parentFile == dir, 'jar folder')
-        need(!mixed(p, setOf(p) { it.name == set }), 'classes of another language')
-        need(t.source.files.every { f -> slashes(f.path).endsWith("/tmp/$t.name/MANIFEST.MF") || setOf(p) { it.name == set }.output.files.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
+        def out = setOf(p) { it.name == set }
+        need(!mixed(p, out), 'classes of another language')
+        def dirs = out instanceof Side ? out.output.classesDirs.files + [out.output.resourcesDir] : out.output.files
+        need(t.source.files.every { f -> slashes(f.path).endsWith("/tmp/$t.name/MANIFEST.MF") || dirs.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
         [file: t.archiveFileName.get(), attributes: attributes(t)]
     }
 
@@ -811,8 +813,8 @@ class Export {
     Map resources(Project p, Task t, String set) {
         // KSP adds its own folder.
         def made = p.plugins.hasPlugin('com.google.devtools.ksp') ? [new File(p.layout.buildDirectory.get().asFile, "generated/ksp/$set/resources")] : []
-        copies(t, made.size())
         def side = multi(p) ? setOf(p) { it.name == set } : null
+        copies(t, made.size() + (side ? 1 : 0))
         def all = side ? side.of.allKotlinSourceSets*.resources : [p.sourceSets[set].resources], from = all.collectMany { it.srcDirs }
         need(t.source.files.every { f -> (from + made).any { f.path.startsWith(it.path + File.separator) } }, 'resources from elsewhere')
         need(t.destinationDir == new File(p.layout.buildDirectory.get().asFile, side ? "processedResources/$side.place" : "resources/$set"), 'output folder')
@@ -874,7 +876,7 @@ class Export {
             if (!(e.kind in APART)) return e
         } catch (Custom x) { e.why = x.message }
         catch (Throwable x) { e.why = x.toString() }
-        // These read the compile tasks' own state, so they only run inside a whole Gradle build.
+        // These read the compile tasks' own state, or write other outputs on their own than in a whole build, so they only run inside a whole Gradle build.
         if (t.class.name =~ /^(org\.jetbrains\.kotlin\.gradle|com\.google\.devtools\.ksp|com\.android)\./) throw new Custom("${t.path}: ${e.why}")
         def apart = e.kind in APART
         if (!apart) e.kind = 'other'
@@ -956,7 +958,7 @@ class Export {
             if (multi(p)) sets(p).each { side ->
                 def at = p.path + '#' + side.name
                 (side.output.classesDirs.files + side.output.resourcesDir).each { outputs[it] = at }
-                def j = side.jarTaskName in p.tasks.names ? p.tasks.getByName(side.jarTaskName) : null
+                def j = side.jarTaskName && side.jarTaskName in p.tasks.names ? p.tasks.getByName(side.jarTaskName) : null
                 if (j instanceof Jar && j.enabled) outputs[j.archiveFile.get().asFile] = at
             }
             if (multi(p) || !p.plugins.hasPlugin('java-base')) return

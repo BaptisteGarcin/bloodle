@@ -1,5 +1,5 @@
-# Builds that Gradle runs whole: Kotlin Multiplatform, KSP 1, Kotlin 1.9, and one with a task that runs each time. bloodle
-# answers by itself exactly when Gradle would find every task up to date.
+# Builds that Gradle runs whole: Kotlin Multiplatform `build` (its metadata tasks), KSP 1, Kotlin 1.9, and one with a task that runs each time. bloodle
+# answers by itself exactly when Gradle would find every task up to date. `checks/kmp.py` covers `jvmTest` and `jvmJar`, which bloodle runs itself.
 # Usage: python3 checks/whole.py WORKDIR [case...], after checks/spring.py WORKDIR java3
 import os,re,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
@@ -8,7 +8,7 @@ S='rootProject.name = "w"\n'; REPO='repositories { mavenCentral() }\n'
 JU='  testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")\n  testRuntimeOnly("org.junit.platform:junit-platform-launcher")\n'
 T='import org.junit.jupiter.api.*\nclass T { @Test fun t() = Assertions.assertTrue(f() > 0) }\n'
 def jvm(kotlin,plugins='',deps='',more=''): return 'plugins {\n  kotlin("jvm") version "'+kotlin+'"\n'+plugins+'}\n'+REPO+'kotlin { jvmToolchain(21) }\ndependencies {\n'+deps+JU+'}\ntasks.test { useJUnitPlatform() }\n'+more
-C={'multi':('jvmTest',{'settings.gradle.kts':S+'include("lib", "app")\n','build.gradle.kts':'plugins { kotlin("multiplatform") version "2.1.0" apply false }\nsubprojects { '+REPO.strip()+' }\n',
+C={'multi':('build',{'settings.gradle.kts':S+'include("lib", "app")\n','build.gradle.kts':'plugins { kotlin("multiplatform") version "2.1.0" apply false }\nsubprojects { '+REPO.strip()+' }\n',
  'lib/build.gradle.kts':'plugins { kotlin("multiplatform") }\nkotlin { jvmToolchain(21); jvm(); sourceSets { commonTest.dependencies { implementation(kotlin("test")) } } }\n','app/build.gradle.kts':'plugins { kotlin("multiplatform") }\nkotlin { jvmToolchain(21); jvm(); sourceSets { commonMain.dependencies { implementation(project(":lib")) }; commonTest.dependencies { implementation(kotlin("test")) } } }\n',
  'lib/src/commonMain/kotlin/A.kt':'fun f() = 1\n','lib/src/commonTest/kotlin/T.kt':'import kotlin.test.*\nclass T { @Test fun t() = assertTrue(f() > 0) }\n','app/src/commonMain/kotlin/B.kt':'fun g() = f() + 1\n','app/src/commonTest/kotlin/U.kt':'import kotlin.test.*\nclass U { @Test fun t() = assertTrue(g() > 0) }\n'},'lib/src/commonMain/kotlin/A.kt','lib/src/jvmMain/kotlin/New.kt'),
 'ksp1':('build',{'settings.gradle.kts':S,'build.gradle.kts':jvm('1.9.25','  id("com.google.devtools.ksp") version "1.9.25-1.0.20"\n','  implementation("com.squareup.moshi:moshi-kotlin:1.15.2")\n  ksp("com.squareup.moshi:moshi-kotlin-codegen:1.15.2")\n'),
