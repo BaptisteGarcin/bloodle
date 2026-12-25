@@ -193,6 +193,24 @@ class Export {
         code.every { settles(it, text, read) }
     }
 
+    /** The JDK a task compiles with. Before Gradle 8 only a project with a toolchain names one: the others use Gradle's own. */
+    static String compiled(Task t) {
+        def c = t.javaCompiler.orNull, o = t.options
+        if (c) return c.metadata.installationPath.asFile.path
+        need(!o.fork || !o.forkOptions.executable, 'a compiler of its own')
+        (o.fork && o.forkOptions.javaHome) ? o.forkOptions.javaHome.path : System.getProperty('java.home')
+    }
+
+    /** The same for the JVM a task starts. */
+    static String launched(Task t) {
+        def l = t.javaLauncher.orNull
+        if (l) return l.metadata.installationPath.asFile.path
+        def java = t.executable ? new File(t.executable) : null
+        if (java == null || !java.absolute) { need(java == null || java.path == 'java', 'a JVM of its own'); return System.getProperty('java.home') }
+        need(java.exists() && java.parentFile.name == 'bin', 'a JVM of its own')
+        java.parentFile.parentFile.path
+    }
+
     /** Settings of a JVM: heap, arguments, properties; then the environment it gets on top of the caller's. */
     static Map jvm(Task t) {
         def args = []
@@ -206,7 +224,7 @@ class Export {
         def env = [:], now = System.getenv()
         t.environment.each { k, v -> if (now[k] != v?.toString()) env[k] = v?.toString() }
         need(now.keySet().every { t.environment.containsKey(it) }, 'environment variables removed')
-        [args: args.collect { it.toString() }, ea: t.enableAssertions, env: env.collect { k, v -> "$k=$v".toString() }, jdk: t.javaLauncher.get().metadata.installationPath.asFile.path]
+        [args: args.collect { it.toString() }, ea: t.enableAssertions, env: env.collect { k, v -> "$k=$v".toString() }, jdk: launched(t)]
     }
 
     /** The argument JaCoCo's plugin would add, with a copy of its agent that no `clean` deletes. */
@@ -290,7 +308,7 @@ class Export {
             need(set == 'main' && t.modularity.inferModulePath.get(), 'module-info.java')
             if (o.javaModuleVersion.present) args += ['--module-version', o.javaModuleVersion.get()]
         }
-        [level: level, released: o.release.present, boot: (o.bootstrapClasspath?.files ?: []).collect { it.path }, args: args, java_dirs: dirs(from), jdk: t.javaCompiler.get().metadata.installationPath.asFile.path,
+        [level: level, released: o.release.present, boot: (o.bootstrapClasspath?.files ?: []).collect { it.path }, args: args, java_dirs: dirs(from), jdk: compiled(t),
          processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, home(p, set), set, true)
     }
 
@@ -444,7 +462,9 @@ class Export {
     }
 
     static void always(Task t) {
-        need(t.onlyIf.specs.every { it.hasProperty('description') && it.description in ['Task is enabled', 'Any of the execution data files exists'] }, 'a condition')
+        // Before Gradle 7.6 they don't say what they are: Gradle's own are known by where they come from.
+        need(t.onlyIf.specs.every { it.hasProperty('description') ? it.description in ['Task is enabled', 'Any of the execution data files exists'] :
+            ['org.gradle.api.internal.AbstractTask', 'org.gradle.testing.jacoco.tasks.JacocoReportBase'].any { own -> it.class.name.startsWith(own) } }, 'a condition')
     }
 
     Map coverage(Task t) {

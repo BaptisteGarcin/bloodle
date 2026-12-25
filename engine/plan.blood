@@ -534,6 +534,8 @@ pub fn worker_jdk(plans: Vec<Plan>, home: str) -> str needs { std.sys.Fs, std.sy
         if l > top { top = l; best = p.jdk.clone() }
     }
     if top > 21 { return best }
+    // Annotation processors reach into javac itself: an older Lombok fails in a newer one. They get the project's own.
+    for p in plans { if top >= 17 && top >= asked && (p.processors.len() > 0 || p.test_processors.len() > 0) { return best } }
     let usual = find_jdk(21, home) catch { Unsupported { .. } => "", _ => ? }
     if usual != "" { return usual }
     if top >= 17 && top >= asked { return best }
