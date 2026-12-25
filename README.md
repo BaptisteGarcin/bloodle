@@ -99,7 +99,8 @@ On Linux (GitHub, 4 cores, 16 GB), medians of five edits:
 - Nearly all of resilience4j-core's 16 s are the tests themselves, 11 s of them one class. With `--affected`, the same edit takes 1.3 s.
 - With kc, which compiles the tests too, all 54 pass. 15 classes are named or shaped otherwise than Kotlin does.
 - reactor-core's code, checked by error-prone and NullAway: after a comment changes, `compileJava` takes 0.4 s, and Gradle 2.9 s. Its
-  jars stay in Gradle, as their own scripts add actions to them, and its tests still go to Gradle.
+  jars stay in Gradle, as its script has bnd write them. Its 10,049 tests run in bloodle on Java 8 in seven JVMs, with the results
+  they have in Gradle.
 
 ## What runs natively, and what goes to Gradle
 
@@ -143,7 +144,7 @@ on changes, and at least once a day.
   After a `test` with a `doLast`, or with listeners (`afterTest`, `afterSuite`), Gradle runs only those: the listeners are told what
   the reports say, once all tests are done. A listener for what tests print (`onOutput`) stays with Gradle.
 - `include`, `exclude` and `filter {}`, `ignoreFailures`, `forkEvery` and `testLogging` (events, standard streams, full traces) do what they
-  do in Gradle. With `maxParallelForks` tests run in that many JVMs at once, shared out by how long each class took the last time, and in
+  do in Gradle. With `maxParallelForks` tests run in that many JVMs at once, each in Gradle's order, shared out by how long each class took the last time, and in
   fewer when there is little to run. Coverage and `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
   Develocity's test distribution and test selection stay with Gradle.
 - JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit. Its categories, and TestNG, stay with Gradle.

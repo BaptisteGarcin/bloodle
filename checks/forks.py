@@ -51,7 +51,7 @@ def one(java):
     step('all of them',('src/main/java/p/A.java','return 1;','return Integer.valueOf(1);'),jvms=3)
     step('one fails',(P+'TwoTest.java','(2500); }','(2500); } @BeforeAll static void b() { throw new IllegalStateException("two"); }'),code=1,jvms=3)
     step('put right',(P+'TwoTest.java',' @BeforeAll static void b() { throw new IllegalStateException("two"); }',''),jvms=3)
-    step('one by name',args=('test','--tests','FourTest'),jvms=None); step('all again',args=('test','--rerun-tasks'))
+    step('one by name',args=('test','--tests','FourTest'),jvms=None); step('all again',args=('test','--rerun-tasks'),jvms=3); step('clean, then one by name',args=('clean','test','--tests','FourTest'),alone=False); step('all after that',jvms=3)
     step('--affected, all',(P+'FourTest.java','class','/* */ class'),args=('test','--affected'))
     step('--affected, one',(P+'FourTest.java','System.out','int i = 1; System.out'),args=('test','--affected'),ran='4 test classes')
     step('other patterns',('build.gradle',"'p/skipped/**'","'**/Three*'"),code=1,alone=False); step('and theirs',(P+'FourTest.java','i = 1','i = 2'),code=1)

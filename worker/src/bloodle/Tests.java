@@ -225,6 +225,8 @@ final class Tests {
         if (code == 3 && (!filtered || set.lenient)) code = 0;
         double seconds = (System.nanoTime() - from) / 1e9;
         times.putAll(times(reports));
+        // Only after a run of all of them is it known how much there is to do.
+        if (req.all("filter").isEmpty()) times.put(ALL, 0.);
         if (!times.isEmpty()) write(clock, times.entrySet().stream().map(e -> e.getKey() + "\t" + e.getValue()).sorted().toList());
         if (reach != null) reach.record(record, reports, contexts);
         if (contexts != null) Files.deleteIfExists(contexts);
@@ -366,6 +368,9 @@ final class Tests {
 
     private static final Pattern SUITE = Pattern.compile("<testsuite name=\"([^\"]*)\".* time=\"([0-9.]+)\"");
 
+    /** Among the times: every class has run. */
+    private static final String ALL = "*";
+
     private static Map<String, Double> clock(Path file) throws IOException {
         Map<String, Double> times = new HashMap<>();
         if (Files.exists(file)) for (String l : Files.readAllLines(file)) { int at = l.indexOf('\t'); times.put(l.substring(0, at), Double.valueOf(l.substring(at + 1))); }
@@ -415,7 +420,7 @@ final class Tests {
         for (String s : settled) names.remove(s.replace('/', '.'));
         if (!filters.isEmpty()) names.removeIf(n -> filters.stream().noneMatch(f -> may(f, n)));
         double total = names.stream().mapToDouble(n -> times.getOrDefault(n, 0.)).sum();
-        int count = set.every > 0 ? (names.size() + set.every - 1) / set.every : Math.min(times.isEmpty() ? set.forks : Math.min(set.forks, 1 + (int) (total / WORTH)), names.size());
+        int count = set.every > 0 ? (names.size() + set.every - 1) / set.every : Math.min(!times.containsKey(ALL) ? set.forks : Math.min(set.forks, 1 + (int) (total / WORTH)), names.size());
         if (count < 2) return List.of(List.of());
         // One not seen before, or that has no tests, goes where there is room.
         List<String> order = new ArrayList<>(names);

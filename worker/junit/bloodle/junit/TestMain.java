@@ -1,5 +1,6 @@
 package bloodle.junit;
 
+import java.io.File;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.platform.engine.*;
@@ -17,7 +18,11 @@ public final class TestMain extends Runner implements TestExecutionListener {
 
     @Override boolean run() throws Exception {
         LauncherDiscoveryRequestBuilder request = LauncherDiscoveryRequestBuilder.request();
-        if (again.isEmpty()) request.selectors(DiscoverySelectors.selectClasspathRoots(roots));
+        List<DiscoverySelector> classes = new ArrayList<>();
+        if (again.isEmpty()) for (Path root : roots) classes(root.toFile(), "", classes);
+        if (!classes.isEmpty()) request.selectors(classes);
+        // Some engines take no selector at all for everything there is.
+        else if (again.isEmpty()) request.selectors(DiscoverySelectors.selectClasspathRoots(roots));
         else for (String id : again) request.selectors(DiscoverySelectors.selectUniqueId(id));
         request.filters(ClassNameFilter.includeClassNamePatterns(".*"));
         for (Map.Entry<String, List<String>> e : options.entrySet()) {
@@ -40,18 +45,49 @@ public final class TestMain extends Runner implements TestExecutionListener {
             if (!d.isTest()) return FilterResult.included("container");
             return FilterResult.includedIf(id == null ? rest : wants(id));
         });
-        Launcher launcher = LauncherFactory.create();
+        // One session for finding and running tests, as in Gradle: its listeners set things up once.
+        AutoCloseable session = null;
+        Launcher launcher;
+        try { session = Session.open(); launcher = Session.launcher(); } catch (LinkageError e) { launcher = LauncherFactory.create(); }
         // Spring may not be there: only its own code loads the class that uses it.
         if (contexts != null) try { Contexts.found = new TreeMap<>(); } catch (NoClassDefFoundError e) { contexts = null; }
         TestPlan plan = launcher.discover(request.build());
         long count = plan.countTestIdentifiers(TestIdentifier::isTest);
         launcher.execute(plan, this);
+        if (session != null) session.close();
         if (contexts != null) {
             List<String> lines = new ArrayList<>();
             synchronized (Contexts.found) { Contexts.found.forEach((test, names) -> lines.add(test + "\t" + String.join(" ", names))); }
             Files.write(contexts, lines);
         }
         return count > 0;
+    }
+
+    /** JUnit Platform 1.8 and later. */
+    private static final class Session {
+        private static LauncherSession session;
+        static AutoCloseable open() { session = LauncherFactory.openSession(); return session::close; }
+        static Launcher launcher() { return session.getLauncher(); }
+    }
+
+    /** A folder's test classes in Gradle's order: its files by name, then the folders in it. Tests may only pass in that one. */
+    private void classes(File dir, String prefix, List<DiscoverySelector> to) {
+        File[] all = dir.listFiles();
+        if (all == null) return;
+        Arrays.sort(all, Comparator.comparing(File::getName));
+        for (File f : all) {
+            String n = f.getName();
+            if (!n.endsWith(".class") || f.isDirectory()) continue;
+            String name = prefix + n.substring(0, n.length() - 6);
+            if (n.equals("module-info.class") || n.equals("package-info.class") || !takes(name)) continue;
+            try {
+                Class<?> c = Class.forName(name, false, ClassLoader.getSystemClassLoader());
+                // Its outer class brings it along.
+                if (c.getEnclosingClass() != null && (c.getDeclaringClass() == null || !java.lang.reflect.Modifier.isStatic(c.getModifiers()))) continue;
+                to.add(DiscoverySelectors.selectClass(c));
+            } catch (LinkageError | ClassNotFoundException e) { /* what it needs is not there, so it holds no test that could run */ }
+        }
+        for (File f : all) if (f.isDirectory()) classes(f, prefix + f.getName() + ".", to);
     }
 
     private static String sourceName(TestSource s) {
@@ -82,7 +118,8 @@ public final class TestMain extends Runner implements TestExecutionListener {
     @Override public void executionFinished(TestIdentifier t, TestExecutionResult r) {
         Throwable e = r.getThrowable().orElse(null);
         boolean failed = r.getStatus() == TestExecutionResult.Status.FAILED;
-        if (t.isTest()) add(t, t.getDisplayName(), failed ? "failed" : "passed", e);
+        // One whose assumption does not hold counts as left out.
+        if (t.isTest()) add(t, t.getDisplayName(), failed ? "failed" : r.getStatus() == TestExecutionResult.Status.ABORTED ? "skipped" : "passed", e);
         // A class that failed outside its tests, under Gradle's names for it.
         else if (failed) add(t, plan.getDescendants(t).stream().anyMatch(this::begun) ? "executionError" : "initializationError", "failed", e);
         // An assumption that failed before the first test, say in @BeforeAll.
