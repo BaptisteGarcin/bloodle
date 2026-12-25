@@ -259,7 +259,7 @@ class Export {
         def o = t.options, ss = p.sourceSets[set]
         need(t.destinationDirectory.get().asFile == new File(p.layout.buildDirectory.get().asFile, "classes/java/$set"), 'output folder')
         need((o.encoding ?: 'UTF-8').replace('-', '').equalsIgnoreCase('UTF8'), 'encoding')
-        need(o.debug && !o.deprecation && !o.listFiles && !o.verbose, 'compiler options')
+        need(o.debug && !o.listFiles && !o.verbose, 'compiler options')
         def level = o.release.present ? o.release.get() : JavaVersion.toVersion(t.targetCompatibility).majorVersion as int
         need(o.release.present || t.sourceCompatibility == t.targetCompatibility, 'source and target levels differ')
         def from = (ss.java.srcDirs as List) + made(p, set)
@@ -267,7 +267,9 @@ class Export {
         from.each { d -> if (d.exists()) d.eachFileRecurse { if (it.file && it.name.endsWith('.java')) want << it } }
         need(seen == want, 'source patterns')
         need(!want.any { it.name == 'module-info.java' }, 'module-info.java')
-        [level: level, args: o.allCompilerArgs.collect { it.toString() }, java_dirs: dirs(from), jdk: t.javaCompiler.get().metadata.installationPath.asFile.path,
+        def args = o.allCompilerArgs.collect { it.toString() }
+        if (o.deprecation && !args.contains('-deprecation')) args << '-deprecation'
+        [level: level, args: args, java_dirs: dirs(from), jdk: t.javaCompiler.get().metadata.installationPath.asFile.path,
          processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, home(p, set), set)
     }
 
