@@ -104,11 +104,11 @@ def spring():
     names={n[len(T):-5] for n in G if n.startswith(T)}; bad=[]
     _,r=go(); r=r if r.returncode else go('--rerun-tasks')[1]
     if r.returncode or 'using Gradle' in r.stderr: bad.append((r.stdout+r.stderr)[-1500:])
-    # What each test class starts, run alone. The JVM kept for the next run has the same settings: one file each.
+    # What each test class starts, run alone. A name of its own, or the JVM kept from the run before is taken, whose file is gone.
     uses={}
     for n in names:
         for f in glob.glob(S+'/init-*.log'): os.remove(f)
-        go('--tests',n,JAVA_TOOL_OPTIONS=f'-Xlog:class+init=info:file={S}/init-%p.log::filecount=0')
+        go('--tests',n,JAVA_TOOL_OPTIONS=f'-Xlog:class+init=info:file={S}/init-{n}-%p.log::filecount=0')
         for f in glob.glob(S+'/init-*.log'):
             for c in re.findall(r"nitializing '(p/[^'$]+)",open(f,errors='replace').read()): uses.setdefault(c[2:],set()).add(n)
     if len(uses)<len(SPRING): bad.append(f'only {sorted(uses)} seen to start')
