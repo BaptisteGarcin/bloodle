@@ -36,7 +36,7 @@ final class JavaCompiler {
         Set<String> changed = new TreeSet<>(req.all("changed"));
         List<String> removed = req.all("removed");
         modular = sources.stream().anyMatch(s -> new File(s).getName().equals("module-info.java"));
-        boolean full = modular || req.get("full").equals("true") || !req.all("processor").isEmpty()
+        boolean full = modular || req.get("full").equals("true") || processes()
             || !removed.isEmpty() || !loadState();
         if (!full) {
             for (String s : changed) if (!produced.containsKey(s)) full = true;
@@ -177,11 +177,22 @@ final class JavaCompiler {
         }
     }
 
+    /** Whether there are annotation processors, which may look at every file. Checks such as error-prone's come the same way, and look at one at a time. */
+    private boolean processes() throws IOException {
+        for (String p : req.all("processor")) {
+            if (Files.isDirectory(Path.of(p))) return true;
+            try (var jar = new java.util.zip.ZipFile(p)) {
+                if (jar.getEntry("META-INF/services/javax.annotation.processing.Processor") != null) return true;
+            }
+        }
+        return false;
+    }
+
     private Path classFile(String name) { return out.resolve(name + ".class"); }
 
     private boolean loadState() {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(stateFile)))) {
-            if (in.readInt() != 1) return false;
+            if (in.readInt() != 2) return false;
             for (int i = in.readInt(); i > 0; i--) {
                 Set<String> names = new TreeSet<>();
                 String source = in.readUTF();
@@ -207,7 +218,7 @@ final class JavaCompiler {
         Files.createDirectories(stateFile.getParent());
         Path tmp = stateFile.resolveSibling(stateFile.getFileName() + ".tmp");
         try (DataOutputStream o = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
-            o.writeInt(1);
+            o.writeInt(2);
             o.writeInt(produced.size());
             for (var e : produced.entrySet()) {
                 o.writeUTF(e.getKey());

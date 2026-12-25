@@ -432,6 +432,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
                     // Gradle gives the filter to the test task it follows on the command line.
                     if c.options.filters.len() > 0 {
                         let tested: Set<str> = Set.new()
+                        // One of these runs by itself, where no filter reaches it.
+                        for t in tasks { if t.job == Job.Other && t.sources.len() > 0 { return to_gradle(args, root, "--tests with ${t.id}, which Gradle runs", allowed)? } }
                         for t in tasks { if t.job == Job.Test && !tested.insert(plans[t.module].build_dir.clone()) { return to_gradle(args, root, "--tests with several test tasks in a module", allowed)? } }
                     }
                     set_gradle(mut c, gradle.clone()); (plans.clone(), tasks.clone(), jdk.clone(), true) },

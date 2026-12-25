@@ -98,7 +98,8 @@ On Linux (GitHub, 4 cores, 16 GB), medians of five edits:
   declare changed.
 - Nearly all of resilience4j-core's 16 s are the tests themselves, 11 s of them one class. With `--affected`, the same edit takes 1.3 s.
 - With kc, which compiles the tests too, all 54 pass. 15 classes are named or shaped otherwise than Kotlin does.
-- reactor-core goes to Gradle whole: error-prone adds an action to `compileJava` that bloodle does not run.
+- reactor-core's code, checked by error-prone and NullAway: after a comment changes, `compileJava` takes 0.4 s, and Gradle 2.9 s. Its
+  jars and tests stay in Gradle, as their own scripts add actions to them.
 
 ## What runs natively, and what goes to Gradle
 

@@ -231,7 +231,8 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, o: Op
         own = if for_test { hash_files(files_below(classes_dir(p, "kotlin", set))?)? } else { hash_files([abi_file(p, "kotlin")])? }
     }
     let processors = if for_test { p.test_processors.clone() } else { p.processors.clone() }
-    let args: Vec<str> = ["-g", "-encoding", "UTF-8", "--release", "${p.level}"]
+    let args: Vec<str> = ["-g", "-encoding", "UTF-8"]
+    for a in java_version(p, for_test)? { args.push(a.clone()) }
     for a in if for_test { p.java_test_args.clone() } else { p.java_args.clone() } { args.push(a.clone()) }
     let key = "java ${std.text.join(args, " ")} ${processors_key(plans, processors)?}${set_mark(p)}"
     let seen = digest("${cp.hash} $own")
@@ -264,6 +265,16 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, o: Op
     if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
     out = r.text.clone()
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs })
+}
+
+/// As Gradle does: without `options.release`, code may use whatever the JDK it is compiled with has. The worker's may be another.
+fn java_version(p: Plan, for_test: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let boot = if for_test { p.test_boot.clone() } else { p.boot.clone() }
+    if boot.len() > 0 { return ["-source", "${p.level}", "-target", "${p.level}", "-bootclasspath", std.text.join(boot, path_separator())] }
+    let released = if for_test { p.test_released } else { p.released }
+    // javac takes no `--system` for Java 8.
+    if released || p.level < 9 || p.jdk == "" || usable_level(p.jdk)? <= p.level { return ["--release", "${p.level}"] }
+    ["-source", "${p.level}", "-target", "${p.level}", "--system", p.jdk.clone()]
 }
 
 /// Names processors; those built here also by what they hold.

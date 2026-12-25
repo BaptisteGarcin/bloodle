@@ -113,6 +113,11 @@ pub struct Plan {
     test_resources: Vec<str> = [],
     jdk: str = "",
     level: u64 = 0,
+    /// Whether Java code only sees the library of `level`, and not the JDK's. `boot`: the library it sees instead.
+    released: bool = true,
+    test_released: bool = true,
+    boot: Vec<str> = [],
+    test_boot: Vec<str> = [],
     /// Jars from repositories.
     compile_jars: Vec<str> = [],
     runtime_jars: Vec<str> = [],
@@ -436,6 +441,8 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
             if p.module.source_level > 0 && p.module.target_level > 0 && p.module.source_level != p.module.target_level { fail Unsupported { what: "different source and target levels" } }
             if p.module.kotlin != "" && p.module.jvm_target > 0 && p.module.jvm_target != p.level { fail Unsupported { what: "jvmTarget ${p.module.jvm_target} differs from Java ${p.level}" } }
             settings_from_module(mut p)
+            p.released = p.module.released
+            p.test_released = p.module.released
         }
         plans.push(move p)
     }

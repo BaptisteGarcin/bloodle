@@ -32,6 +32,7 @@ pub struct Module {
     toolchain: u64 = 0,
     source_level: u64 = 0,
     target_level: u64 = 0,
+    released: bool = false,
     jvm_target: u64 = 0,
     kotlin_args: Vec<str> = [],
     java_args: Vec<str> = [],
@@ -477,7 +478,7 @@ fn java_compile(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str)
         let .Some(kv) = setting(b) else { fail no(b, file) }
         match kv.0 {
             "options.encoding" => if text_of(kv.1, vars, file)?.replace("-", "") != "UTF8" { fail no(b, file) },
-            "options.release" => { m.source_level = level_of(kv.1, vars, file)?; m.target_level = m.source_level },
+            "options.release" => { m.source_level = level_of(kv.1, vars, file)?; m.target_level = m.source_level; m.released = true },
             _ => fail no(b, file),
         }
     }

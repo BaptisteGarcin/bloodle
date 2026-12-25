@@ -163,6 +163,20 @@ final class ClassInfo {
                 case "RuntimeVisibleParameterAnnotations", "RuntimeInvisibleParameterAnnotations" -> {
                     for (int k = b.readUnsignedByte(); k > 0; k--) { annotations(b, s); s.append('|'); }
                 }
+                // `@Nullable String`: checks such as NullAway look at it in the classes that use this one.
+                case "RuntimeVisibleTypeAnnotations", "RuntimeInvisibleTypeAnnotations" -> {
+                    for (int k = b.readUnsignedShort(); k > 0; k--) {
+                        int target = b.readUnsignedByte();
+                        int more = target >= 0x13 && target <= 0x15 ? 0 : target == 0x16 || target < 0x10 ? 1 : 2;
+                        StringBuilder where = new StringBuilder("(").append(target);
+                        for (byte x : b.readNBytes(more)) where.append(' ').append(x);
+                        for (byte x : b.readNBytes(2 * b.readUnsignedByte())) where.append('.').append(x);
+                        int from = s.length();
+                        annotation(b, s);
+                        note(s.substring(from), where + ")");
+                        s.append(where).append(')');
+                    }
+                }
                 case "AnnotationDefault" -> value(b, s);
                 case "Record" -> {
                     for (int k = b.readUnsignedShort(); k > 0; k--) {
@@ -199,9 +213,12 @@ final class ClassInfo {
         for (int k = b.readUnsignedShort(); k > 0; k--) {
             int from = s.length();
             annotation(b, s);
-            String one = s.substring(from);
-            if (!one.startsWith("@Lkotlin/Metadata;") && !one.startsWith("@Lkotlin/jvm/internal/") && !one.startsWith("@Lorg/jetbrains/annotations/")) noted.add(one);
+            note(s.substring(from), "");
         }
+    }
+
+    private void note(String one, String where) {
+        if (!one.startsWith("@Lkotlin/Metadata;") && !one.startsWith("@Lkotlin/jvm/internal/") && !one.startsWith("@Lorg/jetbrains/annotations/")) noted.add(one + where);
     }
 
     private void annotation(DataInputStream b, StringBuilder s) throws IOException {

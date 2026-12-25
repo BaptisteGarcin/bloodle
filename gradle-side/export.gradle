@@ -67,6 +67,8 @@ class Export {
                 need(!by || !t.project.sourceSets.main.resources.srcDirs.any { new File(it, 'META-INF/additional-spring-configuration-metadata.json').exists() }, 'additional configuration metadata')
                 return
             }
+            // It has javac started in a JVM of its own, with the openings that bloodle's always has.
+            if (from?.startsWith('net.ltgt.gradle.errorprone.ErrorPronePlugin$') && shown.toString().contains('Configure forking for errorprone')) return
             throw new Custom("extra action ${shown} ${from}")
         }
     }
@@ -288,7 +290,7 @@ class Export {
             need(set == 'main' && t.modularity.inferModulePath.get(), 'module-info.java')
             if (o.javaModuleVersion.present) args += ['--module-version', o.javaModuleVersion.get()]
         }
-        [level: level, args: args, java_dirs: dirs(from), jdk: t.javaCompiler.get().metadata.installationPath.asFile.path,
+        [level: level, released: o.release.present, boot: (o.bootstrapClasspath?.files ?: []).collect { it.path }, args: args, java_dirs: dirs(from), jdk: t.javaCompiler.get().metadata.installationPath.asFile.path,
          processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, home(p, set), set, true)
     }
 

@@ -1,4 +1,4 @@
-# KSP, kapt and an in-house compiled plugin, each on a small project, against Gradle. Usage: python3 checks/processors.py WORKDIR
+# KSP, kapt, an in-house compiled plugin and error-prone, each on a small project, against Gradle. Usage: python3 checks/processors.py WORKDIR
 # Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
 import os,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
@@ -37,4 +37,6 @@ def one(name):
         step('then one line',('fun ','/* */ fun '))
     return out
 if __name__=='__main__':
-    for r in ThreadPoolExecutor(3).map(one,C): print('\n'.join(r),flush=True)
+    import errorprone; pool=ThreadPoolExecutor(3); last=pool.submit(errorprone.check)
+    for r in pool.map(one,C): print('\n'.join(r),flush=True)
+    last.result()
