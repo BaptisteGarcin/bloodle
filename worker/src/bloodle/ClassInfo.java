@@ -31,6 +31,8 @@ final class ClassInfo {
     private Object[] pool;
     /** Annotations read since it was last cleared, without what the Kotlin compiler adds of its own. */
     private final List<String> noted = new ArrayList<>();
+    /** Whether what only `full` needs is kept: annotations' shape, fields, strings, calls, parents. */
+    private boolean full;
 
     static ClassInfo module(byte[] bytes) {
         ClassInfo info = new ClassInfo();
@@ -43,15 +45,13 @@ final class ClassInfo {
     static ClassInfo read(byte[] bytes) throws IOException {
         ClassInfo info = new ClassInfo();
         info.parse(new DataInputStream(new ByteArrayInputStream(bytes)));
-        info.strings = null;
-        info.shape = null;
-        info.noted.clear();
         return info;
     }
 
     /** With its strings, which the compiler does not need and would keep. */
     static ClassInfo full(byte[] bytes) throws IOException {
         ClassInfo info = new ClassInfo();
+        info.full = true;
         info.parse(new DataInputStream(new ByteArrayInputStream(bytes)));
         return info;
     }
@@ -84,18 +84,21 @@ final class ClassInfo {
         String parent = className(in.readUnsignedShort());
         List<String> interfaces = new ArrayList<>();
         for (int i = in.readUnsignedShort(); i > 0; i--) interfaces.add(className(in.readUnsignedShort()));
-        parents.add(parent);
-        parents.addAll(interfaces);
-        List<String> seen = new ArrayList<>(List.of((access & ~0x20) + " " + name + " " + parents));
+        List<String> seen = null;
+        if (full) {
+            parents.add(parent);
+            parents.addAll(interfaces);
+            seen = new ArrayList<>(List.of((access & ~0x20) + " " + name + " " + parents));
+        }
         api.add("class " + (access & ~0x20) + " " + name + " " + parent + " " + interfaces);
         for (int kind = 0; kind < 2; kind++) {
             for (int i = in.readUnsignedShort(); i > 0; i--) {
                 int flags = in.readUnsignedShort();
                 String called = text(in), type = text(in), member = (kind == 0 ? "field " : "method ") + flags + " " + called + " " + type;
-                if (kind == 0) fields.add(new Field(flags, type));
-                noted.clear();
+                if (full && kind == 0) fields.add(new Field(flags, type));
+                if (full) noted.clear();
                 List<String> attrs = attributes(in);
-                if (!noted.isEmpty()) seen.add(member + noted);
+                if (full && !noted.isEmpty()) seen.add(member + noted);
                 if (kind == 1 && (flags & 9) == 9 && member.endsWith(" main ([Ljava/lang/String;)V")) main = true;
                 // Private members are invisible to other classes; so is a static initializer.
                 if ((flags & 0x0002) != 0 || member.contains(" <clinit> ")) continue;
@@ -103,13 +106,15 @@ final class ClassInfo {
                 for (String a : attrs) if (a.startsWith("ConstantValue")) consts.add(member + a);
             }
         }
-        noted.clear();
+        if (full) noted.clear();
         List<String> own = attributes(in);
-        for (String a : noted) notes.add(a.substring(2, a.indexOf(';')));
-        Collections.sort(noted);
-        seen.addAll(noted);
-        Collections.sort(seen);
-        shape = String.join("\n", seen);
+        if (full) {
+            for (String a : noted) notes.add(a.substring(2, a.indexOf(';')));
+            Collections.sort(noted);
+            seen.addAll(noted);
+            Collections.sort(seen);
+            shape = String.join("\n", seen);
+        }
         for (String a : own) if (a.contains("Lorg/springframework/boot/autoconfigure/SpringBootApplication;")) springApp = true;
         api.addAll(own);
         Collections.sort(api);
@@ -127,11 +132,13 @@ final class ClassInfo {
                 }
             }
         }
-        for (Object o : pool) {
-            if (o instanceof String s) strings.add(s);
-            if (o instanceof Ref r && r.tag == 10 && !name.equals(className(r.a))) {
-                calls.add(className(r.a));
-                if (pool[r.b] instanceof Ref what && pool[what.a].equals("main")) runs = true;
+        if (full) {
+            for (Object o : pool) {
+                if (o instanceof String s) strings.add(s);
+                if (o instanceof Ref r && r.tag == 10 && !name.equals(className(r.a))) {
+                    calls.add(className(r.a));
+                    if (pool[r.b] instanceof Ref what && pool[what.a].equals("main")) runs = true;
+                }
             }
         }
         refs.remove(name);
@@ -223,6 +230,7 @@ final class ClassInfo {
     }
 
     private void note(String one, String where) {
+        if (!full) return;
         if (!one.startsWith("@Lkotlin/Metadata;") && !one.startsWith("@Lkotlin/jvm/internal/") && !one.startsWith("@Lorg/jetbrains/annotations/")) noted.add(one + where);
     }
 

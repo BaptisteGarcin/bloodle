@@ -188,6 +188,18 @@ final class JavaCompiler {
         return false;
     }
 
+    /**
+     * The ABI hash of every class this compiler knows. A snapshot used to read and parse every class file of
+     * the module again; the state already holds what that walk sees. Null when a processor or a module
+     * descriptor may have written classes this map does not list.
+     */
+    String abi() {
+        if (modular || !req.all("processor").isEmpty()) return null;
+        List<String> parts = new ArrayList<>(classes.size());
+        for (ClassInfo c : classes.values()) parts.add(c.name + " " + c.abi);
+        return Worker.abiHash(parts);
+    }
+
     private Path classFile(String name) { return out.resolve(name + ".class"); }
 
     private boolean loadState() {

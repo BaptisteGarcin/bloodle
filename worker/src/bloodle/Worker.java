@@ -180,7 +180,10 @@ public final class Worker {
     private static String handle(Request req, Consumer<String> log) throws Exception {
         return switch (req.get("cmd")) {
             case "ping", "stop" -> "ok";
-            case "javac" -> new JavaCompiler(req, log).run() ? snapshot(req, log) : "failed";
+            case "javac" -> {
+                JavaCompiler compiled = new JavaCompiler(req, log);
+                yield compiled.run() ? snapshot(req, log, compiled) : "failed";
+            }
             case "kotlinc" -> kotlinc(req, log);
             case "snapshot" -> snapshot(req, log);
             case "test" -> Tests.run(req, log);
@@ -341,12 +344,15 @@ public final class Worker {
     }
 
     /** Writes the ABI file of `input` to `to`; downstream modules recompile only when it changes. */
-    private static String snapshot(Request req, Consumer<String> log) throws IOException {
+    private static String snapshot(Request req, Consumer<String> log) throws IOException { return snapshot(req, log, null); }
+
+    private static String snapshot(Request req, Consumer<String> log, JavaCompiler compiled) throws IOException {
         if (req.all("to").isEmpty()) return "ok";
         if (!req.all("compiler").isEmpty()) return kotlin(req, log, "snapshot");
         Path to = Path.of(req.get("to"));
         Files.createDirectories(to.getParent());
-        Files.writeString(to, abi(req.files("input")));
+        String known = compiled == null ? null : compiled.abi();
+        Files.writeString(to, known != null ? known : abi(req.files("input")));
         return "ok";
     }
 
@@ -362,6 +368,11 @@ public final class Worker {
                 }
             }
         }
+        return abiHash(parts);
+    }
+
+    /** The ABI hash that goes into a snapshot file: every class as `name abi`, in order. */
+    static String abiHash(List<String> parts) {
         Collections.sort(parts);
         return Hash.of(String.join("\n", parts));
     }
