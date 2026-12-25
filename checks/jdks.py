@@ -29,5 +29,16 @@ def one(name):
         out.append(' '.join(map(str,['DIFF' if bad else 'OK  ',f'{name} {V} {label:18}',f'{t1-t:.2f}s/{t2-t1:.2f}s',*bad])))
     step('first build',alone=None); step('no change'); step('one line',(' x: Int',' x: Int, val y: Int = 2') if f.endswith('kt') else ('static','/* */ static')); step('clean build',args=('clean','build'))
     return out
+# Gradle's javac refuses a level above its own: bloodle, whose own JDK is newer, must fail as well and not find zero tests.
+def above():
+    S=X.S; E=dict(os.environ); out=[]
+    old=next((v for k,v in sorted(os.environ.items()) if re.match(r'JAVA_HOME_17',k)),'')
+    if not old: return ['--   above: needs JAVA_HOME_17']
+    d=S+'/jd-above'; X.put(d,dict(JAVA,**{'src/main/java/A.java':'public class A { }\n','src/test/java/T.java':'import org.junit.jupiter.api.*;\nclass T { @Test void t() { } }\n','settings.gradle.kts':'rootProject.name = "p"\n','build.gradle.kts':script('java','tasks.withType<JavaCompile> { options.release = 21 }')})); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
+    for label,java,code in ('JDK 17',old,1),('JDK 21',os.environ['JAVA_HOME'],0),('JDK 17 again',old,1):
+        r=subprocess.run([X.B,'test'],cwd=d,env=dict(E,BLOODLE_HOME=S+'/home',JAVA_HOME=java),capture_output=True,text=True)
+        out.append(('OK  ' if r.returncode==code else 'DIFF')+f' above: release 21 with {label}: exit {r.returncode}'+('' if r.returncode==code else r.stderr[-600:]))
+    return out
 if __name__=='__main__':
+    print('\n'.join(above()),flush=True)
     for r in ThreadPoolExecutor(3).map(one,C): print('\n'.join(r),flush=True)

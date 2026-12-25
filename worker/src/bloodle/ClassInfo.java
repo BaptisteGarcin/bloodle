@@ -7,6 +7,8 @@ import java.util.*;
 final class ClassInfo {
     String name;
     final Set<String> refs = new TreeSet<>();
+    /** Every text in it: names of what it calls, and literals. */
+    List<String> strings = new ArrayList<>();
     String abi;
     String constants;
     /** Has `public static void main(String[])`. */
@@ -24,6 +26,14 @@ final class ClassInfo {
     }
 
     static ClassInfo read(byte[] bytes) throws IOException {
+        ClassInfo info = new ClassInfo();
+        info.parse(new DataInputStream(new ByteArrayInputStream(bytes)));
+        info.strings = null;
+        return info;
+    }
+
+    /** With its strings, which the compiler does not need and would keep. */
+    static ClassInfo full(byte[] bytes) throws IOException {
         ClassInfo info = new ClassInfo();
         info.parse(new DataInputStream(new ByteArrayInputStream(bytes)));
         return info;
@@ -88,6 +98,7 @@ final class ClassInfo {
                 }
             }
         }
+        for (Object o : pool) if (o instanceof String s) strings.add(s);
         refs.remove(name);
         pool = null;
     }

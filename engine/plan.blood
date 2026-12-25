@@ -493,6 +493,22 @@ fn installed_jdks() -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env
     out
 }
 
+/// Gradle's javac refuses a level above its own, and older JVMs find no tests in such classes. The worker's JDK, newer, would not notice.
+fn check_levels(plans: Vec<Plan>, tasks: Vec<Task>) needs { std.sys.Fs } fails { std.sys.IoError, Unsupported } {
+    let known: Map<str, u64> = Map.new()
+    for t in tasks {
+        let p = plans[t.module]
+        let used: Vec<str> = [p.jdk.clone(), p.test_jdk.clone()]
+        if t.call is .Some(c) { used.push(c.jdk.clone()) }
+        for j in used {
+            if j == "" { continue }
+            if !known.contains(j) { known.insert(j.clone(), usable_level(j)?) }
+            let l = known.get(j) ?? 0
+            if l > 0 && l < p.level { fail Unsupported { what: "${p.module.path} is for Java ${p.level}, with JDK $l" } }
+        }
+    }
+}
+
 fn usable_level(jdk: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(jdk_program(jdk, "javac"))? { return 0 }
     jdk_level(jdk) catch { Unsupported { .. } => 0, _ => ? }

@@ -74,6 +74,7 @@ public final class TestMain implements TestExecutionListener {
         Path reports = null, html = null;
         Set<Path> roots = new LinkedHashSet<>();
         List<String> filters = new ArrayList<>();
+        Set<String> skips = new HashSet<>();
         Map<String, List<String>> options = new HashMap<>();
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
         for (String line; ; ) {
@@ -86,6 +87,7 @@ public final class TestMain implements TestExecutionListener {
             else if (line.startsWith("token\t")) token = value;
             else if (line.startsWith("root\t")) roots.add(Path.of(value));
             else if (line.startsWith("filter\t")) filters.add(value);
+            else if (line.startsWith("skip\t")) skips.add(value);
             // tag or engine, then + or - and its name.
             else options.computeIfAbsent(line.substring(0, line.indexOf('\t') + 2), k -> new ArrayList<>()).add(value.substring(1));
         }
@@ -99,6 +101,7 @@ public final class TestMain implements TestExecutionListener {
             case "engine\t-" -> EngineFilter.excludeEngines(names);
             default -> throw new IllegalArgumentException(kind);
         }));
+        if (!skips.isEmpty()) request.filters((ClassNameFilter) n -> FilterResult.includedIf(!skips.contains(outermost(n))));
         if (!filters.isEmpty()) {
             request.filters((PostDiscoveryFilter) d -> {
                 String id = d.getSource().map(TestMain::sourceName).orElse(null);
@@ -136,6 +139,11 @@ public final class TestMain implements TestExecutionListener {
             // A class whose optional parts are missing fails here as it would later, when nobody may ask for it.
             try { Class.forName(names.get(i), false, loader).getDeclaredMethods(); } catch (Throwable ignored) { }
         }
+    }
+
+    private static String outermost(String name) {
+        int at = name.indexOf('$', name.lastIndexOf('.') + 2);
+        return at < 0 ? name : name.substring(0, at);
     }
 
     private static String sourceName(TestSource s) {

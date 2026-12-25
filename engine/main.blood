@@ -52,6 +52,7 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             "--console" | "--daemon" | "--no-daemon" | "--build-cache" | "--no-build-cache" | "--configuration-cache" | "--no-configuration-cache" | "-s" | "--stacktrace" | "--no-watch-fs" | "--watch-fs" => {},
             "-q" | "--quiet" => c.options.quiet = true,
             "--continue" => c.options.keep_going = true,
+            "--affected" => c.options.affected = true,
             "--rerun-tasks" => c.options.rerun = true,
             "--offline" => c.offline = true,
             "--no-fallback" => c.fallback = false,
@@ -210,9 +211,26 @@ fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported need
     if m.reason != "" { return .Refused { what: m.reason.clone() } }
     try {
         let made = from_model(m)?
+        check_levels(made.0, made.1)?
         let jdk = worker_jdk(made.0, home)?
         Imported.Ready { plans: made.0.clone(), tasks: made.1.clone(), jdk, gradle: GradleHome { program: gradle_program(root)?, home: m.home.clone(), java: m.java.clone(), dir: start.clone(), model: path.clone() } }
     } catch { Unsupported { what } => Imported.Refused { what }, _ => ? }
+}
+
+/// Whether a coverage report, or a task of the project's own that follows tests, may want what all of them covered.
+fn reads_tests(tasks: Vec<Task>) -> bool {
+    let after: Vec<bool> = []
+    for t in tasks { after.push(t.job == Job.Test) }
+    let more = true
+    while more {
+        more = false
+        for i in 0..tasks.len() {
+            if after[i] { continue }
+            for d in tasks[i].needs_tasks { if after[d] { after[i] = true; more = true; break } }
+        }
+    }
+    for i in 0..tasks.len() { if tasks[i].job == Job.Coverage || (tasks[i].job == Job.Other && after[i]) { return true } }
+    false
 }
 
 fn bloodle_home() -> str needs { std.sys.Env } {
@@ -232,12 +250,15 @@ fn is_parallel(c: Cli, root: str, gradle_home: str) -> bool needs { std.sys.Fs }
     false
 }
 
-fn to_gradle(args: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+/// Gradle does not know `--affected`: it runs every test.
+fn to_gradle(given: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !allowed {
         std.sys.Stdio.eprintln("bloodle: not supported: $why")
         return 2
     }
     std.sys.Stdio.eprintln("bloodle: using Gradle ($why)")
+    let args: Vec<str> = []
+    for a in given { if a != "--affected" { args.push(a.clone()) } }
     wait_for_closing(bloodle_home())?
     foreground(gradle_command(root, args)?, [], "", "")?
 }
@@ -401,6 +422,7 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
             if t.job == Job.BootRun && c.tasks.len() != 1 { fail Unsupported { what: "bootRun with other tasks" } }
             if t.job == Job.Scripts && plans[t.module].module.main_class == "" { fail Unsupported { what: "startScripts without a main class" } }
         }
+        check_levels(plans, tasks)?
         (plans, tasks, jdk, false)
     } catch {
         Unsupported { what } => {
@@ -429,6 +451,7 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         ResolveError { what } => return to_gradle(args, root, what, allowed)?,
         _ => ?,
     }
+    c.options.whole_coverage = reads_tests(ready.1)
     let tools = Tools { home: home.clone(), lib: lib.clone(), jdk: ready.2.clone(), heap: fitting_heap(c.heap, ready.0)?, light: c.options.kc != "" }
     // Two builds of one project take turns.
     std.sys.Fs.make_dir_all("$home/locks")?

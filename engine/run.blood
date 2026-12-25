@@ -9,6 +9,10 @@ pub struct Options {
     quiet: bool = false,
     keep_going: bool = false,
     filters: Vec<str> = [],
+    /// `--affected`: only the test classes that what changed can reach.
+    affected: bool = false,
+    /// Something in this build may read what the tests covered.
+    whole_coverage: bool = false,
     run_args: Vec<str> = [],
     /// Arguments for every task run by Gradle.
     gradle: Vec<str> = [],
@@ -553,13 +557,20 @@ fn call_of(p: Plan, t: Task) -> TestCall {
     TestCall { jdk: p.test_jdk.clone(), args: p.module.test_jvm_args.clone(), assertions: p.test_assertions, env: p.test_env.clone(), modules: p.test_runtime_modules.clone(), jars: p.test_runtime_jars.clone() }
 }
 
+fn test_key(c: TestCall, entries: Vec<str>, o: Options) -> str {
+    let key = "test ${c.jdk} ${c.assertions} ${std.text.join(c.env, " ")} ${std.text.join(c.args, " ")} ${std.text.join(o.filters, " ")} ${std.text.join(entries, ":")}"
+    if c.options.len() > 0 { key.push(" ${std.text.join(c.options, " ")}") }
+    key
+}
+
 /// What makes a test run stale.
 fn prepare_test(plans: Vec<Plan>, t: Task, c: TestCall, entries: Vec<str>, o: Options) -> Prep needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let inputs: Vec<str> = []
     for e in entries { if !e.ends_with(".jar") { for f in files_below(e)? { if !f.ends_with(".kotlin_module") { inputs.push(f.clone()) } } } }
     inputs.sort()
-    let key = "test ${c.jdk} ${c.assertions} ${std.text.join(c.env, " ")} ${std.text.join(c.args, " ")} ${std.text.join(o.filters, " ")} ${std.text.join(entries, ":")}"
-    if c.options.len() > 0 { key.push(" ${std.text.join(c.options, " ")}") }
+    let key = test_key(c, entries, o)
+    // `test` alone then still runs them all.
+    if o.affected { key.push(" affected") }
     prepare(plans[t.module], if c.name == "test" { "test" } else { "test-${c.name}" }, key, "", inputs, o)?
 }
 
@@ -598,6 +609,14 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     r.add_all("filter", o.filters)
     r.add_all("option", c.options)
     r.add_all("extra", c.extra)
+    // A filter runs parts of classes.
+    let covered = false
+    for a in c.args { if a.starts_with("-javaagent:") && a.contains("destfile=") && o.whole_coverage { covered = true } }
+    if o.filters.len() == 0 && !covered {
+        r.add("record", "${p.build_dir}/bloodle/${c.name}.passed")
+        r.add("key", digest(test_key(c, entries, o)))
+        if o.affected { r.add("affected", if o.rerun { "all" } else { "yes" }) }
+    }
     // Tests see the environment of this command, not the one the worker was started in.
     r.add_environment()
     // Later ones win.
@@ -1433,7 +1452,7 @@ fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, 
     for l in log {
         // The worker's own progress notes only matter when asked for.
         if l.starts_with("java: ") { continue }
-        if how == Outcome.Failed || l.starts_with("w: ") || l.contains(": warning:") { std.sys.Stdio.write_out("$l\n")? }
+        if how == Outcome.Failed || l.starts_with("w: ") || l.starts_with("--affected: ") || l.contains(": warning:") { std.sys.Stdio.write_out("$l\n")? }
     }
     if how == Outcome.Failed { e.report.failed.push((id, log.clone())) } else { e.done[i] = true }
 }

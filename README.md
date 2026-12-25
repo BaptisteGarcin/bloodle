@@ -84,7 +84,7 @@ commits. Tests that need Docker are skipped on both sides.
   as bloodle then compiles the module in full.
 - spring-petclinic's SBOM, checked resources and ahead-of-time contexts are made by its own Gradle tasks, and only when what they
   declare changed.
-- Nearly all of resilience4j-core's 16 s are the tests themselves.
+- Nearly all of resilience4j-core's 16 s are the tests themselves, 11 s of them one class. With `--affected`, the same edit takes 1.3 s.
 - With kc, all 54 tests pass. kc leaves the test sources to the official compiler, as it cannot infer a type in `OwnerControllerTest.kt`, and names a few
   generated classes otherwise than Kotlin does.
 - reactor-core goes to Gradle whole: error-prone adds an action to `compileJava` that bloodle does not run.
@@ -164,6 +164,23 @@ as it writes its data on exit; Mockito's agent is not concerned.
 
 Modules are tested one at a time unless `org.gradle.parallel` or `--parallel` says otherwise, as in Gradle.
 
+## Only the tests an edit can reach
+
+`bloodle test --affected` leaves out the test classes that already passed with exactly the code they can reach, by following
+the references in compiled classes. Their reports stay. Gradle has no such option, and `test` without it still runs everything.
+
+| resilience4j-core, one line changed in | Gradle, `test` | `test --affected` |
+|---|---|---|
+| `ClassUtils`, `IntervalFunction` or `FixedSizeSlidingWindowMetrics` | 17.8 s | 1.0 to 1.3 s |
+| `EventProcessor`, whose own test takes 11 s | 17.8 s | 12.4 s |
+
+- The first run with it runs everything. So does a change of a resource, a jar, a setting or the JDK.
+- A test that leads to reflection by name, files, Spring or a library bloodle does not know depends on all the code, so any edit runs it
+  again. Tests that load a Spring context gain nothing.
+- With `--tests`, or when a coverage report or a task of the project's own follows the tests, it changes nothing. If the build goes to
+  Gradle, every test runs.
+- It cannot see a test that only passes, or fails, because of what another one left behind. Run `test` before you push.
+
 ## Clean builds
 
 `clean build` brings a module's compiled classes back when its sources, options and classpath are the ones of its last
@@ -191,7 +208,7 @@ compiler has to warm up; the worker then stays for 3 hours.
 
 ## Extra options
 
-`--no-fallback` · `--classpaths` prints each module's resolved jars.
+`--affected` (above) · `--no-fallback` · `--classpaths` prints each module's resolved jars.
 
 State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 3 idle hours.
 
@@ -232,6 +249,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/first.py DIR` | `doFirst` actions, kept or run each time, and custom tasks around them |
 | `checks/sets.py DIR` * | other source sets, JVM test suites, test fixtures, `doLast` on tests |
 | `checks/retry.py DIR` * | the test-retry plugin; `sets.py` runs it too |
+| `checks/affected.py DIR` * | which tests `--affected` runs after each kind of edit; `sets.py` runs it too |
 | `checks/closing.py DIR` | test JVMs that close down late (bloodle alone) |
 | `checks/isolation.py DIR` | the JVM started ahead of time cannot be noticed (bloodle alone) |
 | `checks/kc.py DIR` | Kotlin compiled by kc, given in `BLOODLE_KC` (bloodle alone) |
