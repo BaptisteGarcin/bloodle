@@ -17,6 +17,8 @@ pub struct Options {
     adopt: i64 = 0,
     /// `org.gradle.parallel`: whether modules may test at the same time. They may share a port or a database.
     parallel: bool = false,
+    /// A native Kotlin compiler to try before the official one.
+    kc: str = "",
     /// Tells this command from the one before.
     build: str = "",
 }
@@ -151,7 +153,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     if for_test || friends.len() > 0 { args.push("-Xfriend-paths=${std.text.join(friends, ",")}") }
     let sources = kotlin.clone()
     for j in java { sources.push(j.clone()) }
-    let key = "kotlin ${p.module.kotlin} ${std.text.join(args, " ")}${set_mark(p)}"
+    let key = "kotlin ${p.module.kotlin} ${std.text.join(args, " ")}${if o.kc != "" { " kc ${o.kc}" } else { "" }}${set_mark(p)}"
     if take_back(p, home, "kotlin", set, key, cp.hash, sources, o)? { return .Done(.Kept) }
     let prep = prepare(p, "kotlin-$set", key, cp.hash, sources, o)?
     if prep.fresh { return .Done(.UpToDate) }
@@ -165,6 +167,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     r.add_all("compiler", p.compiler)
     r.add_all("source", kotlin)
     // Java is only read here. Incremental rounds find it through its root, not through the source list.
+    if o.kc != "" { r.add("kc", o.kc) }
     if java.len() > 0 { r.add("option", "-Xjava-source-roots=${std.text.join(present(if for_test { p.java_test_dirs.clone() } else { p.java_dirs.clone() })?, ",")}") }
     r.add_all("changed", diff.changed)
     r.add_all("removed", diff.removed)

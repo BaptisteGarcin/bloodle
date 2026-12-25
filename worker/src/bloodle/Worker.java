@@ -73,7 +73,7 @@ public final class Worker {
                     tidied = used;
                     tidy();
                 }
-                if (busy.get() == 0 && !resting && System.currentTimeMillis() - used > REST) { resting = true; Tests.rest(); Detekt.rest(); }
+                if (busy.get() == 0 && !resting && System.currentTimeMillis() - used > REST) { resting = true; Tests.rest(); Detekt.rest(); Kc.rest(); }
                 if (System.currentTimeMillis() - used < REST) resting = false;
                 if (busy.get() == 0 && System.currentTimeMillis() - lastUse.get() > idleMillis) {
                     try { leave(socket); } catch (IOException ignored) { }
@@ -181,7 +181,7 @@ public final class Worker {
         return switch (req.get("cmd")) {
             case "ping", "stop" -> "ok";
             case "javac" -> new JavaCompiler(req, log).run() ? snapshot(req, log) : "failed";
-            case "kotlinc" -> kotlin(req, log, "kotlinc").equals("ok") ? snapshot(req, log) : "failed";
+            case "kotlinc" -> kotlinc(req, log) ? snapshot(req, log) : "failed";
             case "snapshot" -> snapshot(req, log);
             case "test" -> Tests.run(req, log);
             case "expect" -> Tests.expect(req);
@@ -239,13 +239,21 @@ public final class Worker {
                 String out = dir.resolve("out").toString();
                 options.set(options.indexOf("-d") + 1, out);
                 Files.createDirectories(Path.of(out));
-                kotlin(req, l -> { }, "kotlinc", Map.of("option", options, "out", List.of(out), "cache", List.of(dir.resolve("own/cache").toString()), "full", List.of("true")));
+                if (!Kc.warm(req, out)) kotlin(req, l -> { }, "kotlinc", Map.of("option", options, "out", List.of(out), "cache", List.of(dir.resolve("own/cache").toString()), "full", List.of("true")));
             } catch (Exception | LinkageError e) {
                 // Only a head start.
             } finally {
                 try { if (dir != null) JavaCompiler.deleteTree(dir); } catch (IOException e) { /* a temporary folder */ }
             }
         });
+    }
+
+    private static boolean kotlinc(Request req, Consumer<String> log) {
+        String why = Kc.compile(req, log);
+        if (why == null) return true;
+        if (!kotlin(req, log, "kotlinc").equals("ok")) return false;
+        if (!why.isEmpty()) log.accept("w: kc left this to the official compiler: " + why);
+        return true;
     }
 
     /** Each Kotlin version gets its own class loader, so projects on different versions can share a worker. */

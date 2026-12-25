@@ -380,6 +380,7 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     c.options.parallel = is_parallel(c, root, gradle_home)
     c.heap = worker_heap(home, root, gradle_home)
     c.options.build = "$began"
+    c.options.kc = path_variable("BLOODLE_KC") ?? ""
     let me = native(std.sys.Fs.resolve(std.sys.Process.self_path()?)?)
     let lib = path_variable("BLOODLE_LIB") ?? "${std.path.parent(std.path.parent(me) ?? "/") ?? "/"}/lib"
     // Everything is understood and resolved before the first task runs: a build never switches halfway.

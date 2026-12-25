@@ -167,6 +167,16 @@ State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). Th
 On Windows, where Blood has no Unix sockets, the worker listens on a port of `127.0.0.1` and only answers who knows the key in
 `~/.bloodle/worker/*.port`, a file for the user alone. `BLOODLE_PORT=yes` does the same elsewhere.
 
+### A native Kotlin compiler (experimental)
+
+`BLOODLE_KC=/path/to/kc` compiles Kotlin with [this fork of kc](https://github.com/BaptisteGarcin/kotlin-compiler-go), a
+Kotlin compiler written in Go, to which `plugin.spring` and `plugin.jpa` were added. Build it with `go build ./cmd/kc`. It is for Kotlin 2.4
+and 2.5. Whatever it refuses, other Kotlin versions and other compiler plugins go to the official compiler, and bloodle says so.
+
+It compiles a whole module each time. On a busy Mac, with 300 Kotlin files in a module, the first build took 2 to 3 s instead
+of 20 s, but a one-line edit 0.5 s instead of 0.3 s, with about as much memory. So it suits builds from scratch and small
+modules. It was only tried with bloodle on macOS so far.
+
 ## Checks
 
 Each script compares with a real Gradle, unless noted, and takes a scratch directory.
@@ -191,4 +201,5 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/sets.py DIR` * | other source sets, JVM test suites, test fixtures, `doLast` on tests |
 | `checks/closing.py DIR` | test JVMs that close down late (bloodle alone) |
 | `checks/isolation.py DIR` | the JVM started ahead of time cannot be noticed (bloodle alone) |
+| `checks/kc.py DIR` | Kotlin compiled by kc, given in `BLOODLE_KC` (bloodle alone) |
 | `checks/bench.py DIR` | the timings without Spring |
