@@ -107,9 +107,11 @@ def spring():
     # What each test class starts, run alone. A name of its own, or the JVM kept from the run before is taken, whose file is gone.
     uses={}
     for n in names:
-        for f in glob.glob(S+'/init-*.log'): os.remove(f)
-        go('--tests',n,JAVA_TOOL_OPTIONS=f'-Xlog:class+init=info:file={S}/init-{n}-%p.log::filecount=0')
         for f in glob.glob(S+'/init-*.log'):
+            try: os.remove(f)
+            except OSError: pass  # still open by a JVM kept from the run before; its name is not this class's
+        go('--tests',n,JAVA_TOOL_OPTIONS=f'-Xlog:class+init=info:file={S}/init-{n}-%p.log::filecount=0')
+        for f in glob.glob(f'{S}/init-{n}-*.log'):
             for c in re.findall(r"nitializing '(p/[^'$]+)",open(f,errors='replace').read()): uses.setdefault(c[2:],set()).add(n)
     if len(uses)<len(SPRING): bad.append(f'only {sorted(uses)} seen to start')
     ran,_=go('--affected','--rerun-tasks')
