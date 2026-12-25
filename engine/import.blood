@@ -50,6 +50,8 @@ struct ModelData {
     call: Vec<str> = [],
     outputs: Vec<str> = [],
     @std.Json(rename: "main") main_class: str = "",
+    /// Test classes in a language that stays in Gradle.
+    roots: Vec<str> = [],
 }
 
 @derive(std.Json)
@@ -240,7 +242,7 @@ fn kind_job(kind: str) -> Job {
 fn apart(job: Job) -> bool { job == Job.Coverage || job == Job.Lint || job == Job.LintReport || job == Job.Detekt }
 
 fn test_call(d: ModelData, used: Vec<u64>) -> TestCall {
-    TestCall { name: d.file.clone(), jdk: d.jdk.clone(), args: d.args.clone(), assertions: d.ea, env: d.env.clone(), options: d.options.clone(), modules: used.clone(), jars: d.jars.clone(), extra: d.outputs.clone(), html: d.main_class.clone() }
+    TestCall { name: d.file.clone(), jdk: d.jdk.clone(), args: d.args.clone(), assertions: d.ea, env: d.env.clone(), options: d.options.clone(), modules: used.clone(), jars: d.jars.clone(), extra: d.outputs.clone(), html: d.main_class.clone(), roots: d.roots.clone() }
 }
 
 fn boot_call(mut p: Plan, d: ModelData, used: Vec<u64>) {

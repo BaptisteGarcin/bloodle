@@ -85,6 +85,8 @@ pub struct TestCall {
     html: str = "usual",
     /// Written by the JVM besides the reports: coverage data. Deleted first.
     extra: Vec<str> = [],
+    /// Folders of test classes besides Java's and Kotlin's.
+    roots: Vec<str> = [],
 }
 
 /// A coverage report or a ktlint check. `files`: coverage data, or what the last check found. `folders` hold what is read, `flat` ones only at their top.

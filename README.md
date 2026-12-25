@@ -153,7 +153,8 @@ on changes, and at least once a day.
   Other engines, JUnit 4 and the plugin's own filters leave a build with a failed test to Gradle, which then runs it again. With
   `failOnPassedAfterRetry`, the first failure settles it.
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
-  like `main` and `test`, with kapt and KSP 2 if they use them. One with unusual compiler options, or in another language, stays with Gradle.
+  like `main` and `test`, with kapt and KSP 2 if they use them. One with unusual compiler options stays with Gradle.
+- Groovy: Gradle compiles it, and bloodle runs the tests, Spock's included. A Kotlin or Java module may build on it.
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo.
 - ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files. If it
   finds nothing, the task is done. If it finds anything, the real task runs in Gradle and has the last word. Sonar stays
@@ -288,7 +289,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/house_rules.py DIR` * | all at once: in-build KSP processor, `doFirst`, tags, Mockito, JaCoCo, ktlint; `JAVA_LEVEL=25` for Gradle 9.1 |
 | `checks/lint.py DIR` * | detekt, coverage limits, what tests print; after `spring.py DIR java3` |
 | `checks/jdks.py DIR` * | a JDK above 21, given in `JDK_NEW` |
-| `checks/gradles.py DIR` | Gradle 7.5 on JDK 17: no toolchain, an older Lombok, test listeners; JUnit 4 on Gradle 9; `jdks.py` runs it too |
+| `checks/gradles.py DIR` | Gradle 7.5 on JDK 17: no toolchain, an older Lombok, test listeners; JUnit 4 on Gradle 9; jars another task makes; Groovy and Spock; `jdks.py` runs it too |
 | `checks/first.py DIR` | `doFirst` actions, kept or run each time, and custom tasks around them |
 | `checks/sets.py DIR` * | other source sets, JVM test suites, test fixtures, `doLast` on tests |
 | `checks/options.py DIR` * | how a build sets up its tests (`forkEvery`, filters, listeners, JUnit 4, retries), and command line options; `first.py` runs it too |

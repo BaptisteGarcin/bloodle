@@ -123,9 +123,12 @@ public final class TestMain extends Runner implements TestExecutionListener {
         return t.getSource().map(s -> s instanceof MethodSource ? ((MethodSource) s).getClassName() : sourceName(s)).orElse(null);
     }
 
+    /** Spock's features with several cases are tests as well as what holds them. Gradle only counts the cases. */
+    private static boolean single(TestIdentifier t) { return t.isTest() && !t.isContainer(); }
+
     @Override public void executionStarted(TestIdentifier t) {
         String type = type(t);
-        if (t.isTest() && type != null) begin(type, shown(t)); else now(type);
+        if (single(t) && type != null) begin(type, shown(t)); else now(type);
         if (covered != null && whole(t) != null) covered.begin();
         if (covered != null && t.isTest()) covered.test();
         synchronized (this) { started.put(t.getUniqueId(), System.nanoTime()); }
@@ -137,7 +140,7 @@ public final class TestMain extends Runner implements TestExecutionListener {
     @Override public void executionSkipped(TestIdentifier t, String reason) {
         if (covered != null && !begun(t) && whole(t) != null) covered.keep(whole(t));
         Set<TestIdentifier> below = t.isTest() ? Collections.emptySet() : plan.getChildren(t);
-        if (below.isEmpty()) { add(t, t.getDisplayName(), "skipped", null); return; }
+        if (below.isEmpty()) { if (single(t) || !t.isTest()) add(t, t.getDisplayName(), "skipped", null); return; }
         for (TestIdentifier c : below) executionSkipped(c, reason);
     }
 
@@ -146,6 +149,7 @@ public final class TestMain extends Runner implements TestExecutionListener {
         Throwable e = r.getThrowable().orElse(null);
         boolean failed = r.getStatus() == TestExecutionResult.Status.FAILED;
         // One whose assumption does not hold counts as left out.
+        if (t.isTest() && !single(t) && !failed) return;
         if (t.isTest()) add(t, t.getDisplayName(), failed ? "failed" : r.getStatus() == TestExecutionResult.Status.ABORTED ? "skipped" : "passed", e);
         // A class that failed outside its tests, under Gradle's names for it.
         else if (failed) add(t, plan.getDescendants(t).stream().anyMatch(this::begun) ? "executionError" : "initializationError", "failed", e);

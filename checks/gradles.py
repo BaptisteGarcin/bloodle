@@ -1,5 +1,5 @@
 # Gradle 7.5 on JDK 17, where tasks name no JDK unless there is a toolchain, with an older Lombok, test listeners, and tests that write next to the script.
-# Then Gradle 9 with JUnit 4. Usage: python3 checks/gradles.py WORKDIR [7] [9] [jars]. JAVA_HOME must be a JDK 21. Needs a JDK 17, in JAVA_HOME_17 or where macOS keeps them.
+# Then Gradle 9 with JUnit 4. Usage: python3 checks/gradles.py WORKDIR [7] [9] [jars] [groovy]. JAVA_HOME must be a JDK 21. Needs a JDK 17, in JAVA_HOME_17 or where macOS keeps them.
 import glob,os,shutil,subprocess,sys,time
 import xml.etree.ElementTree as T
 import host
@@ -22,9 +22,22 @@ NINE={'settings.gradle':"rootProject.name = 'g9'\n",'data.db':'','build.gradle':
 JARS={'settings.gradle':"rootProject.name = 'jars'\ninclude 'fat', 'none', 'app'\n",'data.db':'','build.gradle':"for (x in [1]) { }\nsubprojects { apply plugin: 'java-library'; repositories { mavenCentral() } }\n",
 'fat/build.gradle':"jar { enabled = false }\ntasks.register('whole', Jar) { archiveFileName = jar.archiveFileName; from sourceSets.main.output; from 'more' }\nconfigurations.runtimeElements.outgoing { artifacts.clear(); variants.clear(); artifact(tasks.whole) }\n",
 'fat/more/more.txt':'more','fat/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','none/build.gradle':'jar { enabled = false }\n','none/src/main/java/p/B.java':'package p;\npublic class B { }\n',
-'app/build.gradle':"dependencies { implementation project(':fat'); implementation project(':none'); testImplementation 'junit:junit:4.13.2' }\n",
+'app/build.gradle':"test.testLogging.showStandardStreams = true\ndependencies { implementation project(':fat'); implementation project(':none'); testImplementation 'junit:junit:4.13.2' }\n",
 'app/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return A.n(); } static B b; }\n',
-'app/src/test/java/p/CTest.java':'package p;\nimport org.junit.*;\npublic class CTest { @Test public void whole() { Assert.assertNotNull(getClass().getResource("/more.txt")); Assert.assertTrue(C.n() >= 0); }\n  @Test(expected = ClassNotFoundException.class) public void none() throws Exception { Class.forName("p.B"); } }\n'}
+'app/src/test/java/p/CTest.java':'package p;\nimport org.junit.*;\npublic class CTest { @Test public void whole() { System.out.println("one " + new java.util.Scanner(getClass().getResourceAsStream("/more.txt")).nextLine() + C.n()); }\n  @Test(expected = ClassNotFoundException.class) public void none() throws Exception { Class.forName("p.B"); } }\n'}
+# Groovy next to Java and Kotlin: only Gradle compiles it, whoever uses it.
+GROOVY={'settings.gradle':"rootProject.name = 'groovy'\ninclude 'lib', 'app', 'kt'\n",'data.db':'','build.gradle':"""plugins { id 'org.jetbrains.kotlin.jvm' version '2.1.20' apply false }
+subprojects { apply plugin: 'java-library'; apply plugin: 'groovy'; repositories { mavenCentral() }
+  dependencies { implementation 'org.apache.groovy:groovy:4.0.26'; testImplementation 'org.spockframework:spock-core:2.3-groovy-4.0'; testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2' }
+  test { useJUnitPlatform(); testLogging.showStandardStreams = true } }
+""",
+'lib/build.gradle':'','lib/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','lib/src/main/groovy/p/G.groovy':'package p\nclass G { static int g() { A.n() + 10 } }\n',
+'lib/src/test/groovy/p/GSpec.groovy':"package p\nclass GSpec extends spock.lang.Specification { def 'adds #x'() { expect: println('one ' + G.g()); x > 0\n where: x << [1, 2] } }\n",
+'app/build.gradle':"dependencies { implementation project(':lib') }\n",'app/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return G.g(); } }\n',
+'app/src/test/java/p/CTest.java':'package p;\npublic class CTest { @org.junit.jupiter.api.Test void c() { System.out.println("one c" + C.n()); } }\n',
+'app/src/test/groovy/p/CSpec.groovy':"package p\nclass CSpec extends spock.lang.Specification { def 'c'() { expect: C.n() >= 10 } }\n",
+'kt/build.gradle':"apply plugin: 'org.jetbrains.kotlin.jvm'\ndependencies { implementation project(':lib') }\n",'kt/src/main/groovy/p/H.groovy':'package p\nclass H { static int h() { 100 } }\n',
+'kt/src/test/kotlin/p/KTest.kt':'package p\nclass KTest { @org.junit.jupiter.api.Test fun k() { println("one k" + H.h() + G.g()) } }\n'}
 def project(version,F,java,n=''):
     n=n or version[0]; D={w:f'{S}/g{n}-{w}' for w in 'gb'}; home=f'{S}/g{n}-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=java); good=True
     for d in D.values():
@@ -38,7 +51,7 @@ def project(version,F,java,n=''):
             a=time.time(); r=subprocess.run([host.gradlew(d),'--console=plain','test'] if w=='g' else [B,'test'],cwd=d,env=E,capture_output=True,text=True,timeout=300); line.append(f'{time.time()-a:.2f}s')
             if r.returncode: bad.append(f'\n{w} exits {r.returncode}: {(r.stdout+r.stderr)[-1500:]}')
             if w=='b' and native!=('using Gradle' not in r.stderr): bad.append(r.stderr[:300] or 'did not go to Gradle')
-            seen[w]=(sorted((c.get('classname'),c.get('name'),len(c)) for f in glob.glob(d+'/**/build/test-results/test/*.xml',recursive=True) for c in T.parse(f).getroot().iter('testcase')),[l for l in r.stdout.splitlines() if l.startswith('one ')],open(d+'/data.db').read())
+            seen[w]=(sorted((c.get('classname'),c.get('name'),len(c)) for f in glob.glob(d+'/**/build/test-results/test/*.xml',recursive=True) for c in T.parse(f).getroot().iter('testcase')),sorted(l.strip() for l in r.stdout.splitlines() if l.strip().startswith('one ')),open(d+'/data.db').read())
         if seen['g']!=seen['b'] or not seen['g'][0]: bad.append(seen)
         good=good and not bad; print('DIFF' if bad else 'OK  ',f'Gradle {version}: {label:44}','/'.join(line),*bad,flush=True)
     return step,lambda: (subprocess.run([B,'--stop'],env=E,capture_output=True),good)[1]
@@ -48,6 +61,7 @@ def main():
     if not asked or '7' in asked: good=seven() and good
     if not asked or '9' in asked: good=nine() and good
     if not asked or 'jars' in asked: good=jars() and good
+    if not asked or 'groovy' in asked: good=groovy() and good
     return good
 def seven():
     step,end=project('7.5',F,jdk())
@@ -64,5 +78,12 @@ def nine():
 def jars():
     step,end=project('8.14.3',JARS,os.environ['JAVA_HOME'],'j')
     step('jars of their own',native=False); step('one line behind them',('fat/'+A,'return 0;','return 1;')); step('what else the jar holds',('fat/more/more.txt','more','still more'))
+    # Only the compiler can tell: the test classes hold the constant itself.
+    step('a constant behind them',('fat/'+A,'static int n() {','static final int K = 5; public static int n() {'),('app/src/main/java/p/C.java','return A.n();','return A.K;')); step('its value',('fat/'+A,'K = 5','K = 6'))
+    return end()
+def groovy():
+    step,end=project('8.14.3',GROOVY,os.environ['JAVA_HOME'],'r')
+    step('Groovy and Spock',native=False); step('the Java below',('lib/'+A,'return 0;','return 1;')); step('the Groovy',('lib/src/main/groovy/p/G.groovy','10','20')); step('what Kotlin sees',('kt/src/main/groovy/p/H.groovy','int h() { 100','long h() { 200'))
+    step('only a Spock test',('lib/src/test/groovy/p/GSpec.groovy','[1, 2]','[1, 2, 3]')); step('a class more',('lib/src/main/groovy/p/G.groovy','class G {','class I { }\nclass G { static final int Z = 1;'),('app/src/main/java/p/C.java','G.g()','G.g() + new I().hashCode() * 0'))
     return end()
 if __name__=='__main__': sys.exit(0 if main() else 1)

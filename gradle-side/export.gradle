@@ -25,6 +25,18 @@ class Export {
 
     static Object setOf(Project p, Closure what) { p.plugins.hasPlugin('java-base') ? p.sourceSets.find(what) : null }
 
+    /** Folders of classes in a language that stays in Gradle: Groovy, say. KSP has a folder elsewhere. */
+    static List<File> foreigners(Project p, Object ss) {
+        def compiled = new File(p.layout.buildDirectory.get().asFile, 'classes'), known = ['java', 'kotlin'].collect { new File(compiled, "$it/$ss.name") }
+        ss.output.classesDirs.files.findAll { it.path.startsWith(compiled.path + File.separator) && !(it in known) } as List
+    }
+
+    /** Those with something in them, or with something to compile. */
+    static boolean mixed(Project p, Object ss) {
+        def all = foreigners(p, ss)
+        all.any { d -> d.list() || p.tasks.withType(org.gradle.api.tasks.compile.AbstractCompile).any { it.destinationDirectory.orNull?.asFile == d && !it.source.empty } }
+    }
+
     static Object tested(Project p, Task t) { setOf(p) { it.output.classesDirs.files == t.testClassesDirs.files } }
 
     static void need(boolean ok, String why) { if (!ok) throw new Custom(why) }
@@ -520,7 +532,7 @@ class Export {
         // Classes whose `internal` declarations this set may use.
         def friends = t.friendPaths.files.collect { outputs[it] }.findAll { it && it != home(p, set) && !(set == 'test' && it == p.path + '#test') }.unique()
         [level: JavaVersion.toVersion(c.jvmTarget.get().target).majorVersion as int, args: args, module: c.moduleName.get(), plugins: plugins.findAll { !it.contains('kotlin-scripting') }, options: options, friends: friends,
-         kotlin_dirs: dirs(((p.kotlin.sourceSets[set].kotlin.srcDirs as List) + made(p, set)).unique())] + split(t.libraries.files, home(p, set), set)
+         kotlin_dirs: dirs(((p.kotlin.sourceSets[set].kotlin.srcDirs as List) + made(p, set)).unique())] + split(t.libraries.files, home(p, set), set, true)
     }
 
     Map test(Project p, Task t) {
@@ -553,9 +565,7 @@ class Export {
         need(t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
         def ss = tested(p, t)
         need(ss != null && ss.name != 'main', 'test classes')
-        // Groovy, say. KSP has a folder elsewhere.
-        def compiled = new File(p.layout.buildDirectory.get().asFile, 'classes').path + File.separator
-        need(ss.output.classesDirs.files.every { outputs[it] || !it.path.startsWith(compiled) }, 'classes of another language')
+        def roots = foreigners(p, ss).collect { it.path }
         need(!(home(p, ss.name) in foreign), 'classes compiled by Gradle')
         need(t.reports.junitXml.outputLocation.get().asFile == new File(p.layout.buildDirectory.get().asFile, "test-results/$t.name"), 'report folder')
         def path = loose ? split(t.classpath.files, null, 'main', true) : split(t.classpath.files, home(p, ss.name), ss.name, true)
@@ -571,7 +581,7 @@ class Export {
         }
         def set = jvm(t), cover = t.extensions.findByName('jacoco')
         if (cover?.enabled) set.args = [agent(p, cover)] + set.args
-        set + [options: tags, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
+        set + [options: tags, roots: roots, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
     }
 
     Map ksp(Project p, Task t, String set) {
@@ -724,6 +734,7 @@ class Export {
         copies(t)
         def dir = new File(p.layout.buildDirectory.get().asFile, 'libs')
         need(t.archiveFile.get().asFile.parentFile == dir, 'jar folder')
+        need(!mixed(p, p.sourceSets[set]), 'classes of another language')
         need(t.source.files.every { f -> slashes(f.path).endsWith("/tmp/$t.name/MANIFEST.MF") || p.sourceSets[set].output.files.any { d -> f.path.startsWith(d.path + File.separator) } }, 'jar contents')
         [file: t.archiveFileName.get(), attributes: attributes(t)]
     }
@@ -900,7 +911,9 @@ class Export {
                 if (!(j instanceof Jar)) return
                 def file = j.archiveFile.get().asFile
                 // Replaced by a task that makes the same file, as the shadow plugin's does: that is a jar like any other.
-                if (j.enabled) outputs[file] = at
+                // With classes only Gradle can make in it, it counts as a jar too.
+                if (j.enabled && !mixed(p, ss)) outputs[file] = at
+                else if (j.enabled) return
                 else if (!graph.any { it != j && file in it.outputs.files.files }) gone << file
             }
         }
