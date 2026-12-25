@@ -153,11 +153,25 @@ public final class TestMain implements TestExecutionListener {
 
     @Override public void executionStarted(TestIdentifier t) { now(t); synchronized (this) { started.put(t.getUniqueId(), System.nanoTime()); } }
 
-    @Override public void executionSkipped(TestIdentifier t, String reason) { add(t, null, reason); }
+    private volatile TestPlan plan;
+
+    @Override public void testPlanExecutionStarted(TestPlan p) { plan = p; }
+
+    /** A class left out as a whole counts by its tests, as in Gradle. */
+    @Override public void executionSkipped(TestIdentifier t, String reason) {
+        Set<TestIdentifier> below = t.isTest() ? Set.of() : plan.getChildren(t);
+        if (below.isEmpty()) { add(t, null, reason); return; }
+        for (TestIdentifier c : below) executionSkipped(c, reason);
+    }
 
     @Override public void executionFinished(TestIdentifier t, TestExecutionResult r) {
         if (t.isTest() || r.getStatus() == TestExecutionResult.Status.FAILED) add(t, r, null);
+        // An assumption that failed before the first test, say in @BeforeAll.
+        else if (r.getStatus() == TestExecutionResult.Status.ABORTED)
+            for (TestIdentifier c : plan.getChildren(t)) if (!begun(c)) executionSkipped(c, r.getThrowable().map(Throwable::getMessage).orElse(""));
     }
+
+    private synchronized boolean begun(TestIdentifier t) { return started.containsKey(t.getUniqueId()); }
 
     private synchronized void add(TestIdentifier t, TestExecutionResult r, String skipped) {
         String type = t.getSource().map(s -> s instanceof MethodSource m ? m.getClassName() : sourceName(s)).orElse("unknown");

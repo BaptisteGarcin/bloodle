@@ -127,7 +127,10 @@ fn compile_classpath(plans: Vec<Plan>, me: u64, for_test: bool) -> Classpath nee
     }
     let jars = if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() }
     for j in jars { entries.push(j.clone()) }
-    Classpath { entries, abis, hash: digest("${hash_files(abis)?}\n${std.text.join(jars, "\n")}") }
+    let hash = digest("${hash_files(abis)?}\n${std.text.join(jars, "\n")}")
+    // Folders another task writes classes to.
+    for j in jars { if !j.ends_with(".jar") && std.sys.Fs.exists(j)? && std.sys.Fs.stat(j)?.kind is .Dir { hash = digest("$hash ${hash_files(files_below(j)?)?}") } }
+    Classpath { entries, abis, hash }
 }
 
 /// Jar ABI snapshots are shared by every project and made once.
@@ -158,17 +161,32 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     let prep = prepare(p, "kotlin-$set", key, cp.hash, sources, o)?
     if prep.fresh { return .Done(.UpToDate) }
     let diff = changes(prep.old.inputs, prep.state.inputs)
+    let modular = false
+    for j in java { if j.ends_with("/module-info.java") || j == "module-info.java" { modular = true } }
     // Snapshots tell the Kotlin compiler what changed on the classpath, so only options force a full build.
-    // Taken over from Gradle, there are classes but no compiler caches yet.
+    // Taken over from Gradle, there are classes but no compiler caches yet. A module descriptor changes the rules.
     let cache = "${p.build_dir}/bloodle/kotlin-$set-cache"
-    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key || !std.sys.Fs.exists("$cache/shrunk-classpath-snapshot.bin")?
+    let full = o.rerun || !prep.intact || prep.old.key != prep.state.key || modular || !std.sys.Fs.exists("$cache/shrunk-classpath-snapshot.bin")?
     prep.state.whole = full
     let r = Request.new("kotlinc", id)
+    if o.kc != "" { r.add("kc", o.kc) }
     r.add_all("compiler", p.compiler)
     r.add_all("source", kotlin)
     // Java is only read here. Incremental rounds find it through its root, not through the source list.
-    if o.kc != "" { r.add("kc", o.kc) }
-    if java.len() > 0 { r.add("option", "-Xjava-source-roots=${std.text.join(present(if for_test { p.java_test_dirs.clone() } else { p.java_dirs.clone() })?, ",")}") }
+    // With a module descriptor, Gradle gives the Kotlin compiler the Java files themselves, so the compiler
+    // stays in the unnamed module: module-info.java would make it enforce the module's requires on Kotlin too.
+    if java.len() > 0 {
+        if modular {
+            let roots: Vec<str> = []
+            for j in java { if !j.ends_with("module-info.java") { roots.push(j.clone()) } }
+            if roots.len() > 0 { r.add("option", "-Xjava-source-roots=${std.text.join(roots, ",")}") }
+            r.add("modular", "true")
+        } else {
+            r.add("option", "-Xjava-source-roots=${std.text.join(present(if for_test { p.java_test_dirs.clone() } else { p.java_dirs.clone() })?, ",")}")
+        }
+    } else if modular {
+        r.add("modular", "true")
+    }
     r.add_all("changed", diff.changed)
     r.add_all("removed", diff.removed)
     r.add_all("option", args)

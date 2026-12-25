@@ -15,6 +15,14 @@ final class ClassInfo {
 
     private Object[] pool;
 
+    static ClassInfo module(byte[] bytes) {
+        ClassInfo info = new ClassInfo();
+        info.name = "module-info";
+        info.abi = Hash.of(new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1));
+        info.constants = "";
+        return info;
+    }
+
     static ClassInfo read(byte[] bytes) throws IOException {
         ClassInfo info = new ClassInfo();
         info.parse(new DataInputStream(new ByteArrayInputStream(bytes)));

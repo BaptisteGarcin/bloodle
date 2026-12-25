@@ -258,8 +258,5 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         if p.jdk == "" { p.jdk = p.test_jdk.clone() }
         list_sources(mut p)?
     }
-    for p in plans {
-        for f in p.java_main { if f.ends_with("/module-info.java") { fail Unsupported { what: "module-info.java" } } }
-    }
     (plans, tasks)
 }

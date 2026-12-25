@@ -16,6 +16,7 @@ final class JavaCompiler {
     private final Path out;
     private final Path stateFile;
     private final Consumer<String> log;
+    private boolean modular;
     private final Request req;
     private final javax.tools.JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
 
@@ -34,7 +35,8 @@ final class JavaCompiler {
         List<String> sources = req.all("source");
         Set<String> changed = new TreeSet<>(req.all("changed"));
         List<String> removed = req.all("removed");
-        boolean full = req.get("full").equals("true") || !req.all("processor").isEmpty()
+        modular = sources.stream().anyMatch(s -> new File(s).getName().equals("module-info.java"));
+        boolean full = modular || req.get("full").equals("true") || !req.all("processor").isEmpty()
             || !removed.isEmpty() || !loadState();
         if (!full) {
             for (String s : changed) if (!produced.containsKey(s)) full = true;
@@ -110,7 +112,14 @@ final class JavaCompiler {
         Files.createDirectories(out);
         List<String> options = new ArrayList<>(req.all("option"));
         List<String> cp = new ArrayList<>(req.all("classpath"));
-        cp.add(0, out.toString());
+        if (modular) {
+            // As Gradle does: what is a module goes to one path, the rest to the other.
+            List<String> modules = cp.stream().filter(JavaCompiler::isModule).toList();
+            cp.removeAll(modules);
+            options.addAll(List.of("--module-path", String.join(File.pathSeparator, modules)));
+        } else {
+            cp.add(0, out.toString());
+        }
         options.addAll(List.of("-d", out.toString(), "-classpath", String.join(File.pathSeparator, cp)));
         if (req.all("processor").isEmpty()) {
             options.add("-proc:none");
@@ -143,9 +152,29 @@ final class JavaCompiler {
         }
         produced.putAll(made);
         for (Set<String> names : made.values()) {
-            for (String c : names) classes.put(c, ClassInfo.read(Files.readAllBytes(classFile(c))));
+            for (String c : names) {
+                byte[] bytes = Files.readAllBytes(classFile(c));
+                classes.put(c, c.equals("module-info") ? ClassInfo.module(bytes) : ClassInfo.read(bytes));
+            }
         }
         return true;
+    }
+
+    /** A module by its descriptor, or a jar that names itself one. */
+    private static boolean isModule(String entry) {
+        File f = new File(entry);
+        if (f.isDirectory()) return new File(f, "module-info.class").exists();
+        if (!f.isFile() || !entry.endsWith(".jar")) return false;
+        try (var jar = new java.util.jar.JarFile(f)) {
+            if (jar.getEntry("module-info.class") != null) return true;
+            var m = jar.getManifest();
+            if (m == null) return false;
+            if (m.getMainAttributes().getValue("Automatic-Module-Name") != null) return true;
+            return Boolean.parseBoolean(m.getMainAttributes().getValue("Multi-Release"))
+                && jar.stream().anyMatch(e -> e.getName().matches("META-INF/versions/\\d+/module-info\\.class"));
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private Path classFile(String name) { return out.resolve(name + ".class"); }

@@ -65,8 +65,12 @@ class Export {
     /** Whether a test task has actions after the real one. */
     static boolean followed(Task t) { t instanceof Test && standard(t.actions.find { standard(it) }) && !standard(t.actions.last()) && t.actions.count { standard(it) } == 1 }
 
-    /** Splits a classpath into modules of this build and jars from outside. */
-    Map split(Collection<File> files, String self, String set = 'main') {
+    /** Files the tasks at hand write. */
+    Collection<Task> graph = []
+    @Lazy Set<File> written = graph.collectMany { t -> try { t.outputs.files.files } catch (Throwable x) { [] } }.toSet()
+
+    /** Splits a classpath into modules of this build and jars from outside. `folders`: other folders may be among the latter. */
+    Map split(Collection<File> files, String self, String set = 'main', boolean folders = false) {
         def modules = new LinkedHashSet<String>(), jars = []
         files.each { f ->
             def owner = outputs[f]
@@ -78,8 +82,10 @@ class Export {
                 modules << owner
             }
             else if (f.name.endsWith('.jar')) jars << f.path
-            else if (f.directory && !f.list()) return
-            else if (f.exists() || !f.path.contains("${File.separator}build${File.separator}")) throw new Custom("classpath entry $f")
+            // A folder may be empty, or not there, only because its task has yet to run.
+            else if (folders && (f.directory || !f.exists() && f in written)) jars << f.path
+            else if (f.directory && !f.list() && !(f in written)) return
+            else if (f.exists() || f in written || !f.path.contains("${File.separator}build${File.separator}")) throw new Custom("classpath entry $f")
         }
         [modules: modules as List, jars: jars]
     }
@@ -266,11 +272,15 @@ class Export {
         def seen = t.source.files, want = [] as Set
         from.each { d -> if (d.exists()) d.eachFileRecurse { if (it.file && it.name.endsWith('.java')) want << it } }
         need(seen == want, 'source patterns')
-        need(!want.any { it.name == 'module-info.java' }, 'module-info.java')
         def args = o.allCompilerArgs.collect { it.toString() }
         if (o.deprecation && !args.contains('-deprecation')) args << '-deprecation'
+        if (want.any { it.name == 'module-info.java' }) {
+            // Tests may run as a module then.
+            need(set == 'main' && t.modularity.inferModulePath.get(), 'module-info.java')
+            if (o.javaModuleVersion.present) args += ['--module-version', o.javaModuleVersion.get()]
+        }
         [level: level, args: args, java_dirs: dirs(from), jdk: t.javaCompiler.get().metadata.installationPath.asFile.path,
-         processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, home(p, set), set)
+         processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, home(p, set), set, true)
     }
 
     /** Kapt's task for a source set, if it has processors to run. */
@@ -373,7 +383,7 @@ class Export {
         need(ss.output.classesDirs.files.every { outputs[it] || !it.path.startsWith(compiled) }, 'classes of another language')
         need(!(home(p, ss.name) in foreign), 'classes compiled by Gradle')
         need(t.reports.junitXml.outputLocation.get().asFile == new File(p.layout.buildDirectory.get().asFile, "test-results/$t.name"), 'report folder')
-        def path = loose ? split(t.classpath.files, null) : split(t.classpath.files, home(p, ss.name), ss.name)
+        def path = loose ? split(t.classpath.files, null, 'main', true) : split(t.classpath.files, home(p, ss.name), ss.name, true)
         if (!path.jars.any { it =~ /junit-platform-launcher-[^\/]*$/ }) {
             // Gradle would take it from its own installation.
             def engine = path.jars.findResult { def m = it =~ /junit-platform-engine-([^\/]*)\.jar$/; m ? m[0][1] : null }
@@ -626,7 +636,8 @@ class Export {
         // Without a test there is nothing to run, whatever the framework.
         def tests = t instanceof Test ? tested(p, t) : null
         if (!apart) e.data = tests ? [dirs: dirs(tests.allSource.srcDirs)] : [:]
-        e.interactive = t instanceof JavaExec
+        // One that writes files is a generator, such as Spring's processAot.
+        e.interactive = t instanceof JavaExec && !t.outputs.hasOutput
         try {
             e.outputs = t.outputs.hasOutput ? t.outputs.files.files.collect { it.path } : []
             def own = t.inputs.files.files
@@ -690,6 +701,7 @@ class Export {
     Map run(Gradle gradle, List<Task> graph) {
         def all = gradle.rootProject.allprojects
         owners(gradle)
+        this.graph = graph
         def inside = graph.toSet()
         def closes = [:].withDefault { [] }
         graph.each { t -> t.finalizedBy.getDependencies(t).each { closes[it] << t } }

@@ -76,6 +76,8 @@ final class Kc {
 
     /** Adds kc's arguments for the request to `args`, or says what it cannot do. */
     private static String why(Request req, List<String> args) {
+        // A module descriptor changes how the compiler reads the class path; kc does not know it.
+        if (req.get("modular", "").equals("true")) return "module-info.java";
         Program kc;
         try {
             kc = program(req.get("kc"));
