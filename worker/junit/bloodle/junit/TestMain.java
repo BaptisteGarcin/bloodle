@@ -71,7 +71,7 @@ public final class TestMain implements TestExecutionListener {
         PrintStream out = System.out;
         String token = "";
         prepare(Path.of(args[0]));
-        Path reports = null, html = null;
+        Path reports = null, html = null, contexts = null;
         Set<Path> roots = new LinkedHashSet<>();
         List<String> filters = new ArrayList<>();
         Set<String> skips = new HashSet<>();
@@ -88,6 +88,7 @@ public final class TestMain implements TestExecutionListener {
             else if (line.startsWith("root\t")) roots.add(Path.of(value));
             else if (line.startsWith("filter\t")) filters.add(value);
             else if (line.startsWith("skip\t")) skips.add(value);
+            else if (line.startsWith("contexts\t")) contexts = Path.of(value);
             // tag or engine, then + or - and its name.
             else options.computeIfAbsent(line.substring(0, line.indexOf('\t') + 2), k -> new ArrayList<>()).add(value.substring(1));
         }
@@ -112,6 +113,8 @@ public final class TestMain implements TestExecutionListener {
             });
         }
         Launcher launcher = LauncherFactory.create();
+        // Spring may not be there: only its own code loads the class that uses it.
+        if (contexts != null) try { Contexts.found = new TreeMap<>(); } catch (NoClassDefFoundError e) { contexts = null; }
         TestPlan plan = launcher.discover(request.build());
         long count = plan.countTestIdentifiers(TestIdentifier::isTest);
         PrintStream err = System.err;
@@ -121,6 +124,11 @@ public final class TestMain implements TestExecutionListener {
         // What exit hooks print belongs to no class.
         main.current = null;
         main.write(out, reports);
+        if (contexts != null) {
+            List<String> lines = new ArrayList<>();
+            synchronized (Contexts.found) { Contexts.found.forEach((test, names) -> lines.add(test + "\t" + String.join(" ", names))); }
+            Files.write(contexts, lines);
+        }
         if (html != null) Page.write(html, main.pages);
         int code = !filters.isEmpty() && count == 0 && main.suites.isEmpty() ? 3 : main.failures > 0 ? 1 : 0;
         // The result is final here. Exit hooks can take long: Spring Boot stops each test's web server in turn, 2 s each.

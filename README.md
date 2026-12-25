@@ -185,10 +185,19 @@ the references in compiled classes. Their reports stay. Gradle has no such optio
 | `ClassUtils`, `IntervalFunction` or `FixedSizeSlidingWindowMetrics` | 17.8 s | 1.0 to 1.3 s |
 | `EventProcessor`, whose own test takes 11 s | 17.8 s | 12.4 s |
 
+| spring-petclinic-kotlin, one line added in | bloodle, `test` | `test --affected` | test classes run |
+|---|---|---|---|
+| `VetController` | 4.5 s | 2.8 s | 2 of 13 |
+| `OwnerController` or `PetTypeFormatter` | 4.5 s | 3.1 s | 2 or 3 of 13 |
+| `CrashController` | 4.5 s | 3.8 s | 6 of 13 |
+
 - The first run with it runs everything. So does a change of a resource, a jar, a setting or the JDK.
-- A test that leads to reflection by name, files, Spring or a library bloodle does not know depends on all the code, so any edit runs it
-  again. Tests that load a Spring context gain nothing.
-- With `--tests`, or when a coverage report or a task of the project's own follows the tests, it changes nothing. If the build goes to
+- A test that leads to reflection by name, files or a library bloodle does not know depends on all the code, so any edit runs it again.
+- For a test with a Spring context, bloodle notes which classes that context was made of, and runs it again when one of them, or what
+  they reach, changes. A change of any annotation, or of what a class extends, runs all of these tests, as it may change what a scan
+  finds. So does every edit for a test that starts a context by hand. A test of the whole application still runs after most edits, and
+  starting the context is most of its time: expect less than without Spring.
+- With `--tests`, or when a coverage report (`jacocoTestReport`, as in spring-petclinic) or a task of the project's own follows the tests, it changes nothing. If the build goes to
   Gradle, every test runs.
 - It cannot see a test that only passes, or fails, because of what another one left behind. Run `test` before you push.
 

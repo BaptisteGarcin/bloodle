@@ -9,6 +9,15 @@ final class ClassInfo {
     final Set<String> refs = new TreeSet<>();
     /** Every text in it: names of what it calls, and literals. */
     List<String> strings = new ArrayList<>();
+    /** The other classes it calls, and whether one of those calls is to a main method. */
+    final Set<String> calls = new TreeSet<>();
+    boolean runs;
+    /** What it extends and implements. */
+    final List<String> parents = new ArrayList<>();
+    /** The annotations on the class itself. */
+    final Set<String> notes = new TreeSet<>();
+    /** What a scan sees of it: its annotations and those of its members, and its parents. */
+    String shape;
     String abi;
     String constants;
     /** Has `public static void main(String[])`. */
@@ -16,6 +25,8 @@ final class ClassInfo {
     boolean springApp;
 
     private Object[] pool;
+    /** Annotations read since it was last cleared, without what the Kotlin compiler adds of its own. */
+    private final List<String> noted = new ArrayList<>();
 
     static ClassInfo module(byte[] bytes) {
         ClassInfo info = new ClassInfo();
@@ -29,6 +40,8 @@ final class ClassInfo {
         ClassInfo info = new ClassInfo();
         info.parse(new DataInputStream(new ByteArrayInputStream(bytes)));
         info.strings = null;
+        info.shape = null;
+        info.noted.clear();
         return info;
     }
 
@@ -67,12 +80,17 @@ final class ClassInfo {
         String parent = className(in.readUnsignedShort());
         List<String> interfaces = new ArrayList<>();
         for (int i = in.readUnsignedShort(); i > 0; i--) interfaces.add(className(in.readUnsignedShort()));
+        parents.add(parent);
+        parents.addAll(interfaces);
+        List<String> seen = new ArrayList<>(List.of((access & ~0x20) + " " + name + " " + parents));
         api.add("class " + (access & ~0x20) + " " + name + " " + parent + " " + interfaces);
         for (int kind = 0; kind < 2; kind++) {
             for (int i = in.readUnsignedShort(); i > 0; i--) {
                 int flags = in.readUnsignedShort();
                 String member = (kind == 0 ? "field " : "method ") + flags + " " + text(in) + " " + text(in);
+                noted.clear();
                 List<String> attrs = attributes(in);
+                if (!noted.isEmpty()) seen.add(member + noted);
                 if (kind == 1 && (flags & 9) == 9 && member.endsWith(" main ([Ljava/lang/String;)V")) main = true;
                 // Private members are invisible to other classes; so is a static initializer.
                 if ((flags & 0x0002) != 0 || member.contains(" <clinit> ")) continue;
@@ -80,7 +98,13 @@ final class ClassInfo {
                 for (String a : attrs) if (a.startsWith("ConstantValue")) consts.add(member + a);
             }
         }
+        noted.clear();
         List<String> own = attributes(in);
+        for (String a : noted) notes.add(a.substring(2, a.indexOf(';')));
+        Collections.sort(noted);
+        seen.addAll(noted);
+        Collections.sort(seen);
+        shape = String.join("\n", seen);
         for (String a : own) if (a.contains("Lorg/springframework/boot/autoconfigure/SpringBootApplication;")) springApp = true;
         api.addAll(own);
         Collections.sort(api);
@@ -98,7 +122,13 @@ final class ClassInfo {
                 }
             }
         }
-        for (Object o : pool) if (o instanceof String s) strings.add(s);
+        for (Object o : pool) {
+            if (o instanceof String s) strings.add(s);
+            if (o instanceof Ref r && r.tag == 10 && !name.equals(className(r.a))) {
+                calls.add(className(r.a));
+                if (pool[r.b] instanceof Ref what && pool[what.a].equals("main")) runs = true;
+            }
+        }
         refs.remove(name);
         pool = null;
     }
@@ -166,7 +196,12 @@ final class ClassInfo {
     }
 
     private void annotations(DataInputStream b, StringBuilder s) throws IOException {
-        for (int k = b.readUnsignedShort(); k > 0; k--) annotation(b, s);
+        for (int k = b.readUnsignedShort(); k > 0; k--) {
+            int from = s.length();
+            annotation(b, s);
+            String one = s.substring(from);
+            if (!one.startsWith("@Lkotlin/Metadata;") && !one.startsWith("@Lkotlin/jvm/internal/") && !one.startsWith("@Lorg/jetbrains/annotations/")) noted.add(one);
+        }
     }
 
     private void annotation(DataInputStream b, StringBuilder s) throws IOException {

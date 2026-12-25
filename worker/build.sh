@@ -26,10 +26,15 @@ mkdir -p dist
 # In Git Bash, for Windows.
 case $(uname -s) in MINGW*|MSYS*) sep=';' ;; *) sep=: ;; esac
 cp=$(ls lib/*.jar | tr '\n' "$sep")
+# Tests bring their own Spring.
+mkdir -p out/stubs
+"${JAVA_HOME:?set JAVA_HOME to a JDK 17+}/bin/javac" --release 17 -d out/stubs $(find stubs -name '*.java')
+cp="$cp$sep""out/stubs"
 for part in src:worker:17 driver:driver:17 junit:junit:17; do
   dir=${part%%:*}; rest=${part#*:}; name=${rest%%:*}; release=${rest#*:}
   mkdir -p "out/$name"
   "${JAVA_HOME:?set JAVA_HOME to a JDK 17+}/bin/javac" --release "$release" -Xlint:all,-options,-classfile,-serial -d "out/$name" -cp "$cp" $(find "$dir" -name '*.java')
+  [ ! -d "$dir/META-INF" ] || cp -R "$dir/META-INF" "out/$name/"
   "$JAVA_HOME/bin/jar" --create --file "dist/$name.jar" -C "out/$name" .
 done
 ls -l dist

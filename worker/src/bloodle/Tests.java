@@ -93,9 +93,11 @@ final class Tests {
         // With `--affected`, or after it was used once: what this run is about to test.
         Path record = req.all("record").isEmpty() ? null : Path.of(req.get("record"));
         boolean wanted = !req.all("affected").isEmpty();
-        Affected reach = record != null && (wanted || Files.exists(record)) ? Affected.read(req.get("key"), req.all("classpath")) : null;
+        boolean aot = req.all("jvmarg").stream().anyMatch(a -> a.contains("spring.aot")) || req.all("classpath").stream().anyMatch(c -> Files.exists(Path.of(c, "spring.properties")));
+        Affected reach = record != null && (wanted || Files.exists(record)) ? Affected.read(req.get("key"), req.all("classpath"), aot) : null;
         Set<String> settled = req.get("affected", "").equals("yes") && reach != null ? reach.settled(record, reports) : Set.of();
         Affected.clear(reports, settled);
+        Path contexts = reach == null ? null : Files.createTempFile("bloodle", ".contexts");
         if (record != null) Files.deleteIfExists(record);
         Files.createDirectories(reports);
         String html = req.get("html", "");
@@ -125,6 +127,7 @@ final class Tests {
             if (!html.isEmpty()) w.write("html\t" + html + "\n");
             for (String r : req.all("root")) w.write("root\t" + r + "\n");
             for (String f : req.all("filter")) w.write("filter\t" + f + "\n");
+            if (contexts != null) w.write("contexts\t" + contexts + "\n");
             for (String c : settled) w.write("skip\t" + c.replace('/', '.') + "\n");
             for (String o : req.all("option")) w.write(o + "\n");
             w.write("go\n");
@@ -151,7 +154,8 @@ final class Tests {
             }
         }
         double seconds = (System.nanoTime() - from) / 1e9;
-        if (reach != null) reach.record(record, reports);
+        if (reach != null) reach.record(record, reports, contexts);
+        if (contexts != null) Files.deleteIfExists(contexts);
         if (!settled.isEmpty()) log.accept("--affected: " + settled.size() + (settled.size() == 1 ? " test class" : " test classes") + " not run again, as nothing they use has changed");
         // A suite that got long without the optimizing compiler keeps it from then on.
         String next = pace.equals("slow") || (pace.equals("quick") && seconds > LONG) ? "slow" : seconds > LONG ? "full" : "quick";

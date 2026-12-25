@@ -54,5 +54,84 @@ def main():
     step('after test alone, nothing changed',set())
     change(M+'B.java','return 3','return 4'); step('an edit again',{'B','Nested','Name'})
     step('--rerun-tasks',ALL,('--affected','--rerun-tasks'))
-    return OK
+    spring(); return OK
+# Spring Boot: every main class is edited in turn, and each test class that initializes it when run alone (as the JVM itself says)
+# has to run again. LEFT is how many of the others may run for nothing at most: the option would be of no use if all did.
+I='import org.springframework.stereotype.*; import org.springframework.context.annotation.*; import org.springframework.web.bind.annotation.*; import org.springframework.context.event.*; import jakarta.persistence.*;\n'
+def main_class(name,head,body='',more=''): return f'package p; {I}{head} {{ {more} int edit() {{ return 1; }} {body} }}\n'
+SPRING={
+'App':('@org.springframework.boot.autoconfigure.SpringBootApplication public class App','public static void main(String[] a) { org.springframework.boot.SpringApplication.run(App.class, a); }'),
+'Book':('@Entity @EntityListeners(Listener.class) public class Book','public String title = "a"; public Isbn isbn = new Isbn();','@Id public Long id;'),
+'Isbn':('public class Isbn','public String text = "1";'),
+'IsbnConverter':('@Converter(autoApply = true) public class IsbnConverter implements AttributeConverter<Isbn, String>','public String convertToDatabaseColumn(Isbn i) { return i.text; } public Isbn convertToEntityAttribute(String s) { Isbn i = new Isbn(); i.text = s; return i; }'),
+'Listener':('public class Listener','@PrePersist void before(Object o) { new Heard().edit(); }'),'Heard':'class Heard',
+'BooksExtraImpl':('class BooksExtraImpl implements BooksExtra','public int extra() { return 1; }'),
+'Prices':('@Service class PriceList implements Prices','public int price() { return new Tax().edit(); }'),'Tax':'class Tax',
+'BookController':('@RestController class BookController','@GetMapping("/book") String book() { return "b" + prices.price(); }','@org.springframework.beans.factory.annotation.Autowired Prices prices;'),
+'HelloController':('@RestController class HelloController','@GetMapping("/hello") String hello() { return new Words().say(); }'),'Words':('class Words','String say() { return "hi"; }'),
+'Advice':('@RestControllerAdvice class Advice','@ExceptionHandler(IllegalStateException.class) String no() { return "no"; }'),
+'OnFlag':('class OnFlag implements Condition','public boolean matches(ConditionContext c, org.springframework.core.type.AnnotatedTypeMetadata m) { return false; }'),
+'Flagged':'@Component @Conditional(OnFlag.class) class Flagged',
+'Picks':('class Picks implements ImportSelector','public String[] selectImports(org.springframework.core.type.AnnotationMetadata m) { return new String[] { "p.Pic" + "ked" }; }'),'Picked':'class Picked','Setup':'@Configuration @Import(Picks.class) class Setup',
+'Started':('@Component class Started','@EventListener void on(org.springframework.boot.context.event.ApplicationReadyEvent e) { new Heard2().edit(); }'),'Heard2':'class Heard2',
+'Early':('public class Early implements org.springframework.boot.env.EnvironmentPostProcessor','public void postProcessEnvironment(org.springframework.core.env.ConfigurableEnvironment e, org.springframework.boot.SpringApplication a) { }'),
+'Plain':('public class Plain','static int twice(int n) { return 2 * n; }'),'Unused':'class Unused'}
+G={'settings.gradle':"rootProject.name = 'affected-spring'\n",'build.gradle':"""plugins { id 'java'; id 'org.springframework.boot' version '3.4.1'; id 'io.spring.dependency-management' version '1.1.7' }
+repositories { mavenCentral() }
+dependencies { implementation 'org.springframework.boot:spring-boot-starter-web'; implementation 'org.springframework.boot:spring-boot-starter-data-jpa'; runtimeOnly 'com.h2database:h2'; testImplementation 'org.springframework.boot:spring-boot-starter-test'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }
+test { useJUnitPlatform() }
+""",'src/main/resources/META-INF/spring.factories':'org.springframework.boot.env.EnvironmentPostProcessor=p.Early\n',
+M+'BooksExtra.java':'package p; interface BooksExtra { int extra(); }\n',M+'Books.java':'package p; public interface Books extends org.springframework.data.jpa.repository.JpaRepository<Book, Long>, BooksExtra { }\n'}
+for n,x in SPRING.items(): G[M+n+'.java']=main_class(n,*((x,) if isinstance(x,str) else x))
+G[M+'Prices.java']=G[M+'Prices.java'].replace('@Service class','interface Prices { int price(); }\n@Service class')
+W='import org.springframework.boot.test.context.*; import org.springframework.boot.test.autoconfigure.web.servlet.*; import org.springframework.boot.test.autoconfigure.orm.jpa.*; import org.springframework.test.web.servlet.*; import org.springframework.beans.factory.annotation.*; import org.springframework.test.context.bean.override.mockito.*; import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;\n'
+def spring_test(name,head,body,more=''): return f'package p; import org.junit.jupiter.api.*; {W}{head} class {name} {{ {more} @Test void t() throws Exception {{ {body} }} }}\n'
+G.update({T+n+'.java':spring_test(n,*x) for n,x in {
+'FullTest':('@SpringBootTest','Assertions.assertEquals(1, books.extra()); Book b = new Book(); b.id = 1L; books.saveAndFlush(b);','@Autowired Books books;'),
+'FullAgainTest':('@SpringBootTest','Assertions.assertEquals(1, prices.price());','@Autowired Prices prices;'),
+'HelloSliceTest':('@WebMvcTest(HelloController.class)','mvc.perform(get("/hello"));','@Autowired MockMvc mvc;'),
+'BookSliceTest':('@WebMvcTest(BookController.class)','mvc.perform(get("/book"));','@Autowired MockMvc mvc; @MockitoBean Prices prices;'),
+'JpaSliceTest':('@DataJpaTest','Book b = new Book(); b.id = 2L; books.saveAndFlush(b);','@Autowired Books books;'),
+'PlainTest':('','Assertions.assertEquals(4, Plain.twice(2));')}.items()})
+def spring():
+    global OK,D
+    import re,time
+    D=S+'/affected-spring'; shutil.rmtree(D,ignore_errors=True); X.put(D,G); shutil.copytree(S+'/sp-java3-w',D,dirs_exist_ok=True); E=dict(os.environ,BLOODLE_HOME=S+'/home')
+    seen=lambda: {os.path.basename(f)[7:-4]:os.stat(f).st_mtime_ns for f in glob.glob(D+'/build/test-results/test/*.xml')}
+    def go(*args,**env):
+        old=seen(); r=subprocess.run([X.B,'test',*args],cwd=D,env=dict(E,**env),capture_output=True,text=True,timeout=240); new=seen()
+        return {k for k in new if new[k]!=old.get(k)},r
+    names={n[len(T):-5] for n in G if n.startswith(T)}; bad=[]
+    _,r=go(); r=r if r.returncode else go('--rerun-tasks')[1]
+    if r.returncode or 'using Gradle' in r.stderr: bad.append((r.stdout+r.stderr)[-1500:])
+    # What each test class starts, run alone. The JVM kept for the next run has the same settings: one file each.
+    uses={}
+    for n in names:
+        for f in glob.glob(S+'/init-*.log'): os.remove(f)
+        go('--tests',n,JAVA_TOOL_OPTIONS=f'-Xlog:class+init=info:file={S}/init-%p.log::filecount=0')
+        for f in glob.glob(S+'/init-*.log'):
+            for c in re.findall(r"nitializing '(p/[^'$]+)",open(f,errors='replace').read()): uses.setdefault(c[2:],set()).add(n)
+    if len(uses)<len(SPRING): bad.append(f'only {sorted(uses)} seen to start')
+    ran,_=go('--affected','--rerun-tasks')
+    if ran!=names: bad.append(f'ran {ran}')
+    OK=OK and not bad; print('DIFF' if bad else 'OK  ','affected: Spring, every test',*bad,flush=True)
+    extra=0
+    for n in SPRING:
+        c='PriceList' if n=='Prices' else n; change(M+n+'.java','int edit() { return 1; }','int edit() { return 1 + 0 * hashCode(); }'); ran,r=go('--affected'); missed=uses.get(c,set())-ran; extra+=len(ran-uses.get(c,set()))
+        ok=not missed and not r.returncode; OK=OK and ok; print('OK  ' if ok else 'DIFF',f'affected: Spring, {n}: ran {len(ran)} of {len(names)}, {len(uses.get(c,set()))} needed',*([f'missed {missed}'] if missed else []),*([] if ok else [(r.stdout+r.stderr)[-1200:]]),flush=True)
+    # What a scan sees, what beans are made from, and tests that start a context of their own.
+    contexts=names-{'PlainTest'}
+    def add(files):
+        for f,t in files.items(): os.makedirs(os.path.dirname(f'{D}/{f}'),exist_ok=True); open(f'{D}/{f}','w').write(t)
+    for n,edit,want in [('a new component',lambda:add({M+'Fresh.java':main_class('Fresh','@Component class Fresh')}),contexts),
+        ('another annotation',lambda:change(M+'HelloController.java','"/hello"','{"/hello", "/hi"}'),contexts),
+        ('a setting',lambda:add({'src/main/resources/application.properties':'a.b=1\n'}),names),
+        ('a new test',lambda:add({T+'RunnerTest.java':spring_test('RunnerTest','','new org.springframework.boot.test.context.runner.ApplicationContextRunner().withUserConfiguration(Setup.class).run(c -> { });'),
+            T+'MainTest.java':spring_test('MainTest','@WebMvcTest(HelloController.class)','if (Plain.twice(1) > 5) App.main(new String[0]);')}),{'RunnerTest','MainTest'}),
+        ('those with a context of their own',lambda:change(M+'Unused.java','return 1 +','return 2 +'),{'RunnerTest','MainTest'}),
+        ('nothing',lambda:None,set())]:
+        edit(); ran,r=go('--affected'); ok=want<=ran and (n!='nothing' or not ran) and not r.returncode; OK=OK and ok
+        print('OK  ' if ok else 'DIFF',f'affected: Spring, {n}: ran {len(ran)}',*([] if ok else [f'missed {want-ran}',(r.stdout+r.stderr)[-1200:]]),flush=True)
+    few=extra<=LEFT; OK=OK and few; print('OK  ' if few else 'DIFF',f'affected: Spring, {extra} test classes ran for nothing in all')
+LEFT=20
 if __name__=='__main__': sys.exit(0 if main() else 1)
