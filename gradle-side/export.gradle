@@ -15,6 +15,8 @@ class Export {
     /** Modules with a compile task that stays in Gradle: nothing here knows what they hold. */
     Set<String> foreign = [] as Set
     Set<String> wanted = [] as Set
+    /** Jars nothing makes, as their task is disabled. */
+    Set<File> gone = [] as Set
     /** In a Gradle that only runs `doFirst` actions: names every module there could be. bloodle leaves out those it doesn't have. */
     boolean loose = false
 
@@ -202,6 +204,8 @@ class Export {
     Map split(Collection<File> files, String self, String set = 'main', boolean folders = false) {
         def modules = new LinkedHashSet<String>(), jars = []
         files.each { f ->
+            // Java passes over an entry that isn't there.
+            if (f in gone && !f.exists()) return
             def owner = outputs[f]
             if (owner) {
                 if (owner in foreign) throw new Custom("$owner is compiled by Gradle")
@@ -760,7 +764,7 @@ class Export {
         def e = [id: t.path, project: p.path, kind: '', why: '', data: [:], inputs: [], outputs: []]
         def compiles = null
         if (t.actions.isEmpty()) { e.kind = 'group'; return e }
-        if (!t.enabled) { e.kind = 'group'; if (t.name == 'jar') e.missing = true; return e }
+        if (!t.enabled) { e.kind = 'group'; return e }
         // Only looks at how the plugin itself is set up.
         if (t.name == 'checkKotlinGradlePluginConfigurationErrors') { e.kind = 'group'; return e }
         try {
@@ -885,7 +889,11 @@ class Export {
                 ['classes/java/', 'classes/kotlin/', 'resources/'].each { outputs[new File(b, it + ss.name)] = at }
                 outputs[new File(b, 'tmp/kapt3/classes/' + ss.name)] = at
                 def j = ss.jarTaskName in p.tasks.names ? p.tasks.getByName(ss.jarTaskName) : null
-                if (j instanceof Jar) outputs[j.archiveFile.get().asFile] = at
+                if (!(j instanceof Jar)) return
+                def file = j.archiveFile.get().asFile
+                // Replaced by a task that makes the same file, as the shadow plugin's does: that is a jar like any other.
+                if (j.enabled) outputs[file] = at
+                else if (!graph.any { it != j && file in it.outputs.files.files }) gone << file
             }
         }
     }
@@ -952,8 +960,8 @@ class Export {
 
     Map run(Gradle gradle, List<Task> graph) {
         def all = gradle.rootProject.allprojects
-        owners(gradle)
         this.graph = graph
+        owners(gradle)
         def inside = graph.toSet()
         def closes = [:].withDefault { [] }
         graph.each { t -> t.finalizedBy.getDependencies(t).each { closes[it] << t } }
@@ -1000,9 +1008,6 @@ class Export {
                 if (e.id in o.closes) o.closes << id
             }
             tasks.add(tasks.indexOf(e) + 1, [id: id, project: e.project, kind: 'other', why: 'doLast', data: [dirs: [results]], inputs: [results], outputs: ([results] + e.data.outputs + t.outputs.files.files.findAll { !(it in [t.binaryResultsDirectory.get().asFile, t.reports.html.outputLocation.get().asFile]) }.collect { it.path }).unique(), after: [e.id], closes: listeners(t, 'testListener') != null ? [e.id] : []])
-        }
-        tasks.findAll { it.missing }.each { gone ->
-            if (tasks.any { it.data.modules?.contains(gone.project) }) throw new Custom("${gone.id} is disabled but needed")
         }
         def modules = all.collectMany { p ->
             def boot = p.plugins.findPlugin('org.springframework.boot'), kotlin = p.plugins.findPlugin('org.jetbrains.kotlin.jvm')
