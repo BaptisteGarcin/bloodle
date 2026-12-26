@@ -131,6 +131,9 @@ Native:
 - Maven repositories over HTTPS: POMs, BOMs, exclusions, Gradle module metadata, SHA-1 checks
 - `clean`, `classes`, `compile*`, `process*Resources`, `test`, `jar`, `assemble`, `check`, `build`, `run`, `startScripts`,
   `distZip`, `distTar`, `installDist`
+- in a `test` block: `useJUnitPlatform` with its tags and engines, `filter`, `include`, `exclude`, `maxParallelForks`,
+  `forkEvery`, `ignoreFailures`, `environment`, `systemProperty`, `jvmArgs`, the heap sizes and `enableAssertions`, with
+  values written out in the script
 - JUnit Platform tests, `--tests`, `-x`, `-p`, `-q`, `--offline`, `--rerun-tasks`, `--continue`, `--args`
 - `--rerun` for one task, `--dry-run`, `--info`, `--max-workers`, `-Dname=value`, and the options that only say how Gradle itself is to run
   (`--build-cache`, `--no-daemon`, `--priority`, `--configuration-cache`). `--warning-mode fail` goes to Gradle

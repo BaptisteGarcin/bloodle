@@ -383,6 +383,8 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
     for i in 0..b.modules.len() {
         let m = b.modules[i].clone()
         let p = Plan { module: m, build_dir: "${b.modules[i].dir}/build" }
+        p.test_env = p.module.test_env.clone()
+        p.test_assertions = p.module.test_assertions
         if p.module.java {
             sources(mut p)?
             let want = p.module.toolchain

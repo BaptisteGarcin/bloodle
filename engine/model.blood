@@ -37,6 +37,11 @@ pub struct Module {
     kotlin_args: Vec<str> = [],
     java_args: Vec<str> = [],
     test_jvm_args: Vec<str> = [],
+    /// What the worker is told about the tests: `tag\t+fast`, `forks\t4`.
+    test_options: Vec<str> = [],
+    /// `NAME=value`, escaped as the worker reads it.
+    test_env: Vec<str> = [],
+    test_assertions: bool = true,
     main_class: str = "",
     junit_platform: bool = false,
     /// Spring Boot plugin version, or empty.
@@ -503,17 +508,93 @@ fn kotlin_options(mut m: Module, b: Node, vars: Map<str, str>, file: str) fails 
 
 fn test_settings(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
     for b in block {
-        if b.op == Op.Call && b.text == "useJUnitPlatform" && b.recv.len() == 0 && b.block.len() == 0 && b.args.len() == 0 {
+        let plain = b.op == Op.Call && b.recv.len() == 0 && !b.has_block
+        if b.op == Op.Call && b.text == "useJUnitPlatform" && b.recv.len() == 0 && b.args.len() == 0 {
             m.junit_platform = true
-        } else if b.op == Op.Call && b.text == "jvmArgs" && b.recv.len() == 0 {
+            for x in live(b.block, mut vars.clone(), file)? { platform_setting(mut m, x, vars, file)? }
+        } else if b.op == Op.Call && b.text == "filter" && b.recv.len() == 0 && b.args.len() == 0 && b.has_block {
+            for x in live(b.block, mut vars.clone(), file)? { filter_setting(mut m, x, vars, file)? }
+        } else if plain && b.text == "jvmArgs" {
             for a in b.args { for x in texts_of(a, vars, file)? { m.test_jvm_args.push(x.clone()) } }
-        } else if b.op == Op.Call && b.text == "systemProperty" && b.args.len() == 2 {
+        } else if plain && b.text == "systemProperty" && b.args.len() == 2 {
             m.test_jvm_args.push("-D${text_of(b.args[0], vars, file)?}=${text_of(b.args[1], vars, file)?}")
+        } else if plain && b.text == "environment" && b.args.len() == 2 {
+            let value = text_of(b.args[1], vars, file)?.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+            m.test_env.push("${text_of(b.args[0], vars, file)?}=$value")
+        } else if plain && (b.text == "include" || b.text == "exclude") && b.args.len() > 0 {
+            test_patterns(mut m, b, "file", if b.text == "include" { "+" } else { "-" }, vars, file)?
+        } else if plain && b.text == "setForkEvery" && b.args.len() == 1 {
+            every(mut m, b.args[0], vars, file)?
         } else if b.op == Op.Call && b.text == "testLogging" {
             // Only changes what Gradle prints.
-        } else if setting(b) is .Some(kv) && kv.0 == "maxHeapSize" {
-            m.test_jvm_args.push("-Xmx${text_of(kv.1, vars, file)?}")
+        } else if setting(b) is .Some(kv) {
+            match kv.0 {
+                "maxHeapSize" => m.test_jvm_args.push("-Xmx${text_of(kv.1, vars, file)?}"),
+                "minHeapSize" => m.test_jvm_args.push("-Xms${text_of(kv.1, vars, file)?}"),
+                "enableAssertions" => m.test_assertions = flag_of(kv.1, vars, file)?,
+                "ignoreFailures" => {
+                    drop_option(mut m, "ignore\t")
+                    if flag_of(kv.1, vars, file)? { m.test_options.push("ignore\t+") }
+                },
+                "maxParallelForks" => {
+                    let forks = count_of(kv.1, vars, file)?
+                    if forks == 0 { fail no(b, file) }
+                    drop_option(mut m, "forks\t")
+                    if forks > 1 { m.test_options.push("forks\t$forks") }
+                },
+                "forkEvery" => every(mut m, kv.1, vars, file)?,
+                _ => fail no(b, file),
+            }
         } else { fail no(b, file) }
+    }
+}
+
+fn count_of(n: Node, vars: Map<str, str>, file: str) -> u64 fails { Unsupported } {
+    let text = text_of(n, vars, file)?
+    std.num.parse_u64(text) catch { _ => fail no(n, file) }
+}
+
+/// The last one said wins, as in Gradle.
+fn drop_option(mut m: Module, kind: str) {
+    let kept: Vec<str> = []
+    for o in m.test_options { if !o.starts_with(kind) { kept.push(o.clone()) } }
+    m.test_options = kept
+}
+
+fn every(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    let classes = count_of(n, vars, file)?
+    drop_option(mut m, "every\t")
+    if classes > 0 { m.test_options.push("every\t$classes") }
+}
+
+fn test_patterns(mut m: Module, n: Node, kind: str, sign: str, vars: Map<str, str>, file: str) fails { Unsupported } {
+    for a in n.args { for x in texts_of(a, vars, file)? { m.test_options.push("$kind\t$sign$x") } }
+}
+
+/// Inside `useJUnitPlatform { }`.
+fn platform_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if n.op != Op.Call || n.recv.len() > 0 || n.has_block || n.args.len() == 0 { fail no(n, file) }
+    match n.text {
+        "includeTags" => test_patterns(mut m, n, "tag", "+", vars, file)?,
+        "excludeTags" => test_patterns(mut m, n, "tag", "-", vars, file)?,
+        "includeEngines" => test_patterns(mut m, n, "engine", "+", vars, file)?,
+        "excludeEngines" => test_patterns(mut m, n, "engine", "-", vars, file)?,
+        _ => fail no(n, file),
+    }
+}
+
+/// Inside `filter { }`.
+fn filter_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if setting(n) is .Some(kv) && (kv.0 == "isFailOnNoMatchingTests" || kv.0 == "failOnNoMatchingTests") {
+        drop_option(mut m, "lenient\t")
+        if !flag_of(kv.1, vars, file)? { m.test_options.push("lenient\t+") }
+        return
+    }
+    if n.op != Op.Call || n.recv.len() > 0 || n.has_block || n.args.len() != 1 { fail no(n, file) }
+    match n.text {
+        "includeTestsMatching" => test_patterns(mut m, n, "name", "+", vars, file)?,
+        "excludeTestsMatching" => test_patterns(mut m, n, "name", "-", vars, file)?,
+        _ => fail no(n, file),
     }
 }
 

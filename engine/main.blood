@@ -545,6 +545,8 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     let report = std.sys.Fs.with_lock("$home/locks/${digest(root)}", .Exclusive) { execute(mut ready.0, ready.1, tools, root, c.options)? }?
     // A task run apart may miss something only a whole Gradle build sets up. Gradle has the last word.
     for t in ready.1 {
+        // With no Gradle to have it, a failure is a failure.
+        if !allowed { break }
         if !report.apart.contains(t.id) && t.job != Job.KspMain && t.job != Job.KspTest && t.job != Job.KaptMain && t.job != Job.KaptTest { continue }
         for f in report.failed {
             if f.0 != t.id { continue }
