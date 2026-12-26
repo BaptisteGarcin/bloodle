@@ -8,5 +8,5 @@ command -v blood >/dev/null || PATH="$HOME/.blood/bin:$PATH"
 case $(uname -s) in MINGW*|MSYS*) exe=.exe ;; *) exe= ;; esac
 mkdir -p dist/bin dist/lib
 (cd worker && ./build.sh >/dev/null)
-cp worker/dist/*.jar gradle-side/export.gradle dist/lib/
+cp worker/dist/*.jar gradle-side/*.gradle dist/lib/
 (cd engine && blood build --release ${BLOOD_TARGET:+--target "$BLOOD_TARGET"} -o "../dist/bin/bloodle$exe")

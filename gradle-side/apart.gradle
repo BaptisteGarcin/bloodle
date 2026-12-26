@@ -1,0 +1,13 @@
+// Runs along when Gradle makes a few tasks by themselves. The ones before them are left out, as bloodle has done
+// their work: Gradle has to know, or it won't tell where their files are.
+if (gradle.parent == null) gradle.taskGraph.whenReady { graph ->
+    def seen = [] as Set, todo = new ArrayList(graph.allTasks)
+    while (todo) todo.pop().with { t ->
+        t.taskDependencies.getDependencies(t).each { d ->
+            if (graph.hasTask(d) || !seen.add(d)) return
+            try { if (!d.state.executed) d.state.outcome = org.gradle.api.internal.tasks.TaskExecutionOutcome.UP_TO_DATE } catch (Throwable x) { /* It may still work. */ }
+            // One without work of its own stands for others.
+            if (d.actions.empty) todo << d
+        }
+    }
+}

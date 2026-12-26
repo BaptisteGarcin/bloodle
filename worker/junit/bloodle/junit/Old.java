@@ -12,16 +12,20 @@ public final class Old extends Runner {
     public static void main(String[] args) throws Exception { new Old().serve(args); }
 
     @Override boolean run() throws Exception {
-        RunNotifier notifier = new RunNotifier();
         Listener listener = new Listener();
-        notifier.addListener(listener);
         boolean any = false;
-        for (String n : names()) {
+        Set<String> failed = new LinkedHashSet<>();
+        for (String id : again) failed.add(id.substring(0, id.lastIndexOf('.')));
+        for (String n : again.isEmpty() ? names() : failed) {
             if (!takes(n)) continue;
             Class<?> c;
             // Gradle only reads the class file, and does not trip over a helper whose library is not there.
             try { c = Class.forName(n, false, ClassLoader.getSystemClassLoader()); if (!isTest(c) || enclosed(c)) continue; } catch (LinkageError | ClassNotFoundException e) { continue; }
             Request request = Request.aClass(c);
+            if (!again.isEmpty()) request = request.filterWith(new Filter() {
+                @Override public boolean shouldRun(Description d) { return d.isTest() ? again.contains(id(d)) : d.getChildren().stream().anyMatch(this::shouldRun); }
+                @Override public String describe() { return "tests that failed"; }
+            });
             if (filtered()) request = request.filterWith(new Filter() {
                 @Override public boolean shouldRun(Description d) {
                     if (d.isTest()) return wants(d.getMethodName() == null ? d.getClassName() : d.getClassName() + "." + plain(d.getMethodName()));
@@ -37,9 +41,20 @@ public final class Old extends Runner {
             any = true;
             listener.type = n;
             now(n);
+            // One for each class: Mockito's runner, for one, leaves a listener of its own behind.
+            RunNotifier notifier = new RunNotifier();
+            notifier.addListener(listener);
             runner.run(notifier);
         }
         return any;
+    }
+
+    /** Names a test for another try: a plain method of a class that runs by itself. Any other has none. */
+    private static String id(Description d) {
+        Class<?> c = d.getTestClass();
+        if (c == null || d.getMethodName() == null) return "";
+        for (Method m : c.getMethods()) if (m.getName().equals(d.getMethodName()) && m.getParameterCount() == 0 && m.isAnnotationPresent(Test.class)) return c.getName() + "." + m.getName();
+        return "";
     }
 
     /** What JUnit makes of a class whose filter leaves nothing. */
@@ -121,7 +136,7 @@ public final class Old extends Runner {
         private void add(Description d, Failure f, boolean skip) {
             Long from = started.remove(d);
             Throwable e = f == null ? null : f.getException();
-            end(type(d), name(d), name(d), from == null ? 0 : (System.nanoTime() - from) / 1e9, f != null ? "failed" : skip ? "skipped" : "passed", e, "");
+            end(type(d), name(d), name(d), from == null ? 0 : (System.nanoTime() - from) / 1e9, f != null ? "failed" : skip ? "skipped" : "passed", e, f != null && type(d).equals(type) ? id(d) : "");
         }
     }
 }

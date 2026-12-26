@@ -646,7 +646,8 @@ class Export {
         }
         def set = jvm(t), cover = t.extensions.findByName('jacoco')
         if (cover?.enabled) set.args = [agent(p, cover)] + set.args
-        set + [options: tags, roots: roots, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
+        // With test fixtures the module's own classes come as its jar: that one, if Gradle has to make it.
+        set + [options: tags, roots: roots, jarred: tests(p, ss) && !t.classpath.files.any { outputs[it] == p.path }, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
     }
 
     Map ksp(Project p, Task t, String set) {
@@ -1228,6 +1229,7 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
                     def export = new Export()
                     export.loose = true
                     export.owners(gradle)
+                    System.getProperty('bloodle.jars', '').split(File.pathSeparator).each { export.outputs.remove(new File(it)) }
                     save(to, t instanceof Test ? export.test(p, t) : export.bootRun(p, t))
                 }
             }

@@ -376,7 +376,7 @@ fn use_archive(tools: Tools, jdk: str, mut entries: Vec<str>) -> Vec<str> needs 
 fn run_app(plans: Vec<Plan>, me: u64, boot: bool, tools: Tools, o: Options) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let p = plans[me]
     let argv: Vec<str> = [jdk_program(p.jdk, "java")]
-    let entries = runtime_entries(plans, me, false, p.runtime_modules, p.runtime_jars)?
+    let entries = runtime_entries(plans, me, false, p.runtime_modules, p.runtime_jars, false)?
     let start = p.module.main_class.clone()
     if boot {
         if p.boot_args.len() == 0 { argv.push("-XX:TieredStopAtLevel=1") }

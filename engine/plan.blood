@@ -87,6 +87,8 @@ pub struct TestCall {
     extra: Vec<str> = [],
     /// Folders of test classes besides Java's and Kotlin's.
     roots: Vec<str> = [],
+    /// Whether the module's own classes are among the jars.
+    jarred: bool = false,
 }
 
 /// A coverage report or a ktlint check. `files`: coverage data, or what the last check found. `folders` hold what is read, `flat` ones only at their top.

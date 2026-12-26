@@ -163,7 +163,12 @@ abstract class Runner {
         if (options.containsKey("file\t+")) with = files(options.get("file\t+"));
         if (options.containsKey("file\t-")) without = files(options.get("file\t-"));
         listen();
-        boolean any = run();
+        // Gradle's name for the thread that runs tests, which is not the main one.
+        java.util.concurrent.FutureTask<Boolean> work = new java.util.concurrent.FutureTask<>(this::run);
+        Thread worker = new Thread(work, "Test worker");
+        worker.start();
+        boolean any;
+        try { any = work.get(); } catch (java.util.concurrent.ExecutionException e) { if (e.getCause() instanceof Error) throw (Error) e.getCause(); throw (Exception) e.getCause(); }
         for (Tee e : tees) e.keep();
         // What exit hooks print belongs to no class.
         current = null;

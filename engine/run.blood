@@ -584,7 +584,7 @@ fn start_detekt(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) ->
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: t.writes.clone() })
 }
 
-fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool, modules: Vec<u64>, jars: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool, modules: Vec<u64>, jars: Vec<str>, jarred: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let p = plans[me]
     let out: Vec<str> = []
     if for_test && p.set == "" {
@@ -592,7 +592,7 @@ fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool, modules: Vec<u64>,
         if p.kapt_test { out.push(kapt_dir(p, "test")) }
         out.push("${p.build_dir}/resources/test")
     }
-    let own: Vec<u64> = [me]
+    let own: Vec<u64> = if jarred { [] } else { [me] }
     for m in modules { if m != me { own.push(m) } }
     for m in own {
         for d in main_dirs(plans[m]) { out.push(d.clone()) }
@@ -643,7 +643,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     let c = call_of(p, t)
     for d in c.roots { if files_below(d)?.len() > 0 { sources += 1 } }
     if sources == 0 { return .Done(.NoSource) }
-    let prep = prepare_test(plans, t, c, runtime_entries(plans, t.module, true, c.modules, c.jars)?, o)?
+    let prep = prepare_test(plans, t, c, runtime_entries(plans, t.module, true, c.modules, c.jars, c.jarred)?, o)?
     if prep.fresh { return .Done(.UpToDate) }
     if t.first && o.adopt == 0 {
         match now {
@@ -651,7 +651,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
             .None => return .First,
         }
     }
-    let entries = runtime_entries(plans, t.module, true, c.modules, c.jars)?
+    let entries = runtime_entries(plans, t.module, true, c.modules, c.jars, c.jarred)?
     let reports = "${p.build_dir}/test-results/${c.name}"
     let r = Request.new("test", id)
     r.add("java", c.jdk)
@@ -1251,9 +1251,12 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         e.gradle.chained.push(chained)
     }
     let wanted: Vec<str> = []
+    // Jars of this build that stand for themselves, and not for the classes of their module.
+    let made: Vec<str> = []
     for i in firsts {
         let to = "${tools.home}/first/${digest("${tasks[i].id} ${o.gradle_home.dir} ${std.sys.Clock.wall().ns}")}.json"
         wanted.push("${tasks[i].id}=$to")
+        if tasks[i].call is .Some(c) { for j in c.jars { if !is_settled(j) && !made.contains(j) { made.push(j.clone()) } } }
         let parts = tasks[i].id.split(":")
         let leaf = parts[parts.len() - 1].clone()
         args.push("${tasks[i].id[0..tasks[i].id.len() - leaf.len()]}bloodleFirst_$leaf")
@@ -1275,7 +1278,7 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
     args.push(DAEMON_REST.clone())
     if wanted.len() > 0 {
         std.sys.Fs.make_dir_all("${tools.home}/first")?
-        for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle", "-Dbloodle.home=${tools.home}", "-Dbloodle.pid=${std.sys.Process.pid()}", "-Dbloodle.first=${std.text.join(wanted, ";")}"] { args.push(a.clone()) }
+        for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle", "-Dbloodle.home=${tools.home}", "-Dbloodle.pid=${std.sys.Process.pid()}", "-Dbloodle.first=${std.text.join(wanted, ";")}", "-Dbloodle.jars=${std.text.join(made, path_separator())}"] { args.push(a.clone()) }
     }
     let after = ends.len() > 0
     for i in e.gradle.ids { if follows(tasks[i]) { after = true } }
@@ -1293,6 +1296,7 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
             todo.push(d)
         }
     }
+    if names.len() > 0 { args.push("-I"); args.push("${tools.lib}/apart.gradle") }
     if names.len() > 0 { for x in tasks { if !kept.contains(x.id) && !names.contains(x.id) && !follows(x) { args.push("-x"); args.push(x.id.clone()) } } }
     let r = Request.new("gradle", GRADLE_ID)
     let g = o.gradle_home
