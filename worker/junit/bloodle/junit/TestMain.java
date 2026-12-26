@@ -93,6 +93,8 @@ public final class TestMain extends Runner implements TestExecutionListener {
         static Launcher launcher() { return session.getLauncher(); }
     }
 
+    private final boolean vintage = TestMain.class.getClassLoader().getResource("org/junit/vintage/engine/VintageTestEngine.class") != null;
+
     /** A folder's test classes in Gradle's order: its files by name, then the folders in it. Tests may only pass in that one. */
     private void classes(File dir, String prefix, List<DiscoverySelector> to) {
         File[] all = dir.listFiles();
@@ -107,6 +109,7 @@ public final class TestMain extends Runner implements TestExecutionListener {
                 Class<?> c = Class.forName(name, false, ClassLoader.getSystemClassLoader());
                 // Its outer class brings it along.
                 if (c.getEnclosingClass() != null && (c.getDeclaringClass() == null || !java.lang.reflect.Modifier.isStatic(c.getModifiers()))) continue;
+                if (vintage && enclosed(c)) continue;
                 to.add(DiscoverySelectors.selectClass(c));
             } catch (LinkageError | ClassNotFoundException e) { /* what it needs is not there, so it holds no test that could run */ }
         }

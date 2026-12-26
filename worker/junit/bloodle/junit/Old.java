@@ -20,7 +20,7 @@ public final class Old extends Runner {
             if (!takes(n)) continue;
             Class<?> c;
             // Gradle only reads the class file, and does not trip over a helper whose library is not there.
-            try { c = Class.forName(n, false, ClassLoader.getSystemClassLoader()); if (!isTest(c)) continue; } catch (LinkageError | ClassNotFoundException e) { continue; }
+            try { c = Class.forName(n, false, ClassLoader.getSystemClassLoader()); if (!isTest(c) || enclosed(c)) continue; } catch (LinkageError | ClassNotFoundException e) { continue; }
             Request request = Request.aClass(c);
             if (filtered()) request = request.filterWith(new Filter() {
                 @Override public boolean shouldRun(Description d) {

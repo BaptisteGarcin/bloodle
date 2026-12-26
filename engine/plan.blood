@@ -117,7 +117,14 @@ pub struct Plan {
     resources: Vec<str> = [],
     test_resources: Vec<str> = [],
     jdk: str = "",
+    /// The highest Java version its tasks compile for. Those that have one of their own: Java, Kotlin, and both for tests.
     level: u64 = 0,
+    java_level: u64 = 0,
+    java_test_level: u64 = 0,
+    kotlin_level: u64 = 0,
+    kotlin_test_level: u64 = 0,
+    /// The JDK whose library Java tests see, if not `jdk`.
+    java_test_jdk: str = "",
     /// Whether Java code only sees the library of `level`, and not the JDK's. `boot`: the library it sees instead.
     released: bool = true,
     test_released: bool = true,
@@ -534,9 +541,11 @@ pub fn worker_jdk(plans: Vec<Plan>, home: str) -> str needs { std.sys.Fs, std.sy
     let asked: u64 = 0
     for p in plans {
         if p.level > asked { asked = p.level }
-        if p.jdk == "" || p.jdk == best { continue }
-        let l = usable_level(p.jdk)?
-        if l > top { top = l; best = p.jdk.clone() }
+        for j in [p.jdk.clone(), p.java_test_jdk.clone()] {
+            if j == "" || j == best { continue }
+            let l = usable_level(j)?
+            if l > top { top = l; best = j.clone() }
+        }
     }
     if top > 21 { return best }
     // Annotation processors reach into javac itself: an older Lombok fails in a newer one. They get the project's own.

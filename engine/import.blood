@@ -217,9 +217,8 @@ fn module_indexes(m: Model, paths: Vec<str>) -> Vec<u64> {
     out
 }
 
-fn same_level(mut p: Plan, level: u64) fails { Unsupported } {
-    if p.level != 0 && p.level != level { fail Unsupported { what: "${p.module.path}: tasks target different Java versions" } }
-    p.level = level
+fn raise_level(mut p: Plan, level: u64) {
+    if level > p.level { p.level = level }
 }
 
 fn kotlin_task_args(d: ModelData) -> Vec<str> {
@@ -288,12 +287,12 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         let d = t.data
         let used = module_indexes(m, d.modules)
         match job {
-            .JavaMain => { same_level(mut plans[at], d.level)?; plans[at].jdk = d.jdk.clone(); plans[at].java_dirs = d.java_dirs.clone(); plans[at].java_args = d.args.clone(); plans[at].released = d.released; plans[at].boot = d.boot.clone(); plans[at].processors = d.processors.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
-            .JavaTest => { same_level(mut plans[at], d.level)?; plans[at].jdk = d.jdk.clone(); plans[at].java_test_dirs = d.java_dirs.clone(); plans[at].java_test_args = d.args.clone(); plans[at].test_released = d.released; plans[at].test_boot = d.boot.clone(); plans[at].test_processors = d.processors.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
-            .KotlinMain => { same_level(mut plans[at], d.level)?; plans[at].fragments = d.call.clone(); if d.jdk != "" { plans[at].jdk = d.jdk.clone() }; plans[at].kotlin_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_args = kotlin_task_args(d); plans[at].kotlin_name = d.module_name.clone(); plans[at].friends = module_indexes(m, d.friends); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
-            .KotlinTest => { same_level(mut plans[at], d.level)?; plans[at].kotlin_test_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_test_args = kotlin_task_args(d); plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_friends = module_indexes(m, d.friends); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
-            .KaptStubs => { same_level(mut plans[at], d.level)?; plans[at].kotlin_name = d.module_name.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
-            .KaptTestStubs => { same_level(mut plans[at], d.level)?; plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
+            .JavaMain => { raise_level(mut plans[at], d.level); plans[at].java_level = d.level; plans[at].jdk = d.jdk.clone(); plans[at].java_dirs = d.java_dirs.clone(); plans[at].java_args = d.args.clone(); plans[at].released = d.released; plans[at].boot = d.boot.clone(); plans[at].processors = d.processors.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
+            .JavaTest => { raise_level(mut plans[at], d.level); plans[at].java_test_level = d.level; plans[at].java_test_jdk = d.jdk.clone(); if plans[at].jdk == "" { plans[at].jdk = d.jdk.clone() }; plans[at].java_test_dirs = d.java_dirs.clone(); plans[at].java_test_args = d.args.clone(); plans[at].test_released = d.released; plans[at].test_boot = d.boot.clone(); plans[at].test_processors = d.processors.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
+            .KotlinMain => { raise_level(mut plans[at], d.level); plans[at].kotlin_level = d.level; plans[at].fragments = d.call.clone(); if d.jdk != "" { plans[at].jdk = d.jdk.clone() }; plans[at].kotlin_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_args = kotlin_task_args(d); plans[at].kotlin_name = d.module_name.clone(); plans[at].friends = module_indexes(m, d.friends); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
+            .KotlinTest => { raise_level(mut plans[at], d.level); plans[at].kotlin_test_level = d.level; plans[at].kotlin_test_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_test_args = kotlin_task_args(d); plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_friends = module_indexes(m, d.friends); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
+            .KaptStubs => { raise_level(mut plans[at], d.level); plans[at].kotlin_level = d.level; plans[at].kotlin_name = d.module_name.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
+            .KaptTestStubs => { raise_level(mut plans[at], d.level); plans[at].kotlin_test_level = d.level; plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
             .KaptMain => { plans[at].kapt = true; if plans[at].jdk == "" { plans[at].jdk = d.jdk.clone() } },
             .KaptTest => { plans[at].kapt_test = true; if plans[at].jdk == "" { plans[at].jdk = d.jdk.clone() } },
             .Resources => plans[at].resource_dirs = d.dirs.clone(),

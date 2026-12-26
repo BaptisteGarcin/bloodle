@@ -76,6 +76,16 @@ class Export {
         ss.output.classesDirs.files.findAll { it.path.startsWith(compiled.path + File.separator) && !(it in known) } as List
     }
 
+    /** Where Groovy's or Scala's compile task finds its files, if that is the source set's own folders: without any there is nothing to do. */
+    static Collection<File> others(Project p, Task t) {
+        if (!(t instanceof org.gradle.api.tasks.compile.AbstractCompile) || t instanceof JavaCompile) return []
+        for (lang in ['groovy', 'scala']) {
+            def ss = setOf(p) { it.getCompileTaskName(lang) == t.name && it.hasProperty(lang) }
+            if (ss) return ss."$lang".srcDirs.with { all -> t.source.files.every { f -> all.any { f.path.startsWith(it.path + File.separator) } } ? all : [] }
+        }
+        []
+    }
+
     /** Those with something in them, or with something to compile. */
     static boolean mixed(Project p, Object ss) {
         def all = foreigners(p, ss)
@@ -271,7 +281,7 @@ class Export {
                 if (cut >= 0 && owner.endsWith('#test') && !(owner.substring(0, cut) in shared)) wanted << owner.substring(0, cut)
                 modules << owner
             }
-            else if (f.name.endsWith('.jar')) jars << f.path
+            else if (f.name.endsWith('.jar') || f.name.endsWith('.zip') && folders && !(f in written)) jars << f.path
             // A folder may be empty, or not there, only because its task has yet to run.
             else if (folders && (f.directory || !f.exists() && f in written)) jars << f.path
             else if (f.directory && !f.list() && !(f in written)) return
@@ -565,6 +575,7 @@ class Export {
     }
 
     Map kotlinc(Project p, Task t, String set, String folder = 'classes/kotlin/') {
+        need(!t.libraries.files.any { it.name.endsWith('.zip') }, 'a classpath entry that is not a jar')
         def c = t.compilerOptions, args = [], side = multi(p) ? setOf(p) { it.name == set } : null, parts = side ? parted(p, t, side) : null
         need(t.destinationDirectory.get().asFile == new File(p.layout.buildDirectory.get().asFile, folder + (side ? side.place : set)), 'output folder')
         need(!side || !(home(p, set) in foreign), 'Java in a Multiplatform module')
@@ -893,7 +904,7 @@ class Export {
         if (compiles && t instanceof JavaCompile) foreign << home(p, compiles.name)
         // Without a test there is nothing to run, whatever the framework.
         def tests = t instanceof Test ? tested(p, t) : null
-        if (!apart) e.data = tests ? [dirs: dirs(tests.allSource.srcDirs)] : [:]
+        if (!apart) e.data = tests ? [dirs: dirs(tests.allSource.srcDirs)] : [dirs: dirs(others(p, t))]
         // One that writes files is a generator, such as Spring's processAot.
         e.interactive = t instanceof JavaExec && !t.outputs.hasOutput
         try { reads(t, e) } catch (Throwable x) {

@@ -19,25 +19,27 @@ test { useJUnitPlatform(); afterTest { d, r -> println "one $d.name $r.resultTyp
 NINE={'settings.gradle':"rootProject.name = 'g9'\n",'data.db':'','build.gradle':"plugins { id 'java' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ndependencies { testImplementation 'junit:junit:4.13.2' }\n",
 'src/main/java/p/A.java':'package p;\npublic class A { static int n() { return 0; } }\n','src/test/java/p/ATest.java':'package p;\npublic class ATest { @org.junit.Test public void named() { org.junit.Assert.assertTrue(A.n() >= 0); } @org.junit.Ignore @org.junit.Test public void off() { } }\n'}
 # A jar another task makes in place of the usual one, and one that nothing makes.
-JARS={'settings.gradle':"rootProject.name = 'jars'\ninclude 'fat', 'none', 'extra', 'app'\n",'data.db':'','build.gradle':"for (x in [1]) { }\nsubprojects { apply plugin: 'java-library'; repositories { mavenCentral() } }\n",
+JARS={'settings.gradle':"rootProject.name = 'jars'\ninclude 'fat', 'none', 'extra', 'app'\n",'data.db':'','build.gradle':"for (x in [1]) { }\nsubprojects { apply plugin: 'java-library'; repositories { mavenCentral() }; compileJava.options.release = 11 }\n",
 'fat/build.gradle':"jar { enabled = false }\ntasks.register('whole', Jar) { archiveFileName = jar.archiveFileName; from sourceSets.main.output; from 'more' }\nconfigurations.runtimeElements.outgoing { artifacts.clear(); variants.clear(); artifact(tasks.whole) }\n",
 'fat/more/more.txt':'more','fat/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','extra/build.gradle':"jar { from('versions') { exclude '*.md' } }\n",'extra/versions/v.txt':'v1','extra/src/main/java/p/E.java':'package p;\npublic class E { public static int e() { return 1; } }\n','none/build.gradle':'jar { enabled = false }\n','none/src/main/java/p/B.java':'package p;\npublic class B { }\n',
-'app/build.gradle':"test.testLogging.showStandardStreams = true\ndependencies { implementation project(':fat'); implementation project(':none'); implementation project(':extra'); testImplementation 'junit:junit:4.13.2' }\n",
+'app/build.gradle':"test.testLogging.showStandardStreams = true\ncompileTestJava.options.release = 17\ndependencies { implementation project(':fat'); implementation project(':none'); implementation project(':extra'); testImplementation 'junit:junit:4.13.2' }\n",
 'app/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return A.n(); } static B b; }\n',
-'app/src/test/java/p/CTest.java':'package p;\nimport org.junit.*;\npublic class CTest { @Test public void whole() { System.out.println("one " + new java.util.Scanner(getClass().getResourceAsStream("/more.txt")).nextLine() + C.n() + new java.util.Scanner(getClass().getResourceAsStream("/v.txt")).nextLine() + E.e()); }\n  @Test(expected = ClassNotFoundException.class) public void none() throws Exception { Class.forName("p.B"); } }\n'}
+'app/src/test/java/p/EncTest.java':'package p;\nimport org.junit.*;\n@org.junit.runner.RunWith(org.junit.experimental.runners.Enclosed.class)\npublic class EncTest { public static class In { @Test public void in() { } } }\n','app/src/test/java/p/CTest.java':'package p;\nimport org.junit.*;\npublic class CTest { @Test public void whole() throws Exception { System.out.println("one " + new java.util.Scanner(getClass().getResourceAsStream("/more.txt")).nextLine() + C.n() + new java.util.Scanner(getClass().getResourceAsStream("/v.txt")).nextLine() + E.e() + level("C") + level("CTest")); }\n  static int level(String c) throws Exception { return CTest.class.getResourceAsStream(c + ".class").readNBytes(8)[7]; }\n  @Test(expected = ClassNotFoundException.class) public void none() throws Exception { Class.forName("p.B"); } }\n'}
 # Groovy next to Java and Kotlin: only Gradle compiles it, whoever uses it.
 GROOVY={'settings.gradle':"rootProject.name = 'groovy'\ninclude 'lib', 'app', 'kt'\n",'data.db':'','build.gradle':"""plugins { id 'org.jetbrains.kotlin.jvm' version '2.1.20' apply false }
 subprojects { apply plugin: 'java-library'; apply plugin: 'groovy'; repositories { mavenCentral() }
-  dependencies { implementation 'org.apache.groovy:groovy:4.0.26'; testImplementation 'org.spockframework:spock-core:2.3-groovy-4.0'; testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2' }
+  java { sourceCompatibility = 11; targetCompatibility = 11 }
+  dependencies { implementation 'org.apache.groovy:groovy:4.0.26'; testImplementation 'org.spockframework:spock-core:2.3-groovy-4.0'; testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testImplementation 'junit:junit:4.13.2'; testRuntimeOnly 'org.junit.vintage:junit-vintage-engine:5.10.2' }
   test { useJUnitPlatform(); testLogging.showStandardStreams = true } }
 """,
 'lib/build.gradle':'','lib/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','lib/src/main/groovy/p/G.groovy':'package p\nclass G { static int g() { A.n() + 10 } }\n',
-'lib/src/test/groovy/p/GSpec.groovy':"package p\nclass GSpec extends spock.lang.Specification { def 'adds #x'() { expect: println('one ' + G.g()); x > 0\n where: x << [1, 2] } }\n",
+'lib/src/test/groovy/p/GSpec.groovy':"package p\nclass GSpec extends spock.lang.Specification { def 'adds #x \\uffff\\u0001'() { expect: println('one ' + G.g()); x > 0\n where: x << [1, 2] } }\n",
 'app/build.gradle':"dependencies { implementation project(':lib') }\n",'app/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return G.g(); } }\n',
 'app/src/test/java/p/CTest.java':'package p;\npublic class CTest { @org.junit.jupiter.api.Test void c() { System.out.println("one c" + C.n()); } }\n',
+'app/src/test/java/p/EncTest.java':'package p;\nimport org.junit.*;\n@org.junit.runner.RunWith(org.junit.experimental.runners.Enclosed.class)\npublic class EncTest { public static class In { @Test public void in() { } } }\n',
 'app/src/test/groovy/p/CSpec.groovy':"package p\nclass CSpec extends spock.lang.Specification { def 'c'() { expect: C.n() >= 10 } }\n",
-'kt/build.gradle':"apply plugin: 'org.jetbrains.kotlin.jvm'\ndependencies { implementation project(':lib') }\n",'kt/src/main/groovy/p/H.groovy':'package p\nclass H { static int h() { 100 } }\n',
-'kt/src/test/kotlin/p/KTest.kt':'package p\nclass KTest { @org.junit.jupiter.api.Test fun k() { println("one k" + H.h() + G.g()) } }\n'}
+'kt/build.gradle':"apply plugin: 'org.jetbrains.kotlin.jvm'\ncompileKotlin.compilerOptions.jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11\ncompileTestKotlin.compilerOptions.jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17\ncompileTestJava.options.release = 17\ndependencies { implementation project(':lib') }\n",'kt/src/main/groovy/p/H.groovy':'package p\nclass H { static int h() { 100 } }\n',
+'kt/src/test/kotlin/p/KTest.kt':'package p\nclass KTest { @org.junit.jupiter.api.Test fun k() { println("one k" + javaClass.getResourceAsStream("KTest.class")!!.readNBytes(8)[7] + "/" + H.h() + G.g()) } }\n'}
 def project(version,F,java,n=''):
     n=n or version[0]; D={w:f'{S}/g{n}-{w}' for w in 'gb'}; home=f'{S}/g{n}-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=java); good=True
     for d in D.values():
@@ -85,6 +87,6 @@ def jars():
 def groovy():
     step,end=project('8.14.3',GROOVY,os.environ['JAVA_HOME'],'r')
     step('Groovy and Spock',native=False); step('the Java below',('lib/'+A,'return 0;','return 1;')); step('the Groovy',('lib/src/main/groovy/p/G.groovy','10','20')); step('what Kotlin sees',('kt/src/main/groovy/p/H.groovy','int h() { 100','long h() { 200'))
-    step('only a Spock test',('lib/src/test/groovy/p/GSpec.groovy','[1, 2]','[1, 2, 3]')); step('a class more',('lib/src/main/groovy/p/G.groovy','class G {','class I { }\nclass G { static final int Z = 1;'),('app/src/main/java/p/C.java','G.g()','G.g() + new I().hashCode() * 0'))
+    step('a Groovy class renamed',('kt/src/main/groovy/p/H.groovy','class H {','class H0 {'),('kt/src/test/kotlin/p/KTest.kt','H.h()','H0.h()')); step('only a Spock test',('lib/src/test/groovy/p/GSpec.groovy','[1, 2]','[1, 2, 3]')); step('a class more',('lib/src/main/groovy/p/G.groovy','class G {','class I { }\nclass G { static final int Z = 1;'),('app/src/main/java/p/C.java','G.g()','G.g() + new I().hashCode() * 0'))
     return end()
 if __name__=='__main__': sys.exit(0 if main() else 1)

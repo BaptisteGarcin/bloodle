@@ -72,14 +72,14 @@ public final class Page {
 
     static String escape(String s) {
         StringBuilder b = new StringBuilder();
-        for (char c : s.toCharArray()) {
+        for (char c : legal(s).toCharArray()) {
             switch (c) {
                 case '&': b.append("&amp;"); break;
                 case '<': b.append("&lt;"); break;
                 case '>': b.append("&gt;"); break;
                 case '"': b.append("&quot;"); break;
-                case '\n': b.append("&#10;"); break;
-                default: if (c >= 0x20 || c == '\t') b.append(c);
+                case '\n': case '\r': case '\t': b.append("&#").append((int) c).append(';'); break;
+                default: b.append(c);
             }
         }
         return b.toString();
@@ -140,7 +140,7 @@ public final class Page {
     }
 
     /** Characters XML does not allow become `?`, as in Gradle's files. */
-    private static String cdata(CharSequence s) {
+    private static String legal(CharSequence s) {
         StringBuilder b = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -148,8 +148,10 @@ public final class Page {
             if (pair) b.append(c).append(s.charAt(++i));
             else b.append(c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && !Character.isSurrogate(c) && c < 0xFFFE) ? c : '?');
         }
-        return b.toString().replace("]]>", "]]]]><![CDATA[>");
+        return b.toString();
     }
+
+    private static String cdata(CharSequence s) { return legal(s).replace("]]>", "]]]]><![CDATA[>"); }
 
     private static void text(DataOutputStream o, String s) throws IOException {
         byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);

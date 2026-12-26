@@ -212,6 +212,15 @@ abstract class Runner {
         return !skips.contains(top) && (only.isEmpty() || only.contains(top)) && (with == null || with.matcher(file).matches()) && (without == null || !without.matcher(file).matches());
     }
 
+    /** Whether JUnit 4's Enclosed runs a class with the one it is in. Gradle doesn't run those by themselves. */
+    static boolean enclosed(Class<?> c) throws ClassNotFoundException {
+        if (c.getEnclosingClass() == null) return false;
+        while (c.getEnclosingClass() != null) c = c.getEnclosingClass();
+        for (java.lang.annotation.Annotation a : c.getAnnotations()) if (a.annotationType().getName().equals("org.junit.runner.RunWith"))
+            try { return ((Class<?>) a.annotationType().getMethod("value").invoke(a)).getName().equals("org.junit.experimental.runners.Enclosed"); } catch (ReflectiveOperationException e) { return false; }
+        return false;
+    }
+
     boolean filtered() { return !filters.isEmpty() || options.containsKey("name\t+") || options.containsKey("name\t-"); }
 
     /** Whether both the command line and the build want a test, `Class.method`. */

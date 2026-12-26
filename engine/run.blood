@@ -148,6 +148,8 @@ fn compile_classpath(plans: Vec<Plan>, me: u64, for_test: bool) -> Classpath nee
 /// Gradle's cache names a jar after what it holds, so that path never means anything else.
 fn is_settled(entry: str) -> bool { entry.ends_with(".jar") && entry.contains("/files-2.1/") }
 
+fn is_archive(entry: str) -> bool { entry.ends_with(".jar") || entry.ends_with(".zip") }
+
 /// A folder for classes is only there if there were some. A jar has to be.
 fn is_there(entry: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { entry.ends_with(".jar") || std.sys.Fs.exists(entry)? }
 
@@ -175,7 +177,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
         return .Done(.NoSource)
     }
     let cp = compile_classpath(plans, t.module, for_test)?
-    let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", if p.level == 8 { "1.8" } else { "${p.level}" }, "-module-name", if for_test { p.kotlin_test_name.clone() } else { p.kotlin_name.clone() }, "-d", dest.clone()]
+    let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", jvm_target(p, for_test), "-module-name", if for_test { p.kotlin_test_name.clone() } else { p.kotlin_name.clone() }, "-d", dest.clone()]
     for a in if for_test { p.kotlin_test_args.clone() } else { p.kotlin_args.clone() } { args.push(a.clone()) }
     let friends: Vec<str> = if for_test { main_dirs(p) } else { [] }
     for m in if for_test { p.test_friends.clone() } else { p.friends.clone() } { for d in main_dirs(plans[m]) { if !friends.contains(d) { friends.push(d.clone()) } } }
@@ -300,14 +302,24 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, o: Op
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs })
 }
 
+/// The version one task compiles for, where the build says so for each.
+fn own_level(p: Plan, level: u64) -> u64 { if level > 0 { level } else { p.level } }
+
+fn jvm_target(p: Plan, for_test: bool) -> str {
+    let level = own_level(p, if for_test { p.kotlin_test_level } else { p.kotlin_level })
+    if level == 8 { "1.8" } else { "$level" }
+}
+
 /// As Gradle does: without `options.release`, code may use whatever the JDK it is compiled with has. The worker's may be another.
 fn java_version(p: Plan, for_test: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let level = own_level(p, if for_test { p.java_test_level } else { p.java_level })
+    let jdk = if for_test && p.java_test_jdk != "" { p.java_test_jdk.clone() } else { p.jdk.clone() }
     let boot = if for_test { p.test_boot.clone() } else { p.boot.clone() }
-    if boot.len() > 0 { return ["-source", "${p.level}", "-target", "${p.level}", "-bootclasspath", std.text.join(boot, path_separator())] }
+    if boot.len() > 0 { return ["-source", "${level}", "-target", "${level}", "-bootclasspath", std.text.join(boot, path_separator())] }
     let released = if for_test { p.test_released } else { p.released }
     // javac takes no `--system` for Java 8.
-    if released || p.level < 9 || p.jdk == "" || usable_level(p.jdk)? <= p.level { return ["--release", "${p.level}"] }
-    ["-source", "${p.level}", "-target", "${p.level}", "--system", p.jdk.clone()]
+    if released || level < 9 || jdk == "" || usable_level(jdk)? <= level { return ["--release", "${level}"] }
+    ["-source", "${level}", "-target", "${level}", "--system", jdk]
 }
 
 /// Names processors; those built here also by what they hold.
@@ -387,7 +399,7 @@ fn start_stubs(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, root
     let roots: Vec<str> = []
     for d in if for_test { p.java_test_dirs.clone() } else { p.java_dirs.clone() } { if !t.ksp.outputs.contains(d) { roots.push(d.clone()) } }
     let cp = compile_classpath(plans, t.module, for_test)?
-    let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", if p.level == 8 { "1.8" } else { "${p.level}" }, "-module-name", if for_test { p.kotlin_test_name.clone() } else { p.kotlin_name.clone() }, "-d", dest.clone()]
+    let args: Vec<str> = ["-no-stdlib", "-no-reflect", "-jdk-home", p.jdk.clone(), "-jvm-target", jvm_target(p, for_test), "-module-name", if for_test { p.kotlin_test_name.clone() } else { p.kotlin_name.clone() }, "-d", dest.clone()]
     for a in t.ksp.sets { args.push(a.clone()) }
     let friends: Vec<str> = if for_test { main_dirs(p) } else { [] }
     for m in if for_test { p.test_friends.clone() } else { p.friends.clone() } { for d in main_dirs(plans[m]) { if !friends.contains(d) { friends.push(d.clone()) } } }
@@ -439,7 +451,7 @@ fn start_kapt(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> S
     let cp = compile_classpath(plans, t.module, for_test)?
     // The compiler's ABI leaves annotations on members out, which processors may look at.
     let around: Vec<str> = []
-    for d in cp.entries { if !d.ends_with(".jar") { for f in files_below(d)? { around.push(f.clone()) } } }
+    for d in cp.entries { if !is_archive(d) { for f in files_below(d)? { around.push(f.clone()) } } }
     let key = "kapt ${t.ksp.jdk} ${std.text.join(t.ksp.sets, "\n")} ${std.text.join(t.ksp.tool, " ")} ${processors_key(plans, t.ksp.processors)?} ${std.text.join(cp.entries, ":")}"
     let prep = prepare(p, "kapt-$set", key, hash_files(around)?, sources, o)?
     let same = !o.rerun && prep.old.key == prep.state.key && prep.old.inputs.len() > 0 && same_inputs(prep.old.inputs, prep.state.inputs)
@@ -616,7 +628,7 @@ fn test_key(c: TestCall, entries: Vec<str>, o: Options) -> str {
 /// What makes a test run stale.
 fn prepare_test(plans: Vec<Plan>, t: Task, c: TestCall, entries: Vec<str>, o: Options) -> Prep needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let inputs: Vec<str> = []
-    for e in entries { if e.ends_with(".jar") { if !is_settled(e) && std.sys.Fs.exists(e)? { inputs.push(e.clone()) } } else { for f in files_below(e)? { if !f.ends_with(".kotlin_module") { inputs.push(f.clone()) } } } }
+    for e in entries { if is_archive(e) { if !is_settled(e) && std.sys.Fs.exists(e)? { inputs.push(e.clone()) } } else { for f in files_below(e)? { if !f.ends_with(".kotlin_module") { inputs.push(f.clone()) } } } }
     inputs.sort()
     let key = test_key(c, entries, o)
     // `test` alone then still runs them all.
@@ -1207,7 +1219,10 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         let chained = false
         for d in t.needs_tasks { if !e.done[d] { chained = true } }
         e.started[i] = true
-        if !chained && t.sources.len() > 0 && below_all(t.sources, "")?.len() == 0 { settle(mut e, tasks, i, .NoSource, [], o)?; continue }
+        // Classes of files that are gone are Gradle's to delete.
+        let left = false
+        for w in t.writes { if w.contains("/classes/") && below_all([w.clone()], "")?.len() > 0 { left = true } }
+        if !chained && !left && t.sources.len() > 0 && below_all(t.sources, "")?.len() == 0 { settle(mut e, tasks, i, .NoSource, [], o)?; continue }
         let prep = prepare_other(plans, t, o)?
         if o.again.contains(t.id) { prep.fresh = false }
         if prep.fresh && t.writes.len() > 0 && !chained { settle(mut e, tasks, i, .UpToDate, [], o)?; continue }
