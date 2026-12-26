@@ -257,6 +257,12 @@ final class Tests {
                 JavaCompiler.deleteTree(dir);
             }
         }
+        // Which classes share a JVM is not Gradle's choice here, and a test may depend on it. Those that failed have one to
+        // themselves once more: if they pass there, Gradle has the last word.
+        if (code == 1 && set.forks > 1 && set.retries == 0 && !filtered && passAlone(req, plan.another(shares.size() + 1), build, reports, options)) {
+            if (loaded != null) Host.delete(loaded, p);
+            return "retry";
+        }
         if (code == 3 && (!filtered || set.lenient)) code = 0;
         double seconds = (System.nanoTime() - from) / 1e9;
         times.putAll(times(reports));
@@ -370,6 +376,32 @@ final class Tests {
     private static final Pattern COUNTS = Pattern.compile("tests: (\\d+) run, (\\d+) failed, (\\d+) skipped");
 
     /** Has a JVM run tests, and returns its exit code. */
+    private static boolean passAlone(Request req, Plan plan, String build, Path reports, List<String> options) throws IOException, InterruptedException {
+        List<String> failed = new ArrayList<>();
+        try (var files = Files.list(reports)) {
+            for (Path f : (Iterable<Path>) files::iterator) {
+                String n = f.getFileName().toString();
+                if (n.startsWith("TEST-") && n.endsWith(".xml") && Files.readString(f).contains("<failure ")) failed.add(outermost(n.substring(5, n.length() - 4)));
+            }
+        }
+        if (failed.isEmpty()) return false;
+        Path dir = Files.createTempDirectory("bloodle");
+        Files.createDirectories(dir.resolve("reports"));
+        Spare s = start(plan);
+        try {
+            return talk(req, s, build, w -> {
+                w.write("part\t" + dir.resolve("page") + "\n");
+                w.write("reports\t" + dir.resolve("reports") + "\n");
+                for (String c : failed) w.write("only\t" + c + "\n");
+                w.write("rest\tno\n");
+                for (String o : options) if (!o.startsWith("log\t")) w.write(o + "\n");
+            }, line -> { }) == 0;
+        } finally {
+            s.process.destroyForcibly();
+            JavaCompiler.deleteTree(dir);
+        }
+    }
+
     private static int talk(Request req, Spare s, String build, Talk more, Consumer<String> log) throws IOException, InterruptedException {
         return talk(req, s, build, more, log, null, null);
     }

@@ -59,6 +59,10 @@ ODD={'settings.gradle':"rootProject.name = 'odd'\ninclude 'base', 'side', 'top'\
 'side/src/test/java/p/BTest.java':'package p;\npublic class BTest { @org.junit.Test public void b() { System.out.println("one b" + M.m() + new java.util.Scanner(getClass().getResourceAsStream("test.txt")).nextLine()); } }\n',
 'top/build.gradle':"dependencies { implementation project(':side') }\n",'top/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return B.n() + A.K; } }\n',
 'top/src/test/java/p/CTest.java':'package p;\npublic class CTest { @org.junit.Test public void c() { System.out.println("one c" + C.n() + new java.util.Scanner(A.class.getResourceAsStream("mark.txt")).nextLine()); } }\n'}
+# Tests that pass because Gradle gives each class a JVM of its own here, which bloodle does not for so little work.
+def spread(n): return 'package p;\npublic class %sTest { @org.junit.Test public void alone() { org.junit.Assert.assertNull(System.setProperty("taken", "%s")); org.junit.Assert.assertTrue(A.n() >= 0); } }\n'%(n,n)
+FORKS={'settings.gradle':"rootProject.name = 'forks'\n",'data.db':'','build.gradle':"plugins { id 'java' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ndependencies { testImplementation 'junit:junit:4.13.2' }\ntest { maxParallelForks = 2 }\n",
+'src/main/java/p/A.java':'package p;\npublic class A { static int n() { return 0; } }\n','src/test/java/p/ATest.java':spread('A'),'src/test/java/p/BTest.java':spread('B')}
 def project(version,F,java,n=''):
     n=n or version[0]; D={w:f'{S}/g{n}-{w}' for w in 'gb'}; home=f'{S}/g{n}-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=java); good=True
     for d in D.values():
@@ -83,6 +87,10 @@ def odd():
     step('above it',('side/src/main/java/p/B.java','10','20')); step('a set with an action',('side/src/more/java/p/M.java','100','200')); step('tests with an action',('side/src/test/java/p/BTest.java','one b','one more b'))
     step('a name others use',('base/'+A,'int n()','long n()'),('side/src/main/java/p/B.java','int n()','long n()'),('side/src/more/java/p/M.java','int m()','long m()'),('top/src/main/java/p/C.java','int n()','long n()'))
     return end()
+def forks():
+    step,end=project('8.14.3',FORKS,os.environ['JAVA_HOME'],'f')
+    step('a JVM for each class',native=False); step('one line, on two JVMs',('src/main/java/p/A.java','return 0;','return 1;')); step('another, on one',('src/main/java/p/A.java','return 1;','return 2;'),native=False)
+    return end()
 def main():
     good=True; asked=sys.argv[2:]
     if not asked or '7' in asked: good=seven() and good
@@ -90,6 +98,7 @@ def main():
     if not asked or 'jars' in asked: good=jars() and good
     if not asked or 'groovy' in asked: good=groovy() and good
     if not asked or 'odd' in asked: good=odd() and good
+    if not asked or 'forks' in asked: good=forks() and good
     return good
 def seven():
     step,end=project('7.5',F,jdk())

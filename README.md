@@ -145,7 +145,8 @@ on changes, and at least once a day.
   the reports say, once all tests are done. A listener for what tests print (`onOutput`) stays with Gradle.
 - `include`, `exclude` and `filter {}`, `ignoreFailures`, `forkEvery` and `testLogging` (events, standard streams, full traces) do what they
   do in Gradle. With `maxParallelForks` tests run in that many JVMs at once, each in Gradle's order, shared out by how long each class took the last time, and in
-  fewer when there is little to run. Coverage and `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
+  fewer when there is little to run. When some fail and pass in a JVM of their own, they depended on which others shared it: Gradle runs the task again.
+  Coverage and `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
   Develocity's test distribution and test selection stay with Gradle.
 - JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit and its categories.
 - TestNG 6.9 to 7.x runs in bloodle, with groups, listeners and what to do when a set-up fails. Its suite files, threads and own reports stay with Gradle.
