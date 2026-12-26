@@ -49,6 +49,16 @@ subprojects { apply plugin: 'java-library'; apply plugin: 'groovy'; repositories
 'app/src/test/groovy/p/CSpec.groovy':"package p\nclass CSpec extends spock.lang.Specification { def 'c'() { expect: C.n() >= 10 } }\n",
 'kt/build.gradle':"apply plugin: 'org.jetbrains.kotlin.jvm'\ncompileKotlin.compilerOptions.jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11\ncompileTestKotlin.compilerOptions.jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17\ncompileTestJava.options.release = 17\ndependencies { implementation project(':lib') }\n",'kt/src/main/groovy/p/H.groovy':'package p\nclass H { static int h() { 100 } }\n',
 'kt/src/test/kotlin/p/KTest.kt':'package p\nclass KTest { @org.junit.jupiter.api.Test fun k() { println("one k" + javaClass.getResourceAsStream("KTest.class")!!.readNBytes(8)[7] + "/" + H.h() + G.g()) } }\n'}
+# Java compiled with an action of the build's own: Gradle does that part, and only that.
+ODD={'settings.gradle':"rootProject.name = 'odd'\ninclude 'base', 'side', 'top'\n",'data.db':'','build.gradle':"for (x in [1]) { }\nsubprojects { apply plugin: 'java-library'; repositories { mavenCentral() }; dependencies { testImplementation 'junit:junit:4.13.2' }; test.testLogging.showStandardStreams = true }\n",
+'base/build.gradle':"compileJava.doLast { new File(destinationDirectory.get().asFile, 'p/mark.txt').text = 'marked' + fileTree('src/main/java').files.sum { it.text.count(';') } }\n",
+'base/src/main/java/p/A.java':'package p;\npublic class A { static final int K = 5; public static int n() { return 0; } }\n',
+'base/src/test/java/p/ATest.java':'package p;\npublic class ATest { @org.junit.Test public void a() { System.out.println("one a" + A.n() + new java.util.Scanner(A.class.getResourceAsStream("mark.txt")).nextLine()); } }\n',
+'side/build.gradle':"sourceSets { more { compileClasspath += main.output; runtimeClasspath += main.output } }\ncompileMoreJava.doLast { println 'more' }\ncompileTestJava.doLast { new File(destinationDirectory.get().asFile, 'p/test.txt').text = 'told' }\ndependencies { api project(':base'); testImplementation sourceSets.more.output }\n",
+'side/src/main/java/p/B.java':'package p;\npublic class B { public static int n() { return A.n() + 10; } }\n','side/src/more/java/p/M.java':'package p;\npublic class M { public static int m() { return B.n() + 100; } }\n',
+'side/src/test/java/p/BTest.java':'package p;\npublic class BTest { @org.junit.Test public void b() { System.out.println("one b" + M.m() + new java.util.Scanner(getClass().getResourceAsStream("test.txt")).nextLine()); } }\n',
+'top/build.gradle':"dependencies { implementation project(':side') }\n",'top/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return B.n() + A.K; } }\n',
+'top/src/test/java/p/CTest.java':'package p;\npublic class CTest { @org.junit.Test public void c() { System.out.println("one c" + C.n() + new java.util.Scanner(A.class.getResourceAsStream("mark.txt")).nextLine()); } }\n'}
 def project(version,F,java,n=''):
     n=n or version[0]; D={w:f'{S}/g{n}-{w}' for w in 'gb'}; home=f'{S}/g{n}-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=java); good=True
     for d in D.values():
@@ -67,12 +77,19 @@ def project(version,F,java,n=''):
         good=good and not bad; print('DIFF' if bad else 'OK  ',f'Gradle {version}: {label:44}','/'.join(line),*bad,flush=True)
     return step,lambda: (subprocess.run([B,'--stop'],env=E,capture_output=True),good)[1]
 A='src/main/java/p/A.java'
+def odd():
+    step,end=project('8.14.3',ODD,os.environ['JAVA_HOME'],'o')
+    step('Java with an action of its own',native=False); step('nothing'); step('one line in it',('base/'+A,'return 0;','return 1;')); step('a constant in it',('base/'+A,'K = 5','K = 6'))
+    step('above it',('side/src/main/java/p/B.java','10','20')); step('a set with an action',('side/src/more/java/p/M.java','100','200')); step('tests with an action',('side/src/test/java/p/BTest.java','one b','one more b'))
+    step('a name others use',('base/'+A,'int n()','long n()'),('side/src/main/java/p/B.java','int n()','long n()'),('side/src/more/java/p/M.java','int m()','long m()'),('top/src/main/java/p/C.java','int n()','long n()'))
+    return end()
 def main():
     good=True; asked=sys.argv[2:]
     if not asked or '7' in asked: good=seven() and good
     if not asked or '9' in asked: good=nine() and good
     if not asked or 'jars' in asked: good=jars() and good
     if not asked or 'groovy' in asked: good=groovy() and good
+    if not asked or 'odd' in asked: good=odd() and good
     return good
 def seven():
     step,end=project('7.5',F,jdk())

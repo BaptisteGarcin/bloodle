@@ -25,6 +25,8 @@ class Export {
     Set<String> shared = [] as Set
     /** Modules with a compile task that stays in Gradle: nothing here knows what they hold. */
     Set<String> foreign = [] as Set
+    /** Folders of Java classes that Gradle compiles. Whoever uses them gets them as they are, like a folder from elsewhere. */
+    Set<File> byGradle = [] as Set
     Set<String> wanted = [] as Set
     /** Jars nothing makes, as their task is disabled. */
     Set<File> gone = [] as Set
@@ -71,9 +73,9 @@ class Export {
     }
 
     /** Folders of classes in a language that stays in Gradle: Groovy, say. KSP has a folder elsewhere. */
-    static List<File> foreigners(Project p, Object ss) {
+    List<File> foreigners(Project p, Object ss) {
         def compiled = new File(p.layout.buildDirectory.get().asFile, 'classes'), known = ss instanceof Side ? [new File(compiled, "kotlin/$ss.place")] : ['java', 'kotlin'].collect { new File(compiled, "$it/$ss.name") }
-        ss.output.classesDirs.files.findAll { it.path.startsWith(compiled.path + File.separator) && !(it in known) } as List
+        ss.output.classesDirs.files.findAll { it.path.startsWith(compiled.path + File.separator) && (!(it in known) || it in byGradle) } as List
     }
 
     /** Where Groovy's or Scala's compile task finds its files, if that is the source set's own folders: without any there is nothing to do. */
@@ -87,7 +89,7 @@ class Export {
     }
 
     /** Those with something in them, or with something to compile. */
-    static boolean mixed(Project p, Object ss) {
+    boolean mixed(Project p, Object ss) {
         def all = foreigners(p, ss)
         all.any { d -> d.list() || p.tasks.withType(org.gradle.api.tasks.compile.AbstractCompile).any { it.destinationDirectory.orNull?.asFile == d && !it.source.empty } }
     }
@@ -628,6 +630,8 @@ class Export {
         need(t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
         def ss = tested(p, t)
         need(ss != null && ss.name != 'main', 'test classes')
+        // Its tests run as a module then.
+        need(!(t.hasProperty('modularity') && t.modularity.inferModulePath.get() && ss.allSource.files.any { it.name == 'module-info.java' } && tests(p, ss)), 'module-info.java')
         def roots = foreigners(p, ss).collect { it.path }
         // Kotlin's plugin puts the target behind the name of each test.
         if (ss instanceof Side && t.targetName) tags << "suffix\t+[$t.targetName]".toString()
@@ -902,7 +906,17 @@ class Export {
         if (!apart) e.kind = 'other'
         e.first = false
         // Whatever needs these classes stays in Gradle too.
-        if (compiles && t instanceof JavaCompile) foreign << home(p, compiles.name)
+        if (t instanceof JavaCompile && !apart) {
+            def ss = multi(p) ? null : p.sourceSets.find { it.compileJavaTaskName == t.name }
+            if (ss && !['org.jetbrains.kotlin.jvm', 'org.jetbrains.kotlin.android'].any { p.plugins.hasPlugin(it) }) {
+                def dir = t.destinationDirectory.get().asFile, j = ss.jarTaskName in p.tasks.names ? p.tasks.getByName(ss.jarTaskName) : null
+                byGradle << dir
+                outputs.remove(dir)
+                if (j instanceof Jar) outputs.remove(j.archiveFile.get().asFile)
+            }
+            else if (compiles) foreign << home(p, compiles.name)
+            else throw new Custom("${t.path}: ${e.why}")
+        }
         // Without a test there is nothing to run, whatever the framework.
         def tests = t instanceof Test ? tested(p, t) : null
         if (!apart) e.data = tests ? [dirs: dirs(tests.allSource.srcDirs)] : [dirs: dirs(others(p, t))]
@@ -1069,12 +1083,12 @@ class Export {
         // What one task turns out to need changes how others are described.
         def told = null
         for (int left = 20; ; left--) {
-            def before = foreign.size()
+            def before = foreign.size() + byGradle.size()
             wanted.clear()
             told = graph.collect { describe(it) }
             // A jar that stays in Gradle may hold more than its module's classes: whoever uses it gets the jar.
             def kept = [graph, told].transpose().findAll { t, e -> t instanceof Jar && e.kind == 'other' && outputs.remove(t.archiveFile.get().asFile) }
-            if (!shared.addAll(wanted) && foreign.size() == before && !kept) break
+            if (!shared.addAll(wanted) && foreign.size() + byGradle.size() == before && !kept) break
             need(left > 0, 'source sets')
         }
         def tasks = [graph, told].transpose().collect { t, e ->

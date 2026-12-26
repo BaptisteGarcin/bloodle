@@ -283,7 +283,7 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         let job = kind_job(t.kind)
         if job == Job.Other && t.interactive { fail Unsupported { what: "${t.id} runs a program" } }
         // Other modules read these through bloodle's own records.
-        for x in [":compileJava", ":compileKotlin", ":compileTestJava", ":compileTestKotlin"] { if job == Job.Other && t.id.ends_with(x) { fail Unsupported { what: "${t.id}: ${t.why}" } } }
+        for x in [":compileKotlin", ":compileTestKotlin"] { if job == Job.Other && t.id.ends_with(x) { fail Unsupported { what: "${t.id}: ${t.why}" } } }
         if job != Job.Other && job != Job.Group && job != Job.Clean { known = true }
         let d = t.data
         let used = module_indexes(m, d.modules)

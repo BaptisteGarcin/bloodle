@@ -600,7 +600,7 @@ fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool, modules: Vec<u64>,
     }
     let live: Vec<str> = []
     for d in out { if std.sys.Fs.exists(d)? { live.push(d.clone()) } }
-    for j in jars { live.push(j.clone()) }
+    for j in jars { if !live.contains(j) { live.push(j.clone()) } }
     live
 }
 
@@ -668,7 +668,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     r.add_all("jvmarg", c.args)
     r.add("classpath", "$lib/junit.jar")
     r.add_all("classpath", entries)
-    for l in ["java", "kotlin"] { let d = classes_dir(p, l, if p.set == "" { "test" } else { p.set }); if std.sys.Fs.exists(d)? { r.add("root", d) } }
+    for l in ["java", "kotlin"] { let d = classes_dir(p, l, if p.set == "" { "test" } else { p.set }); if !c.roots.contains(d) && std.sys.Fs.exists(d)? { r.add("root", d) } }
     for d in c.roots { if std.sys.Fs.exists(d)? { r.add("root", d) } }
     r.add_all("filter", o.filters)
     r.add_all("option", c.options)
