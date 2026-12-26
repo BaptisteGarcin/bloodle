@@ -34,6 +34,7 @@ def step(label,change=None,args=('jvmTest','jvmJar'),code=0,alone=True):
     for w,r in ('gradle',G),('bloodle',L):
         if r.returncode!=code: why.append(f'{w}: exit {r.returncode} {(r.stdout+r.stderr)[-900:]}')
     if alone and 'using Gradle' in L.stderr: why.append('ran in Gradle '+L.stderr[:300])
+    if any(x in L.stdout+L.stderr for x in ('e: e: ','w: w: ')): why.append('a mark twice')
     p,q=left(g),left(b); why+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]+(X.jars(g,b) if code==0 else [])
     bad|=bool(why); print(*(['DIFF' if why else 'OK  ',f'{label:32}',f'{t1-t:.2f}s/{t2-t1:.2f}s',*why]),flush=True)
 def sub(p,x,y):

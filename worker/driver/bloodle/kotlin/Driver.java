@@ -63,7 +63,7 @@ public final class Driver implements BiFunction<Map<String, List<String>>, Consu
             files(req, "snapshot").stream().map(Driver::byContent).toList(), new File(cache, "shrunk-classpath-snapshot.bin"));
         config.useIncrementalCompilation(cache, new SourcesChanges.Known(files(req, "changed"), files(req, "removed")), params, ic);
         try {
-            CompilationResult r = service.compileJvm(id, strategy, config, files(req, "source"), req.get("option"));
+            CompilationResult r = service.compileJvm(id, strategy, config, files(req, "source"), req.get("option").stream().map(Driver::named).toList());
             return r == CompilationResult.COMPILATION_SUCCESS ? "ok" : "failed";
         } finally {
             service.finishProjectCompilation(id);
@@ -115,15 +115,20 @@ public final class Driver implements BiFunction<Map<String, List<String>>, Consu
 
     private static String one(Map<String, List<String>> req, String key) { return req.get(key).get(0); }
 
+    /** The compiler looks each source up in the parts of a Multiplatform module by its name, letter for letter. */
+    private static String named(String option) { return option.startsWith("-Xfragment-sources=") ? option.replace('/', File.separatorChar) : option; }
+
     private static List<File> files(Map<String, List<String>> req, String key) {
         return req.get(key).stream().map(File::new).toList();
     }
 
     private record Log(Consumer<String> out) implements KotlinLogger {
         @Override public boolean isDebugEnabled() { return System.getenv("BLOODLE_DEBUG") != null; }
-        @Override public void error(String m, Throwable t) { out.accept("e: " + m + (t == null ? "" : "\n" + t)); }
-        @Override public void warn(String m) { out.accept("w: " + m); }
-        @Override public void warn(String m, Throwable t) { out.accept("w: " + m); }
+        @Override public void error(String m, Throwable t) { out.accept(marked("e: ", m) + (t == null ? "" : "\n" + t)); }
+        @Override public void warn(String m) { out.accept(marked("w: ", m)); }
+        @Override public void warn(String m, Throwable t) { out.accept(marked("w: ", m)); }
+        /** Some of the compiler's messages come with their mark. */
+        private static String marked(String mark, String m) { return m.startsWith(mark) ? m : mark + m; }
         @Override public void info(String m) { if (isDebugEnabled()) out.accept("i: " + m); }
         @Override public void debug(String m) { if (isDebugEnabled()) out.accept("v: " + m); }
         @Override public void lifecycle(String m) { out.accept(m); }
