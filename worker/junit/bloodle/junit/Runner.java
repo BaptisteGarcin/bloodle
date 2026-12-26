@@ -22,6 +22,8 @@ abstract class Runner {
     /** `again`: only these tests, which failed before. */
     final List<String> filters = new ArrayList<>(), again = new ArrayList<>();
     private final Set<String> skips = new HashSet<>(), only = new HashSet<>();
+    /** With `--hot`. */
+    final Set<String> evict = new HashSet<>();
     /** With several JVMs: whether the tests that belong to no class are for this one. */
     boolean rest = true;
     /** By kind, then `+` or `-`. */
@@ -187,6 +189,7 @@ abstract class Runner {
             String value = line.substring(line.indexOf('\t') + 1);
             switch (line.substring(0, line.indexOf('\t'))) {
                 case "hot": hot = true; break;
+                case "evict": evict.add(value); break;
                 case "redefine": changed.add(value); break;
                 case "reports": reports = Paths.get(value); break;
                 case "html": html = Paths.get(value); break;

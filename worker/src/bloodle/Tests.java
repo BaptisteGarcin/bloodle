@@ -128,7 +128,9 @@ final class Tests {
         // Classes whose tests find what an earlier run of theirs left behind.
         Path dirtyFile = home.resolve("tests").resolve(Hash.of(module) + ".dirty");
         Set<String> dirty = new TreeSet<>(Files.exists(dirtyFile) ? Files.readAllLines(dirtyFile) : List.of());
-        Set<String> alone = new TreeSet<>(dirty);
+        // `!name`: closing its context was not enough.
+        Set<String> alone = new TreeSet<>();
+        for (String d : dirty) if (d.startsWith("!")) alone.add(d.substring(1));
         for (String s : skip) alone.remove(s.replace('/', '.'));
         List<String> classpath = req.all("classpath");
         Kept kept;
@@ -189,7 +191,7 @@ final class Tests {
                 else if (!html.isEmpty()) w.write("html\t" + html + "\n");
                 if (contexts != null) w.write("contexts\t" + contexts + "\n");
                 for (String c : skip) w.write("skip\t" + c.replace('/', '.') + "\n");
-                for (String c : dirty) w.write("skip\t" + c + "\n");
+                for (String c : dirty) w.write(c.startsWith("!") ? "skip\t" + c.substring(1) + "\n" : "evict\t" + c + "\n");
                 for (String o : options) w.write(o + "\n");
                 for (String c : changed) w.write("redefine\t" + c + "\n");
                 w.write("go\n");
@@ -437,8 +439,13 @@ final class Tests {
         if (!suspects.isEmpty() && code == 0) {
             // They pass alone: from now on they get a JVM of their own.
             Path dirtyFile = home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + req.get("reports")) + ".dirty");
-            if (Files.exists(dirtyFile)) suspects.addAll(Files.readAllLines(dirtyFile));
-            write(dirtyFile, List.copyOf(suspects));
+            // First only their context is closed after each run. One that fails all the same gets a JVM of its own.
+            Set<String> dirty = new TreeSet<>(Files.exists(dirtyFile) ? Files.readAllLines(dirtyFile) : List.of());
+            for (String s : suspects) {
+                if (dirty.remove(s)) dirty.add("!" + s);
+                else if (!dirty.contains("!" + s)) dirty.add(s);
+            }
+            write(dirtyFile, List.copyOf(dirty));
         }
         if (code == 3 && (!filtered || set.lenient)) code = 0;
         double seconds = (System.nanoTime() - from) / 1e9;

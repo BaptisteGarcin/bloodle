@@ -109,8 +109,9 @@ and 0.3 s instead of 2.3 s with `--affected`. It is not what Gradle does, so it 
 - Only changes within method bodies are taken. A new or removed file, a changed resource or jar, a change to the shape of a
   class, to a constructor or a static initializer, or to a class with `@Bean`, `@PostConstruct` or a configuration start a new JVM.
 - What was computed when the context was set up stays, even if the method that computed it has changed.
-- A test that fails in a JVM that ran before is run again in a new one. If it passes there, its class gets a new JVM every time,
-  as tests that expect an empty database do.
+- A test that fails in a JVM that ran before is run again in a new one. If it passes there, the Spring context of its class is
+  closed after every run, which also clears an embedded database. If it still fails in the kept JVM, its class gets a new one
+  every time.
 - No coverage is taken.
 
 ## What runs natively, and what goes to Gradle

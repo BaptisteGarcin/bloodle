@@ -65,6 +65,8 @@ public final class TestMain extends Runner implements TestExecutionListener {
         // Spring may not be there: only its own code loads the class that uses it.
         if (contexts != null) try { Contexts.found = new TreeMap<>(); } catch (NoClassDefFoundError e) { contexts = null; }
         if (parts != null) covered = new Parts(parts);
+        // As above: without Spring there is no context to close.
+        if (!evict.isEmpty()) try { Contexts.evict = evict; } catch (NoClassDefFoundError e) { evict.clear(); }
         long count = 0;
         do {
             TestPlan plan = launcher.discover(request());

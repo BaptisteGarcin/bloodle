@@ -12,8 +12,16 @@ public final class Contexts implements TestExecutionListener {
     /** By test class; null unless wanted. */
     static volatile Map<String, Set<String>> found;
     private static final Map<Object, Set<String>> KNOWN = new WeakHashMap<>();
+    /** With `--hot`: the test classes whose context is not to be kept for the next run. */
+    static volatile Set<String> evict = Collections.emptySet();
 
     @Override public void afterTestClass(TestContext context) {
+        note(context);
+        // Closed with its database: what these tests left in it is gone before they run again.
+        if (evict.contains(context.getTestClass().getName())) context.markApplicationContextDirty(org.springframework.test.annotation.DirtiesContext.HierarchyMode.EXHAUSTIVE);
+    }
+
+    private static void note(TestContext context) {
         Map<String, Set<String>> to = found;
         if (to == null) return;
         try {
