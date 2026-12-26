@@ -137,7 +137,7 @@ Native:
 - annotation processors, toolchains among the JDKs already installed. Java 25 is tested. bloodle runs its worker on JDK 21, or
   on the project's own JDK when that is newer. `BLOODLE_JAVA_HOME` overrides it.
 
-### Builds bloodle cannot read
+### Builds that Gradle describes first
 
 Loops, functions, custom tasks, `buildSrc`, included builds and in-house plugins are not interpreted. Instead, the first
 build runs in Gradle, which also writes down the tasks it set up: sources, classpaths, options, order. The next builds run
@@ -281,6 +281,17 @@ State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). Th
 
 On Windows, where Blood has no Unix sockets, the worker listens on a port of `127.0.0.1` and only answers who knows the key in
 `~/.bloodle/worker/*.port`, a file for the user alone. `BLOODLE_PORT=yes` does the same elsewhere.
+
+`bloodle test --aot-cache` (JDK 27 or later, experimental) starts test JVMs from an AOT cache of the libraries. A change of the
+project's code keeps the cache; a change of a library, the JDK or a JVM setting makes a new one.
+
+- The first run with new libraries records it: the project is loaded apart from the libraries, and a failure there has the
+  tests run again as usual. The cache is then made in the background. It takes about 200 MB, and the last three are kept.
+- Later runs are ordinary ones, with the libraries first on the class path. So it is not used when the project has classes or
+  files in a package of a library, as spring-petclinic's ahead-of-time tests do.
+- No coverage is taken: the JaCoCo agent rewrites classes.
+- On spring-petclinic without its ahead-of-time tests, on JDK 27 (Apple M1 Pro): one line, then `test`, 16.7 s instead of 19.5 s
+  from a new JVM, and 15.3 s instead of 16.1 s with a JVM ready. Not tried on Windows or Linux.
 
 ### A native Kotlin compiler (experimental)
 

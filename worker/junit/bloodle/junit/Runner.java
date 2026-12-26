@@ -176,7 +176,7 @@ abstract class Runner {
     void serve(String[] args) throws Exception {
         String token = "";
         boolean hot = false;
-        List<String> changed = new ArrayList<>();
+        List<String> changed = new ArrayList<>(), own = new ArrayList<>();
         if (orders == null) {
             prepare(Paths.get(args[0]));
             orders = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
@@ -191,6 +191,7 @@ abstract class Runner {
                 case "hot": hot = true; break;
                 case "evict": evict.add(value); break;
                 case "redefine": changed.add(value); break;
+                case "own": own.add(value); break;
                 case "reports": reports = Paths.get(value); break;
                 case "html": html = Paths.get(value); break;
                 case "part": part = Paths.get(value); break;
@@ -218,10 +219,17 @@ abstract class Runner {
             out.flush();
             System.exit(0);
         }
+        Project project = null;
+        if (!own.isEmpty()) {
+            java.net.URL[] urls = new java.net.URL[own.size()];
+            for (int i = 0; i < urls.length; i++) urls[i] = Paths.get(own.get(i)).toUri().toURL();
+            project = new Project(urls);
+        }
         listen();
         // Gradle's name for the thread that runs tests, which is not the main one.
         java.util.concurrent.FutureTask<Boolean> work = new java.util.concurrent.FutureTask<>(this::run);
         Thread worker = new Thread(work, "Test worker");
+        if (project != null) worker.setContextClassLoader(project);
         worker.start();
         boolean any;
         try { any = work.get(); } catch (java.util.concurrent.ExecutionException e) { if (e.getCause() instanceof Error) throw (Error) e.getCause(); throw (Exception) e.getCause(); }
