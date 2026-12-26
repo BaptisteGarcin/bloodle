@@ -39,6 +39,8 @@ for part in src:worker:17 driver:driver:17 junit:junit:8; do
   extra=; [ "$name" != worker ] || extra=junit/bloodle/junit/Page.java
   "${JAVA_HOME:?set JAVA_HOME to a JDK 17+}/bin/javac" --release "$release" -Xlint:all,-options,-classfile,-serial -d "out/$name" -cp "$cp" $(find "$dir" -name '*.java') $extra
   [ ! -d "$dir/META-INF" ] || cp -R "$dir/META-INF" "out/$name/"
-  "$JAVA_HOME/bin/jar" --create --file "dist/$name.jar" -C "out/$name" .
+  manifest=
+  if [ "$name" = junit ]; then printf 'Premain-Class: bloodle.junit.Hot\nCan-Redefine-Classes: true\n' > out/agent.mf; manifest=--manifest=out/agent.mf; fi
+  "$JAVA_HOME/bin/jar" --create --file "dist/$name.jar" $manifest -C "out/$name" .
 done
 ls -l dist

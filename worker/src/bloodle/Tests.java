@@ -108,6 +108,150 @@ final class Tests {
     /** Nobody has built for a while. */
     static void rest() {
         synchronized (SPARES) { SPARES.values().forEach(Tests::drop); SPARES.clear(); }
+        synchronized (KEPT) { KEPT.values().forEach(k -> k.spare.process.destroyForcibly()); KEPT.clear(); }
+    }
+
+    /** With `--hot`: a JVM that has run tests and waits for the next run, with what its classes were. By module. */
+    private static final class Kept {
+        Spare spare;
+        Writer orders;
+        BufferedReader said;
+        String key;
+        Map<String, byte[]> files;
+        boolean used;
+    }
+    private static final Map<String, Kept> KEPT = new LinkedHashMap<>();
+
+    /** Null if the run has to be done the usual way. `suspects` gets the classes that only may have failed for running twice. */
+    private static Integer hot(Request req, Plan plan, String html, Path contexts, Set<String> skip, List<String> options, Consumer<String> log, Set<String> suspects) throws Exception {
+        String module = req.get("cwd") + "\n" + req.get("reports");
+        // Classes whose tests find what an earlier run of theirs left behind.
+        Path dirtyFile = home.resolve("tests").resolve(Hash.of(module) + ".dirty");
+        Set<String> dirty = new TreeSet<>(Files.exists(dirtyFile) ? Files.readAllLines(dirtyFile) : List.of());
+        Set<String> alone = new TreeSet<>(dirty);
+        for (String s : skip) alone.remove(s.replace('/', '.'));
+        List<String> classpath = req.all("classpath");
+        Kept kept;
+        synchronized (KEPT) { kept = KEPT.remove(module); }
+        List<String> changed = List.of();
+        Map<String, byte[]> files = HotTests.files(classpath);
+        if (kept != null) {
+            List<String> why = new ArrayList<>(List.of(kept.spare.process.isAlive() ? "the settings changed" : "the JVM is gone"));
+            changed = kept.spare.process.isAlive() && kept.key.equals(plan.key) ? HotTests.changes(kept.files, files, why) : null;
+            if (changed == null) {
+                log.accept("say: --hot: a new JVM, as " + why.get(why.size() - 1));
+                kept.spare.process.destroyForcibly();
+                kept = null;
+                changed = List.of();
+            }
+        }
+        if (kept == null) {
+            String agent = classpath.stream().filter(c -> new File(c).getName().equals("junit.jar")).findFirst().orElse(null);
+            if (agent == null) return null;
+            List<String> command = new ArrayList<>(plan.command);
+            command.removeIf(a -> COVER.matcher(a).matches());
+            command.add(1, "-javaagent:" + agent);
+            kept = new Kept();
+            kept.spare = start(new Plan(plan.java, command, plan.cwd, plan.env, plan.notes, plan.key, false, plan.archive), false);
+            kept.orders = new OutputStreamWriter(kept.spare.process.getOutputStream(), StandardCharsets.UTF_8);
+            kept.said = kept.spare.process.inputReader(Host.printed(req.get("java"), command));
+            kept.key = plan.key;
+        }
+        kept.files = files;
+        String token = "bloodle-" + UUID.randomUUID() + ":";
+        Path dir = Files.createTempDirectory("bloodle");
+        List<String> heard = new ArrayList<>();
+        Integer code = null;
+        Path found = dir.resolve("contexts");
+        List<String> said = Collections.synchronizedList(new ArrayList<>());
+        java.util.concurrent.FutureTask<Integer> other = null;
+        Spare apart = null;
+        try {
+            if (!alone.isEmpty()) {
+                Spare s = take(plan, classpath, List.of());
+                apart = s != null ? s : start(plan, false);
+                Spare use = apart;
+                other = new java.util.concurrent.FutureTask<>(() -> Math.abs(talk(req, use, req.get("build", ""), w -> {
+                    w.write("part\t" + dir.resolve("alone") + "\n");
+                    if (contexts != null) w.write("contexts\t" + found + "\n");
+                    for (String c : alone) w.write("only\t" + c + "\n");
+                    w.write("rest\tno\n");
+                    for (String o : options) w.write(o + "\n");
+                }, line -> { if (!COUNTS.matcher(line).matches()) said.add(line); })));
+                new Thread(other, "tests apart").start();
+            }
+            try {
+                Writer w = kept.orders;
+                w.write("hot\tyes\ntoken\t" + token + "\nreports\t" + req.get("reports") + "\n");
+                for (String r : req.all("root")) w.write("root\t" + r + "\n");
+                for (String f : req.all("filter")) w.write("filter\t" + f + "\n");
+                if (!alone.isEmpty()) w.write("part\t" + dir.resolve("kept") + "\n");
+                else if (!html.isEmpty()) w.write("html\t" + html + "\n");
+                if (contexts != null) w.write("contexts\t" + contexts + "\n");
+                for (String c : skip) w.write("skip\t" + c.replace('/', '.') + "\n");
+                for (String c : dirty) w.write("skip\t" + c + "\n");
+                for (String o : options) w.write(o + "\n");
+                for (String c : changed) w.write("redefine\t" + c + "\n");
+                w.write("go\n");
+                w.flush();
+                for (String line; code == null && (line = kept.said.readLine()) != null; ) {
+                    int at = line.indexOf(token);
+                    if (at >= 0) code = Integer.valueOf(line.substring(at + token.length()));
+                    String text = at < 0 ? line : line.substring(0, at);
+                    if (at != 0) heard.add(text.isEmpty() ? " " : text);
+                }
+            } catch (IOException gone) {
+                // It died.
+            }
+            boolean reused = kept.used;
+            // Only a JVM that ran nothing before has the last word on a failure.
+            if (code == null || code == 2000 || (reused && code == 1)) {
+                kept.spare.process.destroyForcibly();
+                if (code != null && code == 1) suspects.addAll(failed(Path.of(req.get("reports"))));
+                log.accept("say: --hot: " + (code == null ? "the JVM died" : code == 2000 ? "the JVM refused the change" : "failed in the kept JVM, " + String.join(", ", suspects)) + "; running again in a new one");
+                return null;
+            }
+            kept.used = true;
+            if (code == 1) kept.spare.process.destroyForcibly();
+            else synchronized (KEPT) {
+                KEPT.put(module, kept);
+                var it = KEPT.values().iterator();
+                for (int extra = KEPT.size() - 2; extra > 0; extra--) { it.next().spare.process.destroyForcibly(); it.remove(); }
+            }
+            if (plan.command.stream().anyMatch(a -> COVER.matcher(a).matches())) heard.add("say: --hot: no coverage was taken");
+            if (reused) heard.add("say: --hot: ran in the JVM of the last run, " + changed.size() + (changed.size() == 1 ? " class" : " classes") + " reloaded");
+            if (other == null) {
+                heard.forEach(log);
+                return code;
+            }
+            int second = other.get();
+            heard.removeIf(l -> COUNTS.matcher(l).matches());
+            heard.addAll(said);
+            heard.forEach(log);
+            List<Page.Suite> suites = Page.read(List.of(dir.resolve("kept"), dir.resolve("alone")));
+            if (!html.isEmpty()) Page.write(Path.of(html), suites);
+            if (contexts != null && Files.exists(found)) Files.write(contexts, Files.readAllBytes(found), StandardOpenOption.APPEND);
+            log.accept("tests: " + suites.stream().mapToLong(x -> x.count("passed") + x.count("failed") + x.count("skipped")).sum() + " run, " + suites.stream().mapToLong(x -> x.failed().size()).sum() + " failed, " + suites.stream().mapToLong(x -> x.count("skipped")).sum() + " skipped");
+            return second == 3 ? code : code == 3 ? second : Math.max(code, second);
+        } finally {
+            if (other != null) {
+                if (!other.isDone()) apart.process.destroyForcibly();
+                try { other.get(); } catch (Exception e) { /* its run no longer counts */ }
+            }
+            JavaCompiler.deleteTree(dir);
+        }
+    }
+
+    /** The classes whose reports have a failure. */
+    private static Set<String> failed(Path reports) throws IOException {
+        Set<String> failed = new TreeSet<>();
+        try (var files = Files.list(reports)) {
+            for (Path f : (Iterable<Path>) files::iterator) {
+                String n = f.getFileName().toString();
+                if (n.startsWith("TEST-") && n.endsWith(".xml") && Files.readString(f).contains("<failure ")) failed.add(outermost(n.substring(5, n.length() - 4)));
+            }
+        }
+        return failed;
     }
 
     static String run(Request req, Consumer<String> log) throws Exception {
@@ -129,7 +273,10 @@ final class Tests {
         Path clock = home.resolve("tests").resolve(Hash.of(reports.toString()) + ".times");
         Map<String, Double> times = clock(clock);
         times.putAll(times(reports));
-        Covered cover = reach == null || covering.isEmpty() ? null : new Covered(reach, record.resolveSibling(record.getFileName() + ".cover"));
+        // With `--hot`, no coverage is taken: what one JVM gathers over several runs says nothing about the last one.
+        boolean wantsHot = !req.all("hot").isEmpty() && !whole && set.retries == 0 && set.every == 0 && set.forks == 1
+            && !req.all("option").contains("main\told") && !req.all("option").contains("main\tng");
+        Covered cover = wantsHot || reach == null || covering.isEmpty() ? null : new Covered(reach, record.resolveSibling(record.getFileName() + ".cover"));
         if (cover != null) {
             Set<String> kept = cover.kept(settled), others = new TreeSet<>(settled);
             others.removeAll(kept);
@@ -160,16 +307,30 @@ final class Tests {
         List<String> options = req.all("option").stream().filter(o -> !Settings.mine(o)).toList();
         boolean filtered = !req.all("filter").isEmpty() || options.stream().anyMatch(o -> o.startsWith("name\t"));
         List<List<String>> shares = set.every == 0 && (set.forks == 1 || !req.all("filter").isEmpty() || !covering.isEmpty() || watched(plan)) ? List.of(List.of()) : shares(req.all("root"), skip, times, set, req.all("filter"));
-        Spare first = take(plan, classpath, known);
-        if (first == null) first = start(plan, true);
-        Path list = first.list;
-        Path loaded = first.loaded;
-        Process p = first.process;
         long from = System.nanoTime();
-        int code;
+        Set<String> suspects = new TreeSet<>();
+        Integer kept = null;
+        if (wantsHot && !watched(plan) && !Host.locks(classpath)) {
+            kept = hot(req, plan, html, contexts, skip, options, log, suspects);
+            if (kept == null) {
+                // What it wrote does not count.
+                Affected.clear(reports, skip);
+                if (!html.isEmpty()) JavaCompiler.deleteTree(Path.of(html));
+                if (contexts != null) Files.write(contexts, new byte[0]);
+            }
+        }
+        boolean stayed = kept != null;
+        Spare first = stayed ? null : take(plan, classpath, known);
+        if (!stayed && first == null) first = start(plan, true);
+        Path list = stayed ? null : first.list;
+        Path loaded = stayed ? null : first.loaded;
+        Process p = stayed ? null : first.process;
+        int code = stayed ? kept : 0;
         // Tests may end their JVM with the code that says some failed.
         boolean[] counted = {false};
-        if (shares.size() == 1 && set.retries == 0) {
+        if (stayed) {
+            counted[0] = code == 1;
+        } else if (shares.size() == 1 && set.retries == 0) {
             Asked asked = cover == null ? null : () -> {
                 reach.learn(contexts);
                 Set<String> also = cover.missing(skip);
@@ -273,6 +434,12 @@ final class Tests {
             if (code == 0) Archives.later(list, first.plan.archive.to, plan.java, first.plan.archive.jars);
             else Host.delete(list, p);
         }
+        if (!suspects.isEmpty() && code == 0) {
+            // They pass alone: from now on they get a JVM of their own.
+            Path dirtyFile = home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + req.get("reports")) + ".dirty");
+            if (Files.exists(dirtyFile)) suspects.addAll(Files.readAllLines(dirtyFile));
+            write(dirtyFile, List.copyOf(suspects));
+        }
         if (code == 3 && (!filtered || set.lenient)) code = 0;
         double seconds = (System.nanoTime() - from) / 1e9;
         times.putAll(times(reports));
@@ -312,7 +479,7 @@ final class Tests {
             known.set(0, next);
             write(notes, known);
         }
-        if (Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
+        if ((!stayed || Files.exists(home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + req.get("reports")) + ".dirty"))) && Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
         if (code == 1 && set.ignore && counted[0]) {
             for (String l : List.of("", "There were failing tests. See the reports at: " + (html.isEmpty() ? reports : Path.of(html, "index.html")).toUri())) log.accept("say: " + l);
             return "ok";

@@ -12,7 +12,7 @@ abstract class Runner {
     private final Map<String, List<Page.Row>> suites = new TreeMap<>();
     private int failures;
     /** Tests may replace it. */
-    private final PrintStream out = System.out;
+    private final PrintStream out = OUT;
 
     Path contexts;
     /** With JaCoCo and `--affected`: the folder for what each test class covers. */
@@ -34,6 +34,20 @@ abstract class Runner {
     /** What tests print, by class: standard output, then errors. */
     private final Map<String, StringBuilder[]> printed = new HashMap<>();
     private volatile String current;
+
+    /** What `System.out` and `System.err` were, and what stands in for them: loggers keep hold of the first streams they see. */
+    private static final PrintStream OUT = System.out, ERR = System.err;
+    private static final OutputStream[] TARGETS = new OutputStream[2];
+    private static PrintStream[] proxies;
+    private static BufferedReader orders;
+
+    private static final class Switch extends OutputStream {
+        private final int kind;
+        Switch(int kind) { this.kind = kind; }
+        @Override public void write(int b) throws IOException { TARGETS[kind].write(b); }
+        @Override public void write(byte[] b, int from, int count) throws IOException { TARGETS[kind].write(b, from, count); }
+        @Override public void flush() throws IOException { TARGETS[kind].flush(); }
+    }
 
     /** Passes everything on, and keeps what the running class prints for its report. */
     private final class Tee extends OutputStream {
@@ -76,9 +90,15 @@ abstract class Runner {
     private Tee[] tees;
 
     private void listen() throws UnsupportedEncodingException {
-        tees = new Tee[] {new Tee(System.out, 0, logs("out")), new Tee(System.err, 1, logs("err"))};
-        System.setOut(new PrintStream(tees[0], true, java.nio.charset.Charset.defaultCharset().name()));
-        System.setErr(new PrintStream(tees[1], true, java.nio.charset.Charset.defaultCharset().name()));
+        tees = new Tee[] {new Tee(OUT, 0, logs("out")), new Tee(ERR, 1, logs("err"))};
+        TARGETS[0] = tees[0];
+        TARGETS[1] = tees[1];
+        if (proxies == null) {
+            String charset = java.nio.charset.Charset.defaultCharset().name();
+            proxies = new PrintStream[] {new PrintStream(new Switch(0), true, charset), new PrintStream(new Switch(1), true, charset)};
+        }
+        System.setOut(proxies[0]);
+        System.setErr(proxies[1]);
     }
 
     /** Shown even if every test passes. In one piece, as tests may run side by side. */
@@ -153,15 +173,21 @@ abstract class Runner {
 
     void serve(String[] args) throws Exception {
         String token = "";
-        prepare(Paths.get(args[0]));
+        boolean hot = false;
+        List<String> changed = new ArrayList<>();
+        if (orders == null) {
+            prepare(Paths.get(args[0]));
+            orders = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
+        }
         Path reports = null, html = null, part = null;
-        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
         for (String line; ; ) {
             // The worker is gone, or no longer needs this JVM.
-            if ((line = in.readLine()) == null) System.exit(0);
+            if ((line = orders.readLine()) == null) System.exit(0);
             if (line.equals("go")) break;
             String value = line.substring(line.indexOf('\t') + 1);
             switch (line.substring(0, line.indexOf('\t'))) {
+                case "hot": hot = true; break;
+                case "redefine": changed.add(value); break;
                 case "reports": reports = Paths.get(value); break;
                 case "html": html = Paths.get(value); break;
                 case "part": part = Paths.get(value); break;
@@ -183,6 +209,12 @@ abstract class Runner {
         // Gradle's `include` and `exclude`, which pick class files.
         if (options.containsKey("file\t+")) with = files(options.get("file\t+"));
         if (options.containsKey("file\t-")) without = files(options.get("file\t-"));
+        if (!changed.isEmpty()) try { Hot.redefine(changed); } catch (Throwable e) {
+            // A change of shape, say: only a new JVM can have it.
+            out.println(token + 2000);
+            out.flush();
+            System.exit(0);
+        }
         listen();
         // Gradle's name for the thread that runs tests, which is not the main one.
         java.util.concurrent.FutureTask<Boolean> work = new java.util.concurrent.FutureTask<>(this::run);
@@ -204,7 +236,7 @@ abstract class Runner {
         // The result is final here. Exit hooks can take long: Spring Boot stops each test's web server in turn, 2 s each.
         System.out.flush();
         if (!token.isEmpty()) { out.println(token + code); out.flush(); }
-        System.exit(code);
+        if (!hot) System.exit(code);
     }
 
     /** Whether what the tests covered shows that others have to run too, which the worker knows. If so, only these are left to run. */

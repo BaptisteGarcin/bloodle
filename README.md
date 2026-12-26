@@ -102,6 +102,17 @@ On Linux (GitHub, 4 cores, 16 GB), medians of five edits:
   jars stay in Gradle, as its script has bnd write them. Its 10,049 tests run in bloodle on Java 8 in seven JVMs, with the results
   they have in Gradle.
 
+`bloodle test --hot` goes further: the test JVM stays, with its Spring contexts, and takes the classes that changed. On
+spring-petclinic without Spring's test AOT and its concurrency test, one method body changed, `test` takes 0.6 s instead of 4.2 s,
+and 0.3 s instead of 2.3 s with `--affected`. It is not what Gradle does, so it has to be asked for:
+
+- Only changes within method bodies are taken. A new or removed file, a changed resource or jar, a change to the shape of a
+  class, to a constructor or a static initializer, or to a class with `@Bean`, `@PostConstruct` or a configuration start a new JVM.
+- What was computed when the context was set up stays, even if the method that computed it has changed.
+- A test that fails in a JVM that ran before is run again in a new one. If it passes there, its class gets a new JVM every time,
+  as tests that expect an empty database do.
+- No coverage is taken.
+
 ## What runs natively, and what goes to Gradle
 
 bloodle reads the whole build before running anything. If it meets something it does not fully understand, it says so on

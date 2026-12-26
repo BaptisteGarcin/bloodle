@@ -14,7 +14,8 @@ public final class TestMain extends Runner implements TestExecutionListener {
     private final Map<String, Long> started = new HashMap<>();
     private volatile TestPlan plan;
 
-    public static void main(String[] args) throws Exception { new TestMain().serve(args); }
+    /** Each round of orders gets a runner of its own. `serve` only comes back with `--hot`. */
+    public static void main(String[] args) throws Exception { for (;;) new TestMain().serve(args); }
 
     /** What to run, from the orders. */
     private LauncherDiscoveryRequest request() {
