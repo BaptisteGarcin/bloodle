@@ -174,9 +174,14 @@ pub struct Plan {
     boot_app_args: Vec<str> = [],
     /// `NAME=value`, over the caller's environment.
     test_env: Vec<str> = [],
+    /// For a script's own `jacoco` plugin: the agent's jar, where it writes, and the report.
+    coverage_agent: str = "",
+    coverage_data: str = "",
+    coverage: OwnCall = OwnCall {},
+    coverage_writes: Vec<str> = [],
 }
 
-const JOBS: [(str, Job); 28] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest)]
+const JOBS: [(str, Job); 29] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest), ("jacocoTestReport", Job.Coverage)]
 
 pub fn job_named(name: str) -> Option<Job> {
     for j in JOBS { if j.0 == name { return .Some(j.1) } }
@@ -190,7 +195,8 @@ fn job_name(job: Job) -> str {
 
 fn has_job(p: Plan, job: Job) -> bool {
     match job {
-        .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Coverage | .Lint | .LintReport | .Detekt => false,
+        .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Lint | .LintReport | .Detekt => false,
+        .Coverage => p.module.java && p.module.jacoco != "",
         .KotlinMain | .KotlinTest => p.module.kotlin != "",
         .Scripts | .DistZip | .DistTar | .Install | .Run => p.module.application,
         .MainName | .BootRun => p.module.boot != "",
@@ -225,7 +231,7 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
         .Assemble => [Job.BootJar, Job.Jar, Job.Scripts, Job.DistZip, Job.DistTar],
         .Check => [Job.Test],
         .Build => [Job.Assemble, Job.Check],
-        .Run => [Job.Classes],
+        .Run | .Coverage => [Job.Classes],
         _ => [],
     }
     for l in local { if add_job(mut tasks, plans, skip, module, l) is .Some(t) { add_unique(mut deps, t) } }
@@ -237,9 +243,15 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
         .Test => for m in p.test_runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Classes) is .Some(t) { add_unique(mut deps, t) } },
         .Run | .BootRun => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Classes) is .Some(t) { add_unique(mut deps, t) } },
         .DistZip | .DistTar | .Install | .BootJar => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Jar) is .Some(t) { add_unique(mut deps, t) } },
+        .Coverage => if p.module.jacoco_needs_test { if add_job(mut tasks, plans, skip, module, Job.Test) is .Some(t) { add_unique(mut deps, t) } },
         _ => {},
     }
-    tasks.push(Task { id, module, job, needs_tasks: deps })
+    let task = Task { id, module, job, needs_tasks: deps }
+    if job == Job.Coverage {
+        task.own = p.coverage.clone()
+        task.writes = p.coverage_writes.clone()
+    }
+    tasks.push(move task)
     .Some(tasks.len() - 1)
 }
 
@@ -459,6 +471,7 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
             if p.module.source_level > 0 && p.module.target_level > 0 && p.module.source_level != p.module.target_level { fail Unsupported { what: "different source and target levels" } }
             if p.module.kotlin != "" && p.module.jvm_target > 0 && p.module.jvm_target != p.level { fail Unsupported { what: "jvmTarget ${p.module.jvm_target} differs from Java ${p.level}" } }
             settings_from_module(mut p)
+            if p.module.jacoco != "" { coverage_setup(mut p, home, offline)? }
             p.released = p.module.released
             p.test_released = p.module.released
         }
@@ -470,6 +483,38 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
         }
     }
     plans
+}
+
+/// What Gradle's `jacoco` plugin sets up for `test` and `jacocoTestReport`, from the same artifacts.
+fn coverage_setup(mut p: Plan, home: str, offline: bool) needs { std.sys.Fs, std.sys.Process } fails { Unsupported, ResolveError, std.sys.IoError } {
+    let version = p.module.jacoco.clone()
+    if !version.starts_with("0.8.") { fail Unsupported { what: "JaCoCo $version" } }
+    let central = Repo { home: "$home/m2", urls: [CENTRAL.clone()], offline, level: 21, poms: Map.new() }
+    let agent = repo_path("org.jacoco", "org.jacoco.agent", version, "org.jacoco.agent-$version-runtime.jar")
+    fetch(mut central, [agent.clone()])?
+    let bytes = std.sys.Fs.read("$home/m2/$agent")?
+    // Named after what it holds, and out of the way of `clean`.
+    p.coverage_agent = "$home/agents/${std.enc.hex_32(std.crypto.sha256(bytes))}.jar"
+    if !std.sys.Fs.exists(p.coverage_agent)? {
+        std.sys.Fs.make_dir_all("$home/agents")?
+        std.sys.Fs.write_atomic(p.coverage_agent, bytes)?
+    }
+    p.coverage_data = "${p.build_dir}/jacoco/test.exec"
+    let out = "${p.build_dir}/reports/jacoco/test"
+    let sets: Vec<str> = ["name=${p.module.name}", "encoding=UTF-8", "exec=${p.coverage_data}"]
+    let folders: Vec<str> = []
+    for lang in ["java", "kotlin"] {
+        if lang == "kotlin" && p.module.kotlin == "" { continue }
+        sets.push("classes=${p.build_dir}/classes/$lang/main")
+        folders.push("${p.build_dir}/classes/$lang/main")
+    }
+    for d in if p.module.kotlin == "" { p.java_dirs.clone() } else { p.kotlin_dirs.clone() } { sets.push("source=$d"); folders.push(d.clone()) }
+    let writes: Vec<str> = []
+    if p.module.jacoco_html { sets.push("html=$out/html"); writes.push("$out/html") }
+    if p.module.jacoco_xml { sets.push("xml=$out/jacocoTestReport.xml"); writes.push("$out/jacocoTestReport.xml") }
+    if p.module.jacoco_csv { sets.push("csv=$out/jacocoTestReport.csv"); writes.push("$out/jacocoTestReport.csv") }
+    p.coverage = OwnCall { sets, tool: jars(mut central, [Root { group: "org.jacoco", name: "org.jacoco.ant", version, platform: false, exclude: [] }], true)?, files: [p.coverage_data.clone()], folders }
+    p.coverage_writes = writes
 }
 
 fn jdk_level(jdk: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Unsupported } {

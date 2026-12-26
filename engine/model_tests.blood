@@ -54,3 +54,17 @@ test "a test setting that is computed still goes to gradle" {
     let two = try load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.test { doFirst { println(\"x\") } }"))
     assert two.is_err()
 }
+
+test "the jacoco plugin is read without gradle" {
+    let script = "plugins { java\n jacoco }\njacoco { toolVersion = \"0.8.12\" }\ntasks.test { useJUnitPlatform()\n finalizedBy(tasks.jacocoTestReport) }\ntasks.jacocoTestReport { dependsOn(tasks.test)\n reports { xml.required = true\n csv { required = true }\n html.required.set(false) } }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.jacoco == "0.8.12" && m.jacoco_follows && m.jacoco_needs_test
+    assert m.jacoco_xml && m.jacoco_csv && !m.jacoco_html
+}
+
+test "coverage settings bloodle does not know go to gradle" {
+    let one = try load("/p", files("include(\"core\")", "", "plugins { java\n jacoco }\ntasks.jacocoTestReport { classDirectories.setFrom(\"x\") }"))
+    assert one.is_err()
+    let two = try load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.test { finalizedBy(tasks.jacocoTestReport) }"))
+    assert two.is_err()
+}
