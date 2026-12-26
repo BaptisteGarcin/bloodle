@@ -271,7 +271,7 @@ final class Tests {
         if (list != null) {
             // The plan of the JVM that wrote the list: a spare's is the one it was started with.
             if (code == 0) Archives.later(list, first.plan.archive.to, plan.java, first.plan.archive.jars);
-            else Files.deleteIfExists(list);
+            else Host.delete(list, p);
         }
         if (code == 3 && (!filtered || set.lenient)) code = 0;
         double seconds = (System.nanoTime() - from) / 1e9;
