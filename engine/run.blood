@@ -195,7 +195,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     }
     let sources = kotlin.clone()
     for j in java { sources.push(j.clone()) }
-    let key = "kotlin ${p.module.kotlin} ${std.text.join(args, " ")}${if o.kc != "" { " kc ${o.kc}" } else { "" }}${set_mark(p)}"
+    let key = "kotlin ${p.module.kotlin} ${std.text.join(args, " ")}${if o.kc != "" { " kc ${o.kc}" } else { "" }}${woven(t)}${set_mark(p)}"
     if take_back(p, home, "kotlin", set, key, cp.hash, sources, o)? { return .Done(.Kept) }
     let prep = prepare(p, "kotlin-$set", key, cp.hash, sources, o)?
     if prep.fresh { return .Done(.UpToDate) }
@@ -238,6 +238,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     r.add("cache", cache)
     r.add("root", root)
     r.add("full", if full { "true" } else { "false" })
+    weave(mut r, p, t, cp.entries)
     if !for_test { r.add("input", dest); r.add("to", abi_file(p, "kotlin")) }
     std.sys.Fs.make_dir_all(dest)?
     out = r.text.clone()
@@ -269,7 +270,9 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, o: Op
     let args: Vec<str> = ["-g", "-encoding", "UTF-8"]
     for a in java_version(p, for_test)? { args.push(a.clone()) }
     for a in if for_test { p.java_test_args.clone() } else { p.java_args.clone() } { args.push(a.clone()) }
-    let key = "java ${std.text.join(args, " ")} ${processors_key(plans, processors)?}${set_mark(p)}"
+    // What Kotlin reads of a Java module is in another form than what Java does.
+    let form = if !for_test && p.module.kotlin == "" && p.compiler.len() > 0 { " for Kotlin" } else { "" }
+    let key = "java ${std.text.join(args, " ")} ${processors_key(plans, processors)?}${woven(t)}${form}${set_mark(p)}"
     let seen = digest("${cp.hash} $own")
     if take_back(p, home, "java", set, key, seen, java, o)? { return .Done(.Kept) }
     let prep = prepare(p, "java-$set", key, seen, java, o)?
@@ -287,6 +290,7 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, o: Op
     r.add_all("processor", processors)
     r.add("generated", "${p.build_dir}/generated/sources/annotationProcessor/java/$set")
     r.add("out", dest)
+    weave(mut r, p, t, cp.entries)
     r.add("state", "${p.build_dir}/bloodle/java-$set.classes")
     r.add("full", if full { "true" } else { "false" })
     let outputs: Vec<str> = [dest.clone()]
@@ -300,6 +304,15 @@ fn start_java(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, o: Op
     if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
     out = r.text.clone()
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs })
+}
+
+fn woven(t: Task) -> str { if t.weave.len() == 0 { "" } else { " weave ${std.text.join(t.weave, " ")}" } }
+
+fn weave(mut r: Request, p: Plan, t: Task, classpath: Vec<str>) {
+    if t.weave.len() == 0 { return }
+    r.add_all("weave", t.weave)
+    r.add_all("weaveclasspath", classpath)
+    r.add("weavejdk", p.jdk)
 }
 
 /// The version one task compiles for, where the build says so for each.

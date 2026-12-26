@@ -152,10 +152,81 @@ class Export {
                 need(!by || !t.project.sourceSets.main.resources.srcDirs.any { new File(it, 'META-INF/additional-spring-configuration-metadata.json').exists() }, 'additional configuration metadata')
                 return
             }
+            // Says something at a level Gradle doesn't show unless asked to.
+            if (t instanceof JavaCompile && a.hasProperty('closure') && only(t, a.closure)) return
+            // AspectJ's weaving, which bloodle does itself.
+            if (from?.startsWith('io.freefair.gradle.plugins.aspectj.AjcAction') && (t instanceof JavaCompile || t.class.name.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile'))) return
             // It has javac started in a JVM of its own, with the openings that bloodle's always has.
             if (from?.startsWith('net.ltgt.gradle.errorprone.ErrorPronePlugin$') && shown.toString().contains('Configure forking for errorprone')) return
             throw new Custom("extra action ${shown} ${from}")
         }
+    }
+
+    /** The first source line of a closure of a script, from its class file: 0 if that can't be told. */
+    static int line(Closure c) {
+        def path = c.class.name.replace('.', '/') + '.class', bytes = c.class.classLoader.getResourceAsStream(path)?.withCloseable { it.bytes }
+        def at = c.class.protectionDomain.codeSource?.location
+        // Gradle's loader of scripts gives no resources.
+        if (bytes == null && at?.protocol == 'file') {
+            def from = new File(at.toURI())
+            if (from.isDirectory()) { def f = new File(from, path); if (f.isFile()) bytes = f.bytes }
+            else if (from.isFile()) new java.util.zip.ZipFile(from).withCloseable { z -> def e = z.getEntry(path); if (e) bytes = z.getInputStream(e).bytes }
+        }
+        if (bytes == null) return 0
+        def d = new DataInputStream(new ByteArrayInputStream(bytes))
+        d.readInt(); d.readInt()
+        def names = [:], count = d.readUnsignedShort()
+        for (int i = 1; i < count; i++) {
+            int tag = d.readUnsignedByte()
+            if (tag == 1) names[i] = d.readUTF()
+            else if (tag == 5 || tag == 6) { d.readLong(); i++ }
+            else d.skipBytes(tag in [7, 8, 16, 19, 20] ? 2 : tag == 15 ? 3 : 4)
+        }
+        d.skipBytes(6)
+        d.skipBytes(2 * d.readUnsignedShort())
+        def lines = []
+        def attributes
+        attributes = { DataInputStream from, Closure each ->
+            from.readUnsignedShort().times {
+                def name = names[from.readUnsignedShort()], body = new byte[from.readInt()]
+                from.readFully(body)
+                each(name, new DataInputStream(new ByteArrayInputStream(body)))
+            }
+        }
+        d.readUnsignedShort().times { d.skipBytes(6); attributes(d, { n, x -> }) }
+        d.readUnsignedShort().times {
+            d.readUnsignedShort()
+            def method = names[d.readUnsignedShort()]
+            d.readUnsignedShort()
+            attributes(d, { n, code ->
+                if (n != 'Code' || !method.startsWith('doCall')) return
+                code.readInt(); code.skipBytes(code.readInt()); code.skipBytes(8 * code.readUnsignedShort())
+                attributes(code, { m, table -> if (m == 'LineNumberTable') table.readUnsignedShort().times { table.readUnsignedShort(); lines << table.readUnsignedShort() } })
+            })
+        }
+        lines ? lines.min() : 0
+    }
+
+    /** Whether a `doLast` of a build script only logs what nobody sees: names and what they hold, no calls but `get()`. */
+    static boolean only(Task t, Closure c) {
+        if (!(c.class.name ==~ /build_[a-z0-9]{20,}(\$.*)?/)) return false
+        int at = line(c)
+        if (at == 0) return false
+        def value = /[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\.get\(\))*/
+        def said = /"(?:[^"\\$]|\$(?:\{$value\}|$value))*"|'[^'\\]*'/
+        def statement = /logger\.(?:info|debug)\s*\(?\s*(?:$said)(?:\s*\+\s*(?:$said|$value))*\s*\)?;?/
+        def seen = []
+        for (def p = t.project; p != null; p = p.parent) {
+            if (!p.buildFile.name.endsWith('.gradle') || !p.buildFile.isFile()) continue
+            def lines = p.buildFile.readLines()
+            if (at > lines.size()) continue
+            int from = lines.take(at).join('\n').lastIndexOf('doLast')
+            if (from < 0) continue
+            def body = blocks(lines.join('\n').substring(from), 'doLast')
+            if (!body) return false
+            seen << body[0].replaceFirst(/^\s*\w+\s*->/, '').readLines().collect { it.trim() }.findAll { it && !it.startsWith('//') }.every { it ==~ statement }
+        }
+        !seen.empty && seen.every()
     }
 
     /** A test task's own listeners, which Gradle keeps to itself: null if there are none. */
@@ -485,6 +556,28 @@ class Export {
         sources(t, extra, from)
     }
 
+    /** What the Freefair plugin has AspectJ do after a compile: its jars, then what to tell it. */
+    static List<String> weave(Task t) {
+        def ajc = actions(t).findResult { a -> a.hasProperty('action') && a.action?.class?.name?.startsWith('io.freefair.gradle.plugins.aspectj.AjcAction') ? a.action : null }
+        if (ajc == null || !ajc.enabled.getOrElse(true)) return []
+        // Private, and the object is of a class Gradle derived from the plugin's.
+        def of = ajc.class
+        while (of != null && !of.declaredMethods.any { it.name == 'shouldSkipAjc' }) of = of.superclass
+        need(of != null, 'this version of the AspectJ plugin')
+        def skip = of.getDeclaredMethod('shouldSkipAjc', Task)
+        skip.accessible = true
+        if (skip.invoke(ajc, t)) return []
+        def o = ajc.options
+        need(!o.aspectpath.files && !o.inpath.files && (ajc.additionalInpath.files - t.destinationDirectory.get().asFile).empty && !o.sourceroots.files && !o.bootclasspath.files && !o.extdirs.files
+            && !o.outjar.present && !o.xmlConfigured.present && !o.outxmlfile.present && !o.outxml.getOrElse(false) && !o.crossrefs.getOrElse(false) && !o.verbose.getOrElse(false)
+            && !o.compilerArgumentProviders, 'AspectJ options')
+        def java = t instanceof JavaCompile
+        def target = java ? t.targetCompatibility : t.compilerOptions.jvmTarget.get().target
+        def args = ['-source', (java ? t.sourceCompatibility : target).toString(), '-target', target.toString()]
+        if (o.encoding.orNull) args += ['-encoding', o.encoding.get()]
+        [ajc.classpath.files.collect { it.path }.join(File.pathSeparator)] + args + o.compilerArgs.collect { it.toString() }
+    }
+
     Map javac(Project p, Task t, String set) {
         def o = t.options, ss = p.sourceSets[set]
         need(t.destinationDirectory.get().asFile == new File(p.layout.buildDirectory.get().asFile, "classes/java/$set"), 'output folder')
@@ -502,7 +595,7 @@ class Export {
             need(t.modularity.inferModulePath.get(), 'module-info.java')
             if (o.javaModuleVersion.present) args += ['--module-version', o.javaModuleVersion.get()]
         }
-        [level: level, released: o.release.present, boot: (o.bootstrapClasspath?.files ?: []).collect { it.path }, args: args, java_dirs: dirs(from), jdk: compiled(t),
+        [level: level, weave: weave(t), released: o.release.present, boot: (o.bootstrapClasspath?.files ?: []).collect { it.path }, args: args, java_dirs: dirs(from), jdk: compiled(t),
          processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, home(p, set), set, true)
     }
 
@@ -594,7 +687,7 @@ class Export {
         t.pluginOptions.get().each { cfg -> cfg.allOptions().each { id, list -> list.each { options << "plugin:$id:${it.key}=${it.value}".toString() } } }
         // Classes whose `internal` declarations this set may use.
         def friends = t.friendPaths.files.collect { outputs[it] }.findAll { it && it != home(p, set) && !(set == 'test' && it == p.path + '#test') }.unique()
-        [level: JavaVersion.toVersion(c.jvmTarget.get().target).majorVersion as int, args: args, module: c.moduleName.get(), plugins: plugins.findAll { !it.contains('kotlin-scripting') }, options: options, friends: friends,
+        [level: JavaVersion.toVersion(c.jvmTarget.get().target).majorVersion as int, weave: weave(t), args: args, module: c.moduleName.get(), plugins: plugins.findAll { !it.contains('kotlin-scripting') }, options: options, friends: friends,
          call: parts ? parts.call : [], jdk: parts ? parts.jdk : '',
          kotlin_dirs: dirs(parts ? parts.dirs : ((p.kotlin.sourceSets[set].kotlin.srcDirs as List) + made(p, set)).unique())] + split(t.libraries.files, home(p, set), set, true)
     }

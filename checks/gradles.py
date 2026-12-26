@@ -112,6 +112,32 @@ def named():
     step,end=project('8.14.3',NAMED,os.environ['JAVA_HOME'],'n')
     step('a name and nested classes',native=False); step('one line',('src/main/java/p/A.java','return 0;','return 1;'))
     return end()
+# AspectJ weaves what was just compiled, Java and Kotlin alike.
+def aspect(n,of,by): return 'package p;\nimport org.aspectj.lang.ProceedingJoinPoint;\nimport org.aspectj.lang.annotation.*;\n@Aspect public class %s { @Around("execution(* p.%s(..))") public Object a(ProceedingJoinPoint j) throws Throwable { return (int) j.proceed() + %d; } }\n'%(n,of,by)
+ASPECTS={'settings.gradle':"rootProject.name = 'forks'\n",'data.db':'','build.gradle':"plugins { id 'org.jetbrains.kotlin.jvm' version '2.1.21'; id 'io.freefair.aspectj.post-compile-weaving' version '8.14' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ntasks.withType(JavaCompile).configureEach { compileJava { doLast { task -> logger.info(\"Compiled with \" + task.javaCompiler.get().metadata.installationPath) } } }\ndependencies { implementation 'org.aspectj:aspectjrt:1.9.24'; testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }\ntest { useJUnitPlatform() }\n",
+'src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','src/main/java/p/Ten.java':aspect('Ten','A.n',10),
+'src/test/java/p/Helper.java':'package p;\npublic class Helper { public static int h() { return 1; } }\n','src/test/java/p/Hundred.java':aspect('Hundred','Helper.h',100),
+'src/test/kotlin/p/K.kt':'package p\nfun k() = 5\n',
+'src/test/java/p/ATest.java':'package p;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass ATest { @org.junit.jupiter.api.Test void woven() { assertEquals(10, A.n()); assertEquals(101, Helper.h()); assertEquals(5, KKt.k()); } }\n'}
+def aspects():
+    step,end=project('8.14.3',ASPECTS,os.environ['JAVA_HOME'],'a')
+    T='src/test/java/p/ATest.java'
+    step('woven by AspectJ',native=False); step('nothing'); step('the class advised',('src/main/java/p/A.java','return 0;','return 1;'),(T,'(10, A.n())','(11, A.n())'))
+    step('the aspect',('src/main/java/p/Ten.java','+ 10;','+ 20;'),(T,'(11, A.n())','(21, A.n())'))
+    step('a test class advised',('src/test/java/p/Helper.java','return 1;','return 2;'),(T,'(101,','(102,'))
+    return end()
+# Kotlin over a module that has none: the Kotlin compiler has to be told what changed there in its own words.
+MIXED={'settings.gradle':"rootProject.name = 'forks'\ninclude 'base'\n",'data.db':'','build.gradle':"plugins { id 'org.jetbrains.kotlin.jvm' version '2.1.21' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ndependencies { implementation project(':base'); testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }\ntest { useJUnitPlatform() }\n",
+'base/build.gradle':"plugins { id 'java-library' }\n",'base/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n',
+'src/main/kotlin/p/K.kt':'package p\nfun k() = A.n() + 5\n',
+'src/test/kotlin/p/KTest.kt':'package p\nclass KTest { @org.junit.jupiter.api.Test fun five() { org.junit.jupiter.api.Assertions.assertEquals(5, k()) } }\n'}
+def mixed():
+    step,end=project('8.14.3',MIXED,os.environ['JAVA_HOME'],'k')
+    T='src/test/kotlin/p/KTest.kt'
+    step('Kotlin over Java',native=False); step('nothing'); step('Kotlin changes',('src/main/kotlin/p/K.kt','+ 5','+ 6'),(T,'(5,','(6,'))
+    step('Java below changes',('base/src/main/java/p/A.java','return 0;','return 1;'),(T,'(6,','(7,'))
+    step('and Kotlin again',('src/main/kotlin/p/K.kt','+ 6','+ 7'),(T,'(7,','(8,'))
+    return end()
 def module():
     step,end=project('8.14.3',MODULE,os.environ['JAVA_HOME'],'m')
     step('tests that are a module',native=False); step('nothing'); step('a body',('src/main/java/p/A.java','return 0;','return 0 + 0;'))
@@ -127,6 +153,8 @@ def main():
     if not asked or 'odd' in asked: good=odd() and good
     if not asked or 'forks' in asked: good=forks() and good
     if not asked or 'module' in asked: good=module() and good
+    if not asked or 'mixed' in asked: good=mixed() and good
+    if not asked or 'aspects' in asked: good=aspects() and good
     if not asked or 'named' in asked: good=named() and good
     return good
 def seven():

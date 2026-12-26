@@ -148,6 +148,8 @@ on changes, and at least once a day.
   fewer when there is little to run. When some fail and pass in a JVM of their own, they depended on which others shared it: Gradle runs the task again.
   Coverage and `--tests` keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
   Develocity's test distribution and test selection stay with Gradle.
+- Tests that are a Java module (`module-info.java` among them) run as one. AspectJ's post-compile weaving, as the Freefair plugin sets it up, is
+  done after each compile; with aspects from another module (`aspect`, `inpath`) the build stays in Gradle.
 - JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit and its categories.
 - TestNG 6.9 to 7.x runs in bloodle, with groups, listeners and what to do when a set-up fails. Its suite files, threads and own reports stay with Gradle.
 - With the test-retry plugin, or Develocity's, bloodle tries JUnit Jupiter tests that failed again, in a new JVM, and every try is in the reports.

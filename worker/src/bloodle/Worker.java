@@ -182,7 +182,7 @@ public final class Worker {
             case "ping", "stop" -> "ok";
             case "javac" -> {
                 JavaCompiler compiled = new JavaCompiler(req, log);
-                yield compiled.run() ? snapshot(req, log, compiled) : "failed";
+                yield compiled.run() && Weave.run(req, log) ? snapshot(req, log, compiled) : "failed";
             }
             case "kotlinc" -> kotlinc(req, log);
             case "snapshot" -> snapshot(req, log);
@@ -253,8 +253,8 @@ public final class Worker {
 
     private static String kotlinc(Request req, Consumer<String> log) throws IOException {
         String why = Kc.compile(req, log);
-        if (why == null) return kcSnapshot(req);
-        if (!kotlin(req, log, "kotlinc").equals("ok")) return "failed";
+        if (why == null) return Weave.run(req, log) ? kcSnapshot(req) : "failed";
+        if (!kotlin(req, log, "kotlinc").equals("ok") || !Weave.run(req, log)) return "failed";
         if (!why.isEmpty()) log.accept("w: kc left this to the official compiler: " + why);
         return snapshot(req, log);
     }

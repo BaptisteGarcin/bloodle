@@ -39,6 +39,8 @@ struct ModelData {
     processors: Vec<str> = [],
     modules: Vec<str> = [],
     jars: Vec<str> = [],
+    /// AspectJ's jars, then what to tell it: it weaves the classes right after they are compiled.
+    weave: Vec<str> = [],
     @std.Json(rename: "module") module_name: str = "",
     plugins: Vec<str> = [],
     options: Vec<str> = [],
@@ -306,6 +308,7 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
             _ => {},
         }
         let made = Task { id: t.id.clone(), module: at, job }
+        made.weave = t.data.weave.clone()
         for a in t.after { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.needs_tasks.push(i) } } }
         for a in t.closes { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.closes.push(i) } } }
         for a in t.keeps { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.keeps.push(i) } } }
@@ -326,6 +329,13 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
     for i in 0..tasks.len() {
         if tasks[i].job != Job.Clean { continue }
         for k in i + 1..tasks.len() { add_unique(mut tasks[k].needs_tasks, i) }
+    }
+    // A module with no Kotlin of its own that Kotlin compiles against still has to say what it holds as Kotlin reads it.
+    for k in 0..plans.len() {
+        if plans[k].module.kotlin == "" { continue }
+        let used = plans[k].compile_modules.clone()
+        for x in plans[k].test_compile_modules.clone() { used.push(x) }
+        for u in used { if plans[u].compiler.len() == 0 { plans[u].compiler = plans[k].compiler.clone() } }
     }
     for p in mut plans {
         if p.jdk == "" { p.jdk = p.test_jdk.clone() }

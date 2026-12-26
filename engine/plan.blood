@@ -68,6 +68,8 @@ pub struct Task {
     steady: bool = false,
     /// Files those read.
     first_reads: Vec<str> = [],
+    /// For a compile task that weaves: see `ModelData.weave`.
+    weave: Vec<str> = [],
 }
 
 /// One test run: its JVM, classpath and JUnit options.
