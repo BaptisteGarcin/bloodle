@@ -19,12 +19,12 @@ test { useJUnitPlatform(); afterTest { d, r -> println "one $d.name $r.resultTyp
 NINE={'settings.gradle':"rootProject.name = 'g9'\n",'data.db':'','build.gradle':"plugins { id 'java' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ndependencies { testImplementation 'junit:junit:4.13.2' }\n",
 'src/main/java/p/A.java':'package p;\npublic class A { static int n() { return 0; } }\n','src/test/java/p/ATest.java':'package p;\npublic class ATest { @org.junit.Test public void named() { org.junit.Assert.assertTrue(A.n() >= 0); } @org.junit.Ignore @org.junit.Test public void off() { } }\n'}
 # A jar another task makes in place of the usual one, and one that nothing makes.
-JARS={'settings.gradle':"rootProject.name = 'jars'\ninclude 'fat', 'none', 'app'\n",'data.db':'','build.gradle':"for (x in [1]) { }\nsubprojects { apply plugin: 'java-library'; repositories { mavenCentral() } }\n",
+JARS={'settings.gradle':"rootProject.name = 'jars'\ninclude 'fat', 'none', 'extra', 'app'\n",'data.db':'','build.gradle':"for (x in [1]) { }\nsubprojects { apply plugin: 'java-library'; repositories { mavenCentral() } }\n",
 'fat/build.gradle':"jar { enabled = false }\ntasks.register('whole', Jar) { archiveFileName = jar.archiveFileName; from sourceSets.main.output; from 'more' }\nconfigurations.runtimeElements.outgoing { artifacts.clear(); variants.clear(); artifact(tasks.whole) }\n",
-'fat/more/more.txt':'more','fat/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','none/build.gradle':'jar { enabled = false }\n','none/src/main/java/p/B.java':'package p;\npublic class B { }\n',
-'app/build.gradle':"test.testLogging.showStandardStreams = true\ndependencies { implementation project(':fat'); implementation project(':none'); testImplementation 'junit:junit:4.13.2' }\n",
+'fat/more/more.txt':'more','fat/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','extra/build.gradle':"jar { from('versions') { exclude '*.md' } }\n",'extra/versions/v.txt':'v1','extra/src/main/java/p/E.java':'package p;\npublic class E { public static int e() { return 1; } }\n','none/build.gradle':'jar { enabled = false }\n','none/src/main/java/p/B.java':'package p;\npublic class B { }\n',
+'app/build.gradle':"test.testLogging.showStandardStreams = true\ndependencies { implementation project(':fat'); implementation project(':none'); implementation project(':extra'); testImplementation 'junit:junit:4.13.2' }\n",
 'app/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return A.n(); } static B b; }\n',
-'app/src/test/java/p/CTest.java':'package p;\nimport org.junit.*;\npublic class CTest { @Test public void whole() { System.out.println("one " + new java.util.Scanner(getClass().getResourceAsStream("/more.txt")).nextLine() + C.n()); }\n  @Test(expected = ClassNotFoundException.class) public void none() throws Exception { Class.forName("p.B"); } }\n'}
+'app/src/test/java/p/CTest.java':'package p;\nimport org.junit.*;\npublic class CTest { @Test public void whole() { System.out.println("one " + new java.util.Scanner(getClass().getResourceAsStream("/more.txt")).nextLine() + C.n() + new java.util.Scanner(getClass().getResourceAsStream("/v.txt")).nextLine() + E.e()); }\n  @Test(expected = ClassNotFoundException.class) public void none() throws Exception { Class.forName("p.B"); } }\n'}
 # Groovy next to Java and Kotlin: only Gradle compiles it, whoever uses it.
 GROOVY={'settings.gradle':"rootProject.name = 'groovy'\ninclude 'lib', 'app', 'kt'\n",'data.db':'','build.gradle':"""plugins { id 'org.jetbrains.kotlin.jvm' version '2.1.20' apply false }
 subprojects { apply plugin: 'java-library'; apply plugin: 'groovy'; repositories { mavenCentral() }
@@ -78,6 +78,7 @@ def nine():
 def jars():
     step,end=project('8.14.3',JARS,os.environ['JAVA_HOME'],'j')
     step('jars of their own',native=False); step('one line behind them',('fat/'+A,'return 0;','return 1;')); step('what else the jar holds',('fat/more/more.txt','more','still more'))
+    step('a jar with more than classes',('extra/versions/v.txt','v1','v2'),('extra/src/main/java/p/E.java','1;','2;'))
     # Only the compiler can tell: the test classes hold the constant itself.
     step('a constant behind them',('fat/'+A,'static int n() {','static final int K = 5; public static int n() {'),('app/src/main/java/p/C.java','return A.n();','return A.K;')); step('its value',('fat/'+A,'K = 5','K = 6'))
     return end()

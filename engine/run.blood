@@ -136,7 +136,7 @@ fn compile_classpath(plans: Vec<Plan>, me: u64, for_test: bool) -> Classpath nee
         for a in main_abis(plans[m]) { abis.push(a.clone()) }
     }
     let jars = if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() }
-    for j in jars { entries.push(j.clone()) }
+    for j in jars { if is_there(j)? { entries.push(j.clone()) } }
     let marks: Vec<str> = []
     for j in jars { marks.push(mark_entry(j)?) }
     let hash = digest("${hash_files(abis)?}\n${std.text.join(marks, "\n")}")
@@ -145,6 +145,9 @@ fn compile_classpath(plans: Vec<Plan>, me: u64, for_test: bool) -> Classpath nee
 
 /// Gradle's cache names a jar after what it holds, so that path never means anything else.
 fn is_settled(entry: str) -> bool { entry.ends_with(".jar") && entry.contains("/files-2.1/") }
+
+/// A folder for classes is only there if there were some. A jar has to be.
+fn is_there(entry: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { entry.ends_with(".jar") || std.sys.Fs.exists(entry)? }
 
 /// Names a classpath entry from outside the modules together with its state: another task may make the jar or write classes to the folder, and jars kept with the sources get replaced.
 fn mark_entry(entry: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -215,7 +218,7 @@ fn start_kotlin(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, roo
     r.add("option", std.text.join(cp.entries, path_separator()))
     r.add_all("snapshot", cp.abis)
     let jars = if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() }
-    for j in jars { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)?) }
+    for j in jars { if is_there(j)? { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)?) } }
     r.add("out", dest)
     r.add("cache", cache)
     r.add("root", root)
@@ -393,7 +396,7 @@ fn start_stubs(mut out: str, plans: Vec<Plan>, id: u64, t: Task, home: str, root
     r.add("option", "-classpath")
     r.add("option", std.text.join(cp.entries, path_separator()))
     r.add_all("snapshot", cp.abis)
-    for j in if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() } { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)?) }
+    for j in if for_test { p.test_compile_jars.clone() } else { p.compile_jars.clone() } { if is_there(j)? { r.add("snapshot", jar_snapshot(home, p.module.kotlin, j)?) } }
     r.add("out", dest)
     r.add("out", t.ksp.classes)
     r.add("cache", cache)
@@ -1449,7 +1452,7 @@ fn say(o: Options, line: str) needs { std.sys.Stdio } fails { std.sys.IoError } 
 fn missing_snapshots(p: Plan, job: Job, home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
     for j in if job == Job.KotlinTest || job == Job.KaptTestStubs { p.test_compile_jars.clone() } else { p.compile_jars.clone() } {
-        if !std.sys.Fs.exists(jar_snapshot(home, p.module.kotlin, j)?)? { out.push(j.clone()) }
+        if is_there(j)? && !std.sys.Fs.exists(jar_snapshot(home, p.module.kotlin, j)?)? { out.push(j.clone()) }
     }
     out
 }

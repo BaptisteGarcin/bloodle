@@ -992,7 +992,9 @@ class Export {
             def before = foreign.size()
             wanted.clear()
             told = graph.collect { describe(it) }
-            if (!shared.addAll(wanted) && foreign.size() == before) break
+            // A jar that stays in Gradle may hold more than its module's classes: whoever uses it gets the jar.
+            def kept = [graph, told].transpose().findAll { t, e -> t instanceof Jar && e.kind == 'other' && outputs.remove(t.archiveFile.get().asFile) }
+            if (!shared.addAll(wanted) && foreign.size() == before && !kept) break
             need(left > 0, 'source sets')
         }
         def tasks = [graph, told].transpose().collect { t, e ->
