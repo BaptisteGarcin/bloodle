@@ -49,10 +49,10 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
         }
         // `-xtest`, `-p../other`
         if a.len() > 2 && (a.starts_with("-x") || a.starts_with("-p")) && !a.starts_with("--") { value = a[2..].clone(); a = a[0..2].clone() }
-        for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console", "--warning-mode", "--max-workers", "--priority", "--configuration-cache-problems"] {
+        for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console", "--warning-mode", "--max-workers", "--test-forks", "--priority", "--configuration-cache-problems"] {
             if a.starts_with("$flag=") { value = a[flag.len() + 1..].clone(); a = flag.clone() }
         }
-        let takes = a == "--tests" || a == "--args" || a == "-p" || a == "--project-dir" || a == "-x" || a == "--exclude-task" || a == "--console" || a == "--warning-mode" || a == "--max-workers" || a == "--priority" || a == "--configuration-cache-problems"
+        let takes = a == "--tests" || a == "--args" || a == "-p" || a == "--project-dir" || a == "-x" || a == "--exclude-task" || a == "--console" || a == "--warning-mode" || a == "--max-workers" || a == "--test-forks" || a == "--priority" || a == "--configuration-cache-problems"
         if takes && value == "" {
             if i >= args.len() { fail Unsupported { what: "$a without a value" } }
             value = args[i].clone()
@@ -63,6 +63,7 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             "--args" => c.options.run_args = words(value),
             "-p" | "--project-dir" => c.dir = value,
             "-x" | "--exclude-task" => c.skip.push(value),
+            "--test-forks" => c.options.forks = std.num.parse_u64(value.clone()) ?? 0,
             "--parallel" => c.parallel = "true",
             "--no-parallel" => c.parallel = "false",
             "--console" | "--daemon" | "--no-daemon" | "--build-cache" | "--no-build-cache" | "--configuration-cache" | "--no-configuration-cache" | "-s" | "--stacktrace" | "-S" | "--full-stacktrace" | "--no-watch-fs" | "--watch-fs" | "--priority" | "--configuration-cache-problems" | "--no-scan" | "--configure-on-demand" | "--no-configure-on-demand" | "--problems-report" | "--no-problems-report" | "-w" | "--warn" => {},
@@ -300,7 +301,7 @@ fn is_parallel(c: Cli, root: str, gradle_home: str) -> bool needs { std.sys.Fs }
     false
 }
 
-/// Gradle does not know `--affected`: it runs every test.
+/// Gradle does not know `--affected` or `--test-forks`: it runs every test, as the build says.
 fn to_gradle(given: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !allowed {
         std.sys.Stdio.eprintln("bloodle: not supported: $why")
@@ -308,7 +309,12 @@ fn to_gradle(given: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { 
     }
     std.sys.Stdio.eprintln("bloodle: using Gradle ($why)")
     let args: Vec<str> = []
-    for a in given { if a != "--affected" { args.push(a.clone()) } }
+    let forks = false
+    for a in given {
+        if a == "--test-forks" { forks = true; continue }
+        if forks { forks = false; continue }
+        if a != "--affected" && !a.starts_with("--test-forks=") { args.push(a.clone()) }
+    }
     wait_for_closing(bloodle_home())?
     foreground(gradle_command(root, args)?, [], "", "")?
 }

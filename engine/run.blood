@@ -15,6 +15,8 @@ pub struct Options {
     quiet: bool = false,
     keep_going: bool = false,
     filters: Vec<str> = [],
+    /// `--test-forks`: how many JVMs each test task's classes are shared between, whatever the build says. 0: as it says.
+    forks: u64 = 0,
     /// `--affected`: only the test classes that what changed can reach.
     affected: bool = false,
     /// Something in this build may read what the tests covered.
@@ -685,6 +687,8 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     for d in c.roots { if std.sys.Fs.exists(d)? { r.add("root", d) } }
     r.add_all("filter", o.filters)
     r.add_all("option", c.options)
+    // Later ones win.
+    if o.forks > 0 { r.add("option", "forks\t${o.forks}") }
     r.add_all("extra", c.extra)
     // A filter runs parts of classes.
     let covered = false

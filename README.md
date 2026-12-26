@@ -252,7 +252,8 @@ compiler has to warm up; the worker then stays for 3 hours.
 
 ## Extra options
 
-`--affected` (above) · `--no-fallback` · `--classpaths` prints each module's resolved jars.
+`--affected` (above) · `--test-forks=N` (test classes on N JVMs at once, though the build asks for one; those that fail
+only because of which others shared their JVM send the task to Gradle) · `--no-fallback` · `--classpaths` prints each module's resolved jars.
 
 State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 3 idle hours.
 
