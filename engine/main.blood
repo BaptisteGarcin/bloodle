@@ -220,20 +220,23 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
     if c.tasks.len() == 0 { fail Unsupported { what: "no task named" } }
     for s in c.skip {
         let parts = s.split(":")
-        if job_named(parts[parts.len() - 1]).is_none() { fail Unsupported { what: "-x $s" } }
+        let known = false
+        for x in plans { if job_in(x, parts[parts.len() - 1].clone()).is_some() { known = true } }
+        if !known { fail Unsupported { what: "-x $s" } }
     }
     for name in c.tasks {
         let parts = name.split(":")
         let leaf = parts[parts.len() - 1].clone()
-        let .Some(job) = job_named(leaf) else { fail Unsupported { what: "task $name" } }
         let hits: u64 = 0
         for i in 0..plans.len() {
-            let m = b.modules[i]
+            let m = plans[i].module
             let wanted = if name.contains(":") {
                 let path = if name.starts_with(":") { name[0..name.len() - leaf.len() - 1].clone() } else { ":${name[0..name.len() - leaf.len() - 1]}" }
                 m.path == path || (path == "" && m.path == ":")
             } else { m.dir == dir || m.dir.starts_with("$dir/") }
-            if !wanted || !has_job(plans[i], job) { continue }
+            if !wanted { continue }
+            let .Some(job) = job_in(plans[i], leaf) else { continue }
+            if !has_job(plans[i], job) { continue }
             hits += 1
             let _ = add_job(mut tasks, plans, c.skip, i, job)
         }
@@ -244,10 +247,18 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
     for i in 0..tasks.len() { if tasks[i].job == Job.Test { tested.push(i) } }
     for i in tested {
         let module = tasks[i].module
+        if plans[module].set != "" { continue }
         if plans[module].module.jacoco_follows {
             if add_job(mut tasks, plans, c.skip, module, Job.Coverage) is .Some(r) { add_unique(mut tasks[r].closes, i) }
         }
         for r in 0..tasks.len() { if tasks[r].job == Job.Coverage && tasks[r].module == module { add_unique(mut tasks[r].needs_tasks, i) } }
+    }
+    // `shouldRunAfter(test)`, when both run.
+    for i in tested {
+        for k in 0..tasks.len() {
+            let other = tasks[k].module
+            if tasks[k].job == Job.Test && plans[other].after_test && plans[other].module.path == plans[tasks[i].module].module.path && plans[tasks[i].module].set == "" { add_unique(mut tasks[k].needs_tasks, i) }
+        }
     }
     // `clean build` cleans before anything else touches a build directory.
     let cleans: Vec<u64> = []

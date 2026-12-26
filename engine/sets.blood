@@ -1,0 +1,298 @@
+/// Extra source sets and their test tasks, as build scripts usually declare `integrationTest`.
+namespace bloodle
+
+/// What a script says about one kind of test task.
+pub struct TestSettings {
+    jvm_args: Vec<str> = [],
+    options: Vec<str> = [],
+    env: Vec<str> = [],
+    assertions: bool = true,
+    junit_platform: bool = false,
+}
+
+pub struct ExtraSet {
+    name: str,
+    /// `(child, parent)` configurations, from `extendsFrom`.
+    extends: Vec<(str, str)> = [],
+    /// Whether the main classes were added to each classpath.
+    main_compile: bool = false,
+    main_run: bool = false,
+    /// Whether a `Test` task of the same name exists, and what it was told to run.
+    task: bool = false,
+    test_dirs: bool = false,
+    classpath: bool = false,
+    in_check: bool = false,
+    after_test: bool = false,
+    ran: TestSettings = TestSettings {},
+}
+
+fn set_at(m: Module, name: str) -> u64 {
+    for i in 0..m.sets.len() { if m.sets[i].name == name { return i } }
+    m.sets.len()
+}
+
+fn has_set(m: Module, name: str) -> bool { set_at(m, name) < m.sets.len() }
+
+fn is_set_conf(m: Module, conf: str) -> bool {
+    for s in m.sets { for k in ["Implementation", "CompileOnly", "RuntimeOnly"] { if conf == "${s.name}$k" { return true } } }
+    false
+}
+
+/// The configurations feeding `from`, itself included.
+fn closure(s: ExtraSet, from: Vec<str>) -> Vec<str> {
+    let out = from.clone()
+    let i: u64 = 0
+    while i < out.len() {
+        let at = out[i].clone()
+        let parents: Vec<str> = []
+        for e in s.extends { if e.0 == at { parents.push(e.1.clone()) } }
+        if at == "implementation" { parents.push("api") }
+        if at == "testImplementation" { parents.push("implementation") }
+        if at == "testRuntimeOnly" { parents.push("runtimeOnly") }
+        for p in parents { if !out.contains(p) { out.push(p.clone()) } }
+        i += 1
+    }
+    move out
+}
+
+/// `sourceSets["x"].output`, `tasks.named("x")` and `x.get()` as their names: `[sourceSets, x, output]`.
+fn chain(n: Node) -> Vec<str> {
+    let out: Vec<str> = []
+    if n.op == Op.Text { out.push(n.text.clone()); return out }
+    if n.op != Op.Prop && (n.op != Op.Call || n.has_block) { return out }
+    if n.recv.len() > 0 {
+        out = chain(n.recv[0])
+        if out.len() == 0 { return out }
+    }
+    if n.op == Op.Prop { out.push(n.text.clone()); return out }
+    if n.text == "get" && n.args.len() == 0 { return out }
+    if (n.text == "named" || n.text == "getByName") && n.args.len() == 1 && n.args[0].op == Op.Text { out.push(n.args[0].text.clone()); return out }
+    []
+}
+
+/// The same, without a leading `tasks`, `configurations` or `sourceSets`.
+fn short(n: Node, owner: str) -> Vec<str> {
+    let c = chain(n)
+    if c.len() < 2 || c[0] != owner { return c }
+    let out: Vec<str> = []
+    for i in 1..c.len() { out.push(c[i].clone()) }
+    out
+}
+
+/// One name, as in `dependsOn(integrationTest)`, or empty.
+fn one_name(n: Node) -> str {
+    let c = short(n, "tasks")
+    if c.len() == 1 { c[0].clone() } else { "" }
+}
+
+/// Handles a statement about source sets, their configurations or their tasks. False when it is about something else.
+fn extra_sets(mut m: Module, n: Node, inside: str, vars: Map<str, str>, file: str) -> bool fails { Unsupported } {
+    if n.op == Op.Assign { return false }
+    if n.op != Op.Call { return false }
+    let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
+    if inside == "" && n.text == "sourceSets" && n.recv.len() == 0 && n.has_block {
+        for b in live(n.block, mut vars.clone(), file)? { source_set(mut m, b, vars, file)? }
+        return true
+    }
+    if on == "sourceSets" && (n.text == "create" || n.text == "register") { source_set(mut m, n, vars, file)?; return true }
+    if inside == "" && n.text == "configurations" && n.recv.len() == 0 && n.has_block {
+        if m.sets.len() == 0 { return false }
+        for b in live(n.block, mut vars.clone(), file)? { configuration(mut m, b, vars, file)? }
+        return true
+    }
+    if m.sets.len() == 0 { return false }
+    if n.recv.len() == 1 {
+        let c = chain(n.recv[0])
+        if n.text == "extendsFrom" && (c.len() > 0 && (c[0] == "configurations" || is_set_conf(m, c[c.len() - 1]))) { configuration(mut m, n, vars, file)?; return true }
+        if n.text == "dependsOn" && one_name(n.recv[0]) == "check" { check_depends(mut m, n, file)?; return true }
+    }
+    let called = chain(if n.recv.len() > 0 { n.recv[0] } else { n })
+    if called.len() > 0 && called[0] == "configurations" && n.has_block && (n.text == "named" || n.text == "getByName") { configuration(mut m, n, vars, file)?; return true }
+    // `tasks.register<Test>("x")`, `task<Test>("x")`, `task x(type: Test)`
+    if (n.text == "register" || n.text == "create") && (on == "tasks" || (on == "" && inside == "tasks")) {
+        if n.args.len() != 2 { return false }
+        let typed = if n.args[0].op == Op.Prop && n.args[0].text == "Test" { n.args[1].clone() } else if n.args[1].op == Op.Prop && n.args[1].text == "Test" { n.args[0].clone() } else { return false }
+        register_test(mut m, text_of(typed, vars, file)?, n, vars, file)?
+        return true
+    }
+    if n.text == "task" && n.recv.len() == 0 && n.args.len() == 2 && n.args[0].op == Op.Prop && n.args[0].text == "Test" {
+        register_test(mut m, text_of(n.args[1], vars, file)?, n, vars, file)?
+        return true
+    }
+    if n.text == "task" && n.recv.len() == 0 && n.args.len() == 1 && n.args[0].op == Op.Call && n.args[0].args.len() == 1 && n.args[0].args[0].op == Op.Named && n.args[0].args[0].text == "type" {
+        let inner = n.args[0].clone()
+        if inner.args[0].args.len() != 1 || dotted(inner.args[0].args[0]) != "Test" { return false }
+        register_test(mut m, inner.text.clone(), inner, vars, file)?
+        return true
+    }
+    // `tasks.named<Test>("x") { }`, `tasks.check { }`
+    let target = if (n.text == "named" || n.text == "getByName") && n.args.len() > 0 && n.args[n.args.len() - 1].op == Op.Text { n.args[n.args.len() - 1].text.clone() } else if (on == "tasks" || (on == "" && inside == "tasks")) && n.args.len() == 0 { n.text.clone() } else { "" }
+    if !n.has_block || target == "" { return false }
+    if target == "check" {
+        for b in live(n.block, mut vars.clone(), file)? {
+            if b.op != Op.Call || b.text != "dependsOn" || b.recv.len() > 0 { fail no(b, file) }
+            check_depends(mut m, b, file)?
+        }
+        return true
+    }
+    if !has_set(m, target) { return false }
+    let i = set_at(m, target)
+    if !m.sets[i].task { fail no(n, file) }
+    test_task(mut m, i, n.block, vars, file)?
+    true
+}
+
+fn check_depends(mut m: Module, n: Node, file: str) fails { Unsupported } {
+    if n.has_block || n.args.len() == 0 { fail no(n, file) }
+    for a in n.args {
+        let name = one_name(a)
+        let i = set_at(m, name)
+        if i == m.sets.len() || !m.sets[i].task { fail no(n, file) }
+        m.sets[i].in_check = true
+    }
+}
+
+fn source_set(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if n.op != Op.Call && n.op != Op.Prop { fail no(n, file) }
+    let name = if n.text == "create" || n.text == "register" || n.text == "named" || n.text == "getByName" {
+        if n.args.len() != 1 { fail no(n, file) }
+        text_of(n.args[0], vars, file)?
+    } else {
+        if n.args.len() > 0 || n.recv.len() > 0 { fail no(n, file) }
+        n.text.clone()
+    }
+    if name == "main" || name == "test" || name == "" || !m.java { fail no(n, file) }
+    if !has_set(m, name) { m.sets.push(ExtraSet { name: name.clone() }) }
+    let i = set_at(m, name)
+    for b in live(n.block, mut vars.clone(), file)? {
+        let compile = b.op == Op.Assign && dotted(b.args[0]) == "compileClasspath"
+        let run = b.op == Op.Assign && dotted(b.args[0]) == "runtimeClasspath"
+        if !compile && !run { fail no(b, file) }
+        // `+=` adds the main classes; `=` must keep what the classpath already had.
+        let parts: Vec<Node> = [b.args[1].clone()]
+        let main = false
+        let own = b.text == "+="
+        let at: u64 = 0
+        while at < parts.len() {
+            let x = parts[at].clone()
+            at += 1
+            if x.op == Op.Binary && x.text == "+" { parts.push(x.args[0].clone()); parts.push(x.args[1].clone()); continue }
+            let c = short(x, "sourceSets")
+            if c.len() == 2 && c[0] == "main" && c[1] == "output" { main = true } else if c.len() == 1 && c[0] == (if compile { "compileClasspath" } else { "runtimeClasspath" }) { own = true } else if !(run && c.len() == 1 && c[0] == "output") { fail no(b, file) }
+        }
+        if !main || !own { fail no(b, file) }
+        if compile { m.sets[i].main_compile = true } else { m.sets[i].main_run = true }
+    }
+}
+
+/// One `child extendsFrom parent`, in any of the usual spellings.
+fn configuration(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if n.op != Op.Call { fail no(n, file) }
+    if n.text == "extendsFrom" && n.recv.len() == 1 {
+        let c = short(n.recv[0], "configurations")
+        if c.len() != 1 { fail no(n, file) }
+        return extend(mut m, c[0].clone(), n, file)?
+    }
+    let name = if n.text == "named" || n.text == "getByName" {
+        if n.args.len() != 1 { fail no(n, file) }
+        text_of(n.args[0], vars, file)?
+    } else {
+        if n.args.len() > 0 || n.recv.len() > 0 { fail no(n, file) }
+        n.text.clone()
+    }
+    if !is_set_conf(m, name) { fail no(n, file) }
+    for b in live(n.block, mut vars.clone(), file)? {
+        if b.op != Op.Call || b.text != "extendsFrom" || b.recv.len() > 0 { fail no(b, file) }
+        extend(mut m, name.clone(), b, file)?
+    }
+}
+
+fn is_parent(conf: str) -> bool {
+    for c in ["api", "implementation", "compileOnly", "runtimeOnly", "testImplementation", "testCompileOnly", "testRuntimeOnly"] { if c == conf { return true } }
+    false
+}
+
+fn extend(mut m: Module, child: str, n: Node, file: str) fails { Unsupported } {
+    if !is_set_conf(m, child) || n.args.len() == 0 { fail no(n, file) }
+    for a in n.args {
+        let c = short(a, "configurations")
+        if c.len() != 1 { fail no(n, file) }
+        let parent = c[0].clone()
+        if !is_set_conf(m, parent) && !is_parent(parent) { fail no(n, file) }
+        for i in 0..m.sets.len() {
+            if child.starts_with(m.sets[i].name) { m.sets[i].extends.push((child.clone(), parent.clone())) }
+        }
+    }
+}
+
+fn register_test(mut m: Module, name: str, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if !has_set(m, name) { fail no(n, file) }
+    let i = set_at(m, name)
+    if m.sets[i].task { fail no(n, file) }
+    m.sets[i].task = true
+    // What `tasks.withType<Test>` said so far applies first.
+    m.sets[i].ran = TestSettings { jvm_args: m.shared_tests.jvm_args.clone(), options: m.shared_tests.options.clone(), env: m.shared_tests.env.clone(), assertions: m.shared_tests.assertions, junit_platform: m.shared_tests.junit_platform }
+    test_task(mut m, i, n.block, vars, file)?
+}
+
+fn test_task(mut m: Module, i: u64, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+    let name = m.sets[i].name.clone()
+    let rest: Vec<Node> = []
+    for b in live(block, mut vars.clone(), file)? {
+        let key = if b.op == Op.Assign { dotted(b.args[0]) } else { "" }
+        if key == "description" || key == "group" { continue }
+        if key == "testClassesDirs" {
+            let c = short(b.args[1], "sourceSets")
+            if b.text != "=" || c.len() != 3 || c[0] != name || c[1] != "output" || c[2] != "classesDirs" { fail no(b, file) }
+            m.sets[i].test_dirs = true
+            continue
+        }
+        if key == "classpath" {
+            let c = short(b.args[1], "sourceSets")
+            if b.text != "=" || c.len() != 2 || c[0] != name || c[1] != "runtimeClasspath" { fail no(b, file) }
+            m.sets[i].classpath = true
+            continue
+        }
+        if b.op == Op.Call && b.recv.len() == 0 && (b.text == "shouldRunAfter" || b.text == "mustRunAfter" || b.text == "dependsOn") {
+            for a in b.args { if one_name(a) != "test" { fail no(b, file) } }
+            m.sets[i].after_test = true
+            continue
+        }
+        rest.push(b.clone())
+    }
+    let kept = use_settings(mut m, m.sets[i].ran)
+    let follows = m.jacoco_follows
+    test_settings(mut m, rest, vars, file)?
+    // A report follows `test` only.
+    if m.jacoco_follows != follows { fail Unsupported { what: "$file: $name finalizedBy jacocoTestReport" } }
+    m.sets[i].ran = use_settings(mut m, kept)
+}
+
+/// Puts settings where `test_settings` reads and writes them, and returns those that were there.
+fn use_settings(mut m: Module, s: TestSettings) -> TestSettings {
+    let was = TestSettings { jvm_args: m.test_jvm_args.clone(), options: m.test_options.clone(), env: m.test_env.clone(), assertions: m.test_assertions, junit_platform: m.junit_platform }
+    m.test_jvm_args = s.jvm_args.clone()
+    m.test_options = s.options.clone()
+    m.test_env = s.env.clone()
+    m.test_assertions = s.assertions
+    m.junit_platform = s.junit_platform
+    was
+}
+
+/// `tasks.withType<Test>`: every test task, those declared later too.
+fn all_tests(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+    for i in 0..m.sets.len() { if m.sets[i].task { test_task(mut m, i, block, vars, file)? } }
+    let kept = use_settings(mut m, m.shared_tests)
+    let follows = m.jacoco_follows
+    test_settings(mut m, block, vars, file)?
+    m.shared_tests = use_settings(mut m, kept)
+    m.jacoco_follows = follows
+    test_settings(mut m, block, vars, file)?
+}
+
+/// A test task needs all of this to run what Gradle would.
+fn check_sets(m: Module) fails { Unsupported } {
+    for s in m.sets {
+        if s.task && !(s.test_dirs && s.classpath) { fail Unsupported { what: "${m.path}: task ${s.name} without testClassesDirs and classpath" } }
+    }
+}
