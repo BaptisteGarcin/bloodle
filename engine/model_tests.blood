@@ -84,3 +84,12 @@ test "the groovy spelling of a source set" {
     let m = load("/p", files("include 'core'", "", script))?.modules[1]
     assert m.sets[0].in_check && m.sets[0].task && m.sets[0].extends.len() == 2
 }
+
+test "test fixtures are read without gradle" {
+    let script = "plugins { java\n `java-test-fixtures` }\ndependencies { testFixturesApi(\"a:b:1\")\n testImplementation(testFixtures(project(\":core\"))) }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.sets.len() == 1 && m.sets[0].name == "testFixtures" && !m.sets[0].task
+    assert m.deps[1].fixtures && !m.deps[0].fixtures
+    let one = try load("/p", files("include(\"core\")", "", "plugins { java }\ndependencies { implementation(testFixtures(project(\":core\"))) }"))
+    assert one.is_err()
+}

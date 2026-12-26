@@ -10,6 +10,8 @@ pub struct TestSettings {
     junit_platform: bool = false,
 }
 
+const FIXTURES: str = "testFixtures"
+
 pub struct ExtraSet {
     name: str,
     /// `(child, parent)` configurations, from `extendsFrom`.
@@ -33,7 +35,13 @@ fn set_at(m: Module, name: str) -> u64 {
 
 fn has_set(m: Module, name: str) -> bool { set_at(m, name) < m.sets.len() }
 
+/// What `java-test-fixtures` adds: a set that sees `main`, and that the tests see.
+fn fixtures_set(mut m: Module) {
+    if !has_set(m, FIXTURES) { m.sets.push(ExtraSet { name: FIXTURES.clone(), main_compile: true, main_run: true }) }
+}
+
 fn is_set_conf(m: Module, conf: str) -> bool {
+    if conf == "testFixturesApi" && has_set(m, FIXTURES) { return true }
     for s in m.sets { for k in ["Implementation", "CompileOnly", "RuntimeOnly"] { if conf == "${s.name}$k" { return true } } }
     false
 }

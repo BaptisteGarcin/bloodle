@@ -15,6 +15,8 @@ pub struct Dep {
     target: Target,
     platform: bool = false,
     exclude: Vec<str> = [],
+    /// `testFixtures(project(..))`
+    fixtures: bool = false,
 }
 
 pub struct Module {
@@ -210,6 +212,7 @@ fn apply_plugin(mut m: Module, id: str, version: str) fails { Unsupported } {
         "java-library" => { m.java = true; m.java_library = true },
         "application" => { m.java = true; m.application = true },
         "base" => {},
+        "java-test-fixtures" => fixtures_set(mut m),
         // The version Gradle 8.14 brings.
         "jacoco" => if m.jacoco == "" { m.jacoco = "0.8.13" },
         "org.springframework.boot" => {
@@ -730,7 +733,8 @@ fn dependency(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Un
     if n.args.len() > 1 && exclude.len() > 0 { fail no(n, file) }
     for a in n.args {
         let platform = a.op == Op.Call && a.text == "platform" && a.args.len() == 1
-        let value: view Node = if platform { a.args[0] } else { a }
+        let fixtures = a.op == Op.Call && a.text == "testFixtures" && a.recv.len() == 0 && a.args.len() == 1
+        let value: view Node = if platform || fixtures { a.args[0] } else { a }
         let target: Target = if value.op == Op.Call && value.recv.len() == 0 && !value.has_block && (value.text == "project" || value.text == "kotlin") {
             match value.text {
                 "project" => {
@@ -762,7 +766,9 @@ fn dependency(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Un
             let parts = t.split(":")
             if parts.len() < 2 || parts.len() > 3 || t.contains("+") || t.contains("[") || t.contains("latest.") || t.ends_with("-SNAPSHOT") || t.contains("@") { fail no(n, file) }
         }
-        m.deps.push(Dep { conf: n.text.clone(), target, platform, exclude: exclude.clone() })
+        // Only tests read another module's fixtures here.
+        if fixtures && !(target is .Project(_) && (n.text == "testImplementation" || is_set_conf(m, n.text))) { fail no(n, file) }
+        m.deps.push(Dep { conf: n.text.clone(), target, platform, exclude: exclude.clone(), fixtures })
     }
 }
 

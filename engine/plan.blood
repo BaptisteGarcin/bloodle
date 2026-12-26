@@ -181,6 +181,8 @@ pub struct Plan {
     coverage_writes: Vec<str> = [],
     /// For an extra source set: its test task, and how that one is ordered.
     set_task: bool = false,
+    /// Modules whose test fixtures this plan's tests see.
+    fixtures_of: Vec<u64> = [],
     in_check: bool = false,
     after_test: bool = false,
 }
@@ -450,6 +452,11 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
             p.runtime_modules = reach(b, i, run, false)?
             p.test_compile_modules = reach(b, i, test_confs, true)?
             p.test_runtime_modules = reach(b, i, test_run, false)?
+            p.fixtures_of = fixtures_seen(b, i, test_confs)?
+            for x in p.fixtures_of.clone() {
+                for y in reach(b, x, ["testFixturesApi"], true)? { add_unique(mut p.test_compile_modules, y) }
+                for y in reach(b, x, fixtures_run(), false)? { add_unique(mut p.test_runtime_modules, y) }
+            }
             let roots: Vec<Root> = []
             external_roots(mut roots, p.module, main)?
             for x in p.compile_modules { external_roots(mut roots, b.modules[x], ["api"])? }
@@ -464,10 +471,12 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
                 roots = []
                 external_roots(mut roots, p.module, test_confs)?
                 for x in p.test_compile_modules { external_roots(mut roots, b.modules[x], ["api"])? }
+                for x in p.fixtures_of { external_roots(mut roots, b.modules[x], ["testFixturesApi"])? }
                 p.test_compile_jars = jars(mut r, roots, false)?
                 roots = []
                 external_roots(mut roots, p.module, test_run)?
                 for x in p.test_runtime_modules { external_roots(mut roots, b.modules[x], run)? }
+                for x in p.fixtures_of { external_roots(mut roots, b.modules[x], fixtures_run())? }
                 p.test_runtime_jars = jars(mut r, roots, true)?
                 let junit = platform_version(p.test_runtime_jars)
                 if junit == "" { fail Unsupported { what: "${p.module.path}: no JUnit Platform engine on the test classpath" } }
@@ -517,12 +526,42 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
         check_sets(b.modules[i])?
         for s in b.modules[i].sets { plans.push(set_plan(b, plans, i, s, home, offline)?) }
     }
+    // Now that the fixtures have plans of their own, those who see them read them.
+    for k in 0..plans.len() {
+        for x in plans[k].fixtures_of.clone() {
+            let at = plans.len()
+            for f in b.modules.len()..plans.len() { if plans[f].set == FIXTURES && plans[f].module.path == b.modules[x].path { at = f } }
+            if at == plans.len() { fail Unsupported { what: "${b.modules[x].path} has no test fixtures" } }
+            if plans[k].set == "" {
+                add_unique(mut plans[k].test_compile_modules, at)
+                add_unique(mut plans[k].test_runtime_modules, at)
+            } else {
+                add_unique(mut plans[k].compile_modules, at)
+                add_unique(mut plans[k].test_runtime_modules, at)
+            }
+        }
+    }
     for p in plans {
         for used in [p.runtime_modules.clone(), p.test_runtime_modules.clone()] {
             for x in used { if plans[x].module.jar_off { fail Unsupported { what: "${plans[x].module.path}: jar disabled, but ${p.module.path} needs it" } } }
         }
     }
     plans
+}
+
+fn fixtures_run() -> Vec<str> { ["testFixturesApi", "testFixturesImplementation", "testFixturesRuntimeOnly"] }
+
+/// The modules whose test fixtures tests built from `confs` see: the module's own, and those it asks for.
+fn fixtures_seen(b: Build, i: u64, confs: Vec<str>) -> Vec<u64> fails { Unsupported } {
+    let out: Vec<u64> = []
+    for s in b.modules[i].sets { if s.name == FIXTURES && confs.contains("testImplementation") { out.push(i) } }
+    for d in b.modules[i].deps {
+        if !d.fixtures || !confs.contains(d.conf) { continue }
+        if d.target is .Project(path) {
+            for x in 0..b.modules.len() { if b.modules[x].path == path { add_unique(mut out, x) } }
+        }
+    }
+    out
 }
 
 /// An extra source set, compiled and tested beside its module's `main`.
@@ -533,9 +572,18 @@ fn set_plan(b: Build, plans: Vec<Plan>, i: u64, s: ExtraSet, home: str, offline:
     m.test_options = s.ran.options.clone()
     m.test_env = s.ran.env.clone()
     m.test_assertions = s.ran.assertions
-    m.junit_platform = s.ran.junit_platform
-    let compile = closure(s, ["${s.name}Implementation", "${s.name}CompileOnly"])
-    let run = closure(s, ["${s.name}Implementation", "${s.name}RuntimeOnly"])
+    let fixtures = s.name == FIXTURES
+    if !fixtures { m.junit_platform = s.ran.junit_platform }
+    // Fixtures hand on what the main classes do: their `api` to compile against, all of it at run time.
+    let compile: Vec<str> = []
+    let run: Vec<str> = []
+    if fixtures {
+        compile = ["testFixturesApi", "testFixturesImplementation", "testFixturesCompileOnly", "api"]
+        run = ["testFixturesApi", "testFixturesImplementation", "testFixturesRuntimeOnly", "api", "implementation", "runtimeOnly"]
+    } else {
+        compile = closure(s, ["${s.name}Implementation", "${s.name}CompileOnly"])
+        run = closure(s, ["${s.name}Implementation", "${s.name}RuntimeOnly"])
+    }
     let p = Plan { module: m, build_dir: main.build_dir.clone(), set: s.name.clone(), set_task: s.task, in_check: s.in_check, after_test: s.after_test }
     p.jdk = main.jdk.clone()
     p.level = main.level
@@ -557,14 +605,23 @@ fn set_plan(b: Build, plans: Vec<Plan>, i: u64, s: ExtraSet, home: str, offline:
     if s.main_run { p.test_runtime_modules.push(i) }
     for x in reach(b, i, compile, true)? { add_unique(mut p.compile_modules, x) }
     for x in reach(b, i, run, false)? { add_unique(mut p.test_runtime_modules, x) }
+    if !fixtures {
+        p.fixtures_of = fixtures_seen(b, i, run)?
+        for x in p.fixtures_of.clone() {
+            for y in reach(b, x, ["testFixturesApi"], true)? { add_unique(mut p.compile_modules, y) }
+            for y in reach(b, x, fixtures_run(), false)? { add_unique(mut p.test_runtime_modules, y) }
+        }
+    }
     let r = Repo { home: "$home/m2", urls: p.module.repos.clone(), offline, level: p.level, poms: Map.new(), managed: Managed { boms: p.module.managed_boms.clone(), versions: p.module.managed_versions.clone(), props: p.module.bom_props.clone() } }
     let roots: Vec<Root> = []
     set_roots(mut roots, p.module, compile)?
     for x in p.compile_modules { if x != i { external_roots(mut roots, b.modules[x], ["api"])? } }
+    for x in p.fixtures_of { external_roots(mut roots, b.modules[x], ["testFixturesApi"])? }
     p.compile_jars = jars(mut r, roots, false)?
     roots = []
     set_roots(mut roots, p.module, run)?
     for x in p.test_runtime_modules { if x != i { external_roots(mut roots, b.modules[x], ["api", "implementation", "runtimeOnly"])? } }
+    for x in p.fixtures_of { external_roots(mut roots, b.modules[x], fixtures_run())? }
     p.test_runtime_jars = jars(mut r, roots, true)?
     if s.task && p.kotlin_main.len() + p.java_main.len() > 0 {
         if !s.ran.junit_platform { fail Unsupported { what: "${p.module.path}: ${s.name} without useJUnitPlatform()" } }
