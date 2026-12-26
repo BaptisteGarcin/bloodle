@@ -81,12 +81,24 @@ final class Tests {
 
     /** A debugger or an agent, which must see a JVM started for it. */
     private static boolean spied(Plan plan) {
-        return plan.command.stream().anyMatch(a -> a.startsWith("-agent") || (a.startsWith("-javaagent") && !QUIET_AGENT.matcher(a).matches() && !COVER.matcher(a).matches()) || a.startsWith("-Xrun") || a.startsWith("-Xdebug") || a.startsWith("@"));
+        return plan.command.stream().anyMatch(Tests::spies);
+    }
+
+    private static boolean spies(String option) {
+        return option.startsWith("-agent") || (option.startsWith("-javaagent") && !QUIET_AGENT.matcher(option).matches() && !COVER.matcher(option).matches()) || option.startsWith("-Xrun") || option.startsWith("-Xdebug") || option.startsWith("@");
+    }
+
+    /** Whether options a JVM takes from the environment bring one. CI and proxies set these for other things. */
+    static boolean spies(Map<String, String> env) {
+        for (String name : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"))
+            for (String option : env.getOrDefault(name, "").split("\\s+"))
+                if (spies(option.replace("\"", "").replace("'", ""))) return true;
+        return false;
     }
 
     /** An agent may write its report on exit, for a later task to read. */
     private static boolean watched(Plan plan) {
-        return spied(plan) || plan.env.containsKey("JAVA_TOOL_OPTIONS") || plan.env.containsKey("JDK_JAVA_OPTIONS");
+        return spied(plan) || spies(plan.env);
     }
 
     /**
