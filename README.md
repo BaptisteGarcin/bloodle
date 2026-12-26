@@ -169,7 +169,10 @@ on changes, and at least once a day.
   of each module afterwards still compiles that module in full. Meanwhile bloodle warms up its compilers and gets a JVM
   ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
 
-Always Gradle, whole build: KSP 1, Android modules, Kotlin Multiplatform, Kotlin 1.x, and tasks that fail when run apart. When nothing
+In a Kotlin Multiplatform module, bloodle compiles and tests the JVM side (`jvmTest`, `jvmJar`; Kotlin 2.0 to 2.3 tried). Other targets, and
+modules with Java or processors of their own, stay in Gradle.
+
+Always Gradle, whole build: KSP 1, Android modules, Kotlin 1.x, and tasks that fail when run apart. When nothing
 changed since Gradle ran such a build, bloodle says so in about 0.02 s without starting it: it remembers every file the build's
 tasks declare. It cannot if one of them runs each time, or has a condition written in the project. In an Android project, plain Kotlin or
 Java modules still benefit when built by themselves (`:domain:test`).
@@ -284,7 +287,8 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/kapt.py DIR` * | kapt with Kotlin 2.1 and 2.4: MapStruct, Dagger, Spring Boot |
 | `checks/android.py DIR` * | an Android app beside a plain module; needs `ANDROID_HOME` |
 | `checks/adoption.py DIR` * | sources edited while Gradle is running |
-| `checks/whole.py DIR` * | builds Gradle runs whole, when nothing changed: Multiplatform, KSP 1, Kotlin 1.9; `adoption.py` runs it too |
+| `checks/whole.py DIR` * | builds Gradle runs whole, when nothing changed: KSP 1, Kotlin 1.9; `adoption.py` runs it too |
+| `checks/multi.py DIR` * | the JVM side of Kotlin Multiplatform modules; `CHECK_KOTLIN` picks the version; `adoption.py` runs it too |
 | `checks/clean.py DIR` * | `clean` in every order |
 | `checks/house_rules.py DIR` * | all at once: in-build KSP processor, `doFirst`, tags, Mockito, JaCoCo, ktlint; `JAVA_LEVEL=25` for Gradle 9.1 |
 | `checks/lint.py DIR` * | detekt, coverage limits, what tests print; after `spring.py DIR java3` |

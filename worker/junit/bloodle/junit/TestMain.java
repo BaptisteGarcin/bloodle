@@ -34,7 +34,7 @@ public final class TestMain extends Runner implements TestExecutionListener {
                 case "engine\t+": request.filters(EngineFilter.includeEngines(names)); break;
                 case "engine\t-": request.filters(EngineFilter.excludeEngines(names)); break;
                 // Runner's.
-                case "file\t+": case "file\t-": case "name\t+": case "name\t-": case "log\t+": break;
+                case "file\t+": case "file\t-": case "name\t+": case "name\t-": case "log\t+": case "suffix\t+": break;
                 default: throw new IllegalArgumentException(e.getKey());
             }
         }

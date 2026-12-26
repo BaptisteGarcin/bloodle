@@ -89,6 +89,9 @@ abstract class Runner {
 
     private boolean logs(String what) { return options.getOrDefault("log\t+", Collections.emptyList()).contains(what); }
 
+    /** What Kotlin's Multiplatform plugin puts behind the name of a test. */
+    private String suffix() { return String.join("", options.getOrDefault("suffix\t+", Collections.emptyList())); }
+
     /** What Gradle prints before the name of a class. */
     String above() { return ""; }
 
@@ -101,13 +104,15 @@ abstract class Runner {
         current = type;
     }
 
-    void begin(String type, String name) {
+    void begin(String type, String test) {
+        String name = test + suffix();
         now(type);
         if (logs("started")) say(Arrays.asList("", above() + brief(type) + " > " + name + " STARTED"));
     }
 
     /** What came of a test. `shown`: its name when printed. `state` as in `Page`; `id` names it for another try, and is empty if there is no way to. */
-    void end(String type, String name, String shown, double seconds, String state, Throwable t, String id) {
+    void end(String type, String test, String said, double seconds, String state, Throwable t, String id) {
+        String name = test + suffix(), shown = said + suffix();
         for (Tee e : tees) e.keep();
         boolean failed = state.equals("failed");
         StringWriter trace = new StringWriter();
