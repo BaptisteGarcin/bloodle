@@ -688,7 +688,30 @@ final class Tests {
                 }
             }
         }
+        if (!sound(s)) { drop(s); return null; }
         return s;
+    }
+
+    /** Whether it finds its class path as it is now: it may have started while a folder of it was being written again. */
+    private static boolean sound(Spare s) throws IOException {
+        Path answer = Files.createTempFile("bloodle", ".probe");
+        try {
+            try {
+                s.process.getOutputStream().write(("probe\t" + answer + "\n").getBytes(StandardCharsets.UTF_8));
+                s.process.getOutputStream().flush();
+            } catch (IOException gone) {
+                return false;
+            }
+            // It may still be starting.
+            for (long until = System.nanoTime() + 20_000_000_000L; s.process.isAlive() && System.nanoTime() < until; ) {
+                String said = Files.readString(answer);
+                if (said.endsWith("\n")) return said.equals("ok\n");
+                try { Thread.sleep(1); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            return false;
+        } finally {
+            Files.deleteIfExists(answer);
+        }
     }
 
     /** Called when no build is running, so that spares never slow one down. */

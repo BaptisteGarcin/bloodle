@@ -132,6 +132,25 @@ abstract class Runner {
         say(lines);
     }
 
+    /**
+     * A folder that was not there as this JVM started, say while a build wrote it again, is taken for a jar for good: nothing in
+     * it is ever found, and no test would run.
+     */
+    private static boolean stale() {
+        try {
+            Set<java.io.File> folders = new HashSet<>();
+            for (java.net.URL u : Collections.list(ClassLoader.getSystemClassLoader().getResources("")))
+                if (u.getProtocol().equals("file")) folders.add(new java.io.File(u.toURI()).getCanonicalFile());
+            for (String entry : System.getProperty("java.class.path").split(java.io.File.pathSeparator)) {
+                java.io.File f = new java.io.File(entry);
+                if (f.isDirectory() && !folders.contains(f.getCanonicalFile())) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
     void serve(String[] args) throws Exception {
         String token = "";
         prepare(Paths.get(args[0]));
@@ -151,6 +170,7 @@ abstract class Runner {
                 case "again": again.add(value); break;
                 case "token": token = value; break;
                 case "root": roots.add(Paths.get(value)); break;
+                case "probe": java.nio.file.Files.write(Paths.get(value), (stale() ? "no\n" : "ok\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); break;
                 case "filter": filters.add(value); break;
                 case "skip": skips.add(value); break;
                 case "contexts": contexts = Paths.get(value); break;
