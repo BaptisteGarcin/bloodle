@@ -8,6 +8,7 @@ pub struct TestSettings {
     env: Vec<str> = [],
     assertions: bool = true,
     junit_platform: bool = false,
+    ng: bool = false,
 }
 
 const FIXTURES: str = "testFixtures"
@@ -239,7 +240,7 @@ fn register_test(mut m: Module, name: str, n: Node, vars: Map<str, str>, file: s
     if m.sets[i].task { fail no(n, file) }
     m.sets[i].task = true
     // What `tasks.withType<Test>` said so far applies first.
-    m.sets[i].ran = TestSettings { jvm_args: m.shared_tests.jvm_args.clone(), options: m.shared_tests.options.clone(), env: m.shared_tests.env.clone(), assertions: m.shared_tests.assertions, junit_platform: m.shared_tests.junit_platform }
+    m.sets[i].ran = TestSettings { jvm_args: m.shared_tests.jvm_args.clone(), options: m.shared_tests.options.clone(), env: m.shared_tests.env.clone(), assertions: m.shared_tests.assertions, junit_platform: m.shared_tests.junit_platform, ng: m.shared_tests.ng }
     test_task(mut m, i, n.block, vars, file)?
 }
 
@@ -278,12 +279,13 @@ fn test_task(mut m: Module, i: u64, block: Vec<Node>, vars: Map<str, str>, file:
 
 /// Puts settings where `test_settings` reads and writes them, and returns those that were there.
 fn use_settings(mut m: Module, s: TestSettings) -> TestSettings {
-    let was = TestSettings { jvm_args: m.test_jvm_args.clone(), options: m.test_options.clone(), env: m.test_env.clone(), assertions: m.test_assertions, junit_platform: m.junit_platform }
+    let was = TestSettings { jvm_args: m.test_jvm_args.clone(), options: m.test_options.clone(), env: m.test_env.clone(), assertions: m.test_assertions, junit_platform: m.junit_platform, ng: m.ng }
     m.test_jvm_args = s.jvm_args.clone()
     m.test_options = s.options.clone()
     m.test_env = s.env.clone()
     m.test_assertions = s.assertions
     m.junit_platform = s.junit_platform
+    m.ng = s.ng
     was
 }
 

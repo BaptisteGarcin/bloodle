@@ -55,6 +55,8 @@ pub struct Module {
     jacoco_needs_test: bool = false,
     main_class: str = "",
     junit_platform: bool = false,
+    /// `useTestNG()`. Neither this nor the platform means JUnit 4, as in Gradle.
+    ng: bool = false,
     /// Spring Boot plugin version, or empty.
     boot: str = "",
     boot_main: str = "",
@@ -542,7 +544,12 @@ fn test_settings(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str
         let plain = b.op == Op.Call && b.recv.len() == 0 && !b.has_block
         if b.op == Op.Call && b.text == "useJUnitPlatform" && b.recv.len() == 0 && b.args.len() == 0 {
             m.junit_platform = true
+            m.ng = false
             for x in live(b.block, mut vars.clone(), file)? { platform_setting(mut m, x, vars, file)? }
+        } else if b.op == Op.Call && (b.text == "useJUnit" || b.text == "useTestNG") && b.recv.len() == 0 && b.args.len() == 0 {
+            m.junit_platform = false
+            m.ng = b.text == "useTestNG"
+            for x in live(b.block, mut vars.clone(), file)? { groups_setting(mut m, x, vars, file)? }
         } else if b.op == Op.Call && b.text == "filter" && b.recv.len() == 0 && b.args.len() == 0 && b.has_block {
             for x in live(b.block, mut vars.clone(), file)? { filter_setting(mut m, x, vars, file)? }
         } else if plain && b.text == "jvmArgs" {
@@ -651,6 +658,18 @@ fn platform_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fail
         "excludeTags" => test_patterns(mut m, n, "tag", "-", vars, file)?,
         "includeEngines" => test_patterns(mut m, n, "engine", "+", vars, file)?,
         "excludeEngines" => test_patterns(mut m, n, "engine", "-", vars, file)?,
+        _ => fail no(n, file),
+    }
+}
+
+/// Inside `useJUnit { }` or `useTestNG { }`.
+fn groups_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if n.op != Op.Call || n.recv.len() > 0 || n.has_block || n.args.len() == 0 { fail no(n, file) }
+    match n.text {
+        "includeGroups" if m.ng => test_patterns(mut m, n, "group", "+", vars, file)?,
+        "excludeGroups" if m.ng => test_patterns(mut m, n, "group", "-", vars, file)?,
+        "includeCategories" if !m.ng => test_patterns(mut m, n, "category", "+", vars, file)?,
+        "excludeCategories" if !m.ng => test_patterns(mut m, n, "category", "-", vars, file)?,
         _ => fail no(n, file),
     }
 }
