@@ -19,14 +19,18 @@ final class Tests {
     /** They change from one shell to the next and mean nothing to tests, so they don't make a spare unfit. */
     private static final Set<String> SHELL = Set.of("_", "SHLVL", "OLDPWD", "PWD");
 
-    private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key, boolean learn) {
+    private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key, boolean learn, Archive archive) {
         /** For the second JVM of a task and on. Tests tell them apart by this property. */
-        Plan another(int number) { return new Plan(java, command.stream().map(a -> a.equals(WORKER + 1) ? WORKER + number : a).toList(), cwd, env, notes, key, false); }
+        Plan another(int number) { return new Plan(java, command.stream().map(a -> a.equals(WORKER + 1) ? WORKER + number : a).toList(), cwd, env, notes, key, false, archive); }
+        boolean shared() { return command.stream().anyMatch(a -> a.startsWith("-XX:SharedArchiveFile=")); }
     }
     private static final String WORKER = "-Dorg.gradle.test.worker=";
 
     /** `cover`: where this JVM writes its coverage, until its results are wanted. */
-    private record Spare(Plan plan, Process process, Path cover, Path loaded) {}
+    private record Spare(Plan plan, Process process, Path cover, Path loaded, Path list) {}
+
+    /** A class archive of the jars on a test classpath that is still to be made. */
+    private record Archive(Path to, List<String> jars) {}
 
     private static final Map<String, Spare> SPARES = new LinkedHashMap<>();
     private static final Map<String, Plan> WANTED = new LinkedHashMap<>();
@@ -157,7 +161,8 @@ final class Tests {
         boolean filtered = !req.all("filter").isEmpty() || options.stream().anyMatch(o -> o.startsWith("name\t"));
         List<List<String>> shares = set.every == 0 && (set.forks == 1 || !req.all("filter").isEmpty() || !covering.isEmpty() || watched(plan)) ? List.of(List.of()) : shares(req.all("root"), skip, times, set, req.all("filter"));
         Spare first = take(plan, classpath, known);
-        if (first == null) first = start(plan);
+        if (first == null) first = start(plan, true);
+        Path list = first.list;
         Path loaded = first.loaded;
         Process p = first.process;
         long from = System.nanoTime();
@@ -197,7 +202,7 @@ final class Tests {
                         int worst = 0, none = 0, had = 0;
                         for (int i; (i = next.getAndIncrement()) < shares.size(); had++) {
                             int n = i;
-                            Spare s = i == 0 ? ready : start(plan.another(i + 1));
+                            Spare s = i == 0 ? ready : start(plan.another(i + 1), false);
                             all.add(s.process);
                             int c = Math.abs(talk(req, s, build, w -> {
                                 w.write("part\t" + pages.get(n) + "\n");
@@ -228,7 +233,7 @@ final class Tests {
                     settle("");
                     Set<String> again = new LinkedHashSet<>(failed);
                     Path page = dir.resolve("again" + round);
-                    Spare s = start(plan.another(shares.size() + round));
+                    Spare s = start(plan.another(shares.size() + round), false);
                     all.add(s.process);
                     code = Math.abs(talk(req, s, build, w -> {
                         w.write("part\t" + page + "\n");
@@ -262,6 +267,11 @@ final class Tests {
         if (code == 1 && set.forks > 1 && set.retries == 0 && !filtered && passAlone(req, plan.another(shares.size() + 1), build, reports, options)) {
             if (loaded != null) Host.delete(loaded, p);
             return "retry";
+        }
+        if (list != null) {
+            // The plan of the JVM that wrote the list: a spare's is the one it was started with.
+            if (code == 0) Archives.later(list, first.plan.archive.to, plan.java, first.plan.archive.jars);
+            else Files.deleteIfExists(list);
         }
         if (code == 3 && (!filtered || set.lenient)) code = 0;
         double seconds = (System.nanoTime() - from) / 1e9;
@@ -387,7 +397,7 @@ final class Tests {
         if (failed.isEmpty()) return false;
         Path dir = Files.createTempDirectory("bloodle");
         Files.createDirectories(dir.resolve("reports"));
-        Spare s = start(plan);
+        Spare s = start(plan, false);
         try {
             return talk(req, s, build, w -> {
                 w.write("part\t" + dir.resolve("page") + "\n");
@@ -540,7 +550,7 @@ final class Tests {
         Host.replace(part, to);
     }
 
-    private static Plan plan(Request req, List<String> classpath, Path notes, String pace) {
+    private static Plan plan(Request req, List<String> classpath, Path notes, String pace) throws IOException {
         List<String> cmd = new ArrayList<>();
         cmd.add(Path.of(req.get("java"), "bin", "java").toString());
         if (pace.equals("quick")) cmd.add("-XX:TieredStopAtLevel=1");
@@ -557,10 +567,57 @@ final class Tests {
         }
         cmd.addAll(List.of("-cp", String.join(File.pathSeparator, plain), req.all("option").contains("main\told") ? "bloodle.junit.Old" : req.all("option").contains("main\tng") ? "bloodle.junit.Ng" : "bloodle.junit.TestMain", notes.toString()));
         Map<String, String> env = environment(req);
+        // The archive is not part of the key: a JVM that is ready without one is still the quickest.
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });
         for (String c : classpath) if (c.endsWith(".jar")) { File f = new File(c); key.append('\n').append(f.length()).append(' ').append(f.lastModified()); }
-        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.equals("guess") || !Files.exists(notes)));
+        Archive archive = null;
+        List<String> jars = classpath.stream().filter(c -> c.endsWith(".jar")).toList();
+        Path to = archivable(req, cmd, env, jars);
+        if (to != null && Files.exists(to)) {
+            List<String> folders = classpath.stream().filter(c -> !c.endsWith(".jar")).toList();
+            if (!hidden(Path.of(to + ".names"), folders)) {
+                // A JVM only takes the archive if its jars come first, as none of the folders before them had anything of theirs.
+                List<String> order = new ArrayList<>(jars);
+                order.addAll(folders);
+                cmd.set(cmd.indexOf("-cp") + 1, String.join(File.pathSeparator, order));
+                cmd.addAll(1, List.of("-XX:SharedArchiveFile=" + to, "-Xlog:cds=off"));
+                to.toFile().setLastModified(System.currentTimeMillis());
+            }
+        } else if (to != null && !Files.exists(Path.of(to + ".no"))) {
+            archive = new Archive(to, jars);
+        }
+        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.equals("guess") || !Files.exists(notes)), archive);
+    }
+
+    /** Where the class archive for a test JVM is, or null if it is better without one. */
+    private static Path archivable(Request req, List<String> command, Map<String, String> env, List<String> jars) throws IOException {
+        if (jars.isEmpty() || Host.level(req.get("java")) < 17 || env.containsKey("JAVA_TOOL_OPTIONS") || env.containsKey("JDK_JAVA_OPTIONS")) return null;
+        for (String a : command) {
+            if ((a.startsWith("-javaagent") && !QUIET_AGENT.matcher(a).matches()) || a.startsWith("-agent") || a.startsWith("-Xrun") || a.startsWith("-Xdebug") || a.startsWith("@")
+                || a.startsWith("-Xshare") || a.contains("SharedArchive") || a.startsWith("-Xbootclasspath") || a.startsWith("--patch-module") || a.startsWith("--module") || a.startsWith("--add-modules")) return null;
+        }
+        // A JDK updated where it was would refuse the old archive.
+        StringBuilder key = new StringBuilder("tests 1 ").append(req.get("java")).append(' ').append(new File(req.get("java"), "release").lastModified());
+        for (String j : jars) { File f = new File(j); key.append('\n').append(j).append(' ').append(f.length()).append(' ').append(f.lastModified()); }
+        return home.resolve("archives").resolve(Hash.of(key.toString()) + ".jsa");
+    }
+
+    /** Whether a folder has a file a jar also has, or a class in a package of a jar: then their order matters. */
+    private static boolean hidden(Path names, List<String> folders) throws IOException {
+        if (!Files.exists(names)) return true;
+        Set<String> known = new HashSet<>(Files.readAllLines(names));
+        for (String folder : folders) {
+            Path dir = Path.of(folder);
+            if (!Files.isDirectory(dir)) continue;
+            try (var walk = Files.walk(dir)) {
+                for (Path f : (Iterable<Path>) walk.filter(Files::isRegularFile)::iterator) {
+                    String n = dir.relativize(f).toString().replace(File.separatorChar, '/');
+                    if (known.contains(n) || (n.endsWith(".class") && known.contains(n.substring(0, n.lastIndexOf('/') + 1)))) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String unescape(String s) {
@@ -575,9 +632,15 @@ final class Tests {
         return b.toString();
     }
 
-    private static Spare start(Plan plan) throws IOException {
-        Path cover = null, loaded = null;
+    /** `record`: this JVM may be the one that notes the classes for the archive. */
+    private static Spare start(Plan plan, boolean record) throws IOException {
+        Path cover = null, loaded = null, list = null;
         List<String> cmd = new ArrayList<>(plan.command);
+        if (record && plan.archive != null) {
+            Files.createDirectories(plan.archive.to.getParent());
+            list = Files.createTempFile(plan.archive.to.getParent(), "", ".list");
+            cmd.add(1, "-XX:DumpLoadedClassList=" + list);
+        }
         if (plan.learn) {
             loaded = Files.createTempFile("bloodle", ".log");
             cmd.add(1, "-Xlog:class+load:file=" + loaded + "::filecount=0");
@@ -592,12 +655,12 @@ final class Tests {
         ProcessBuilder b = new ProcessBuilder(Host.fit(plan.java, cmd, home.resolve("args"))).directory(plan.cwd).redirectErrorStream(true);
         b.environment().clear();
         b.environment().putAll(plan.env);
-        return new Spare(plan, b.start(), cover, loaded);
+        return new Spare(plan, b.start(), cover, loaded, list);
     }
 
     private static void drop(Spare s) {
         s.process.destroyForcibly();
-        for (Path f : new Path[] {s.cover, s.loaded})
+        for (Path f : new Path[] {s.cover, s.loaded, s.list})
             if (f != null) s.process.onExit().thenRun(() -> { try { Files.deleteIfExists(f); } catch (IOException e) { /* a stray file */ } });
     }
 
@@ -605,6 +668,11 @@ final class Tests {
         Spare s;
         synchronized (SPARES) { s = SPARES.remove(plan.key); }
         if (s == null || !s.process.isAlive()) return null;
+        // Its jars come first, and a folder now has something of theirs.
+        if (s.plan.shared() && !plan.shared()) {
+            drop(s);
+            return null;
+        }
         // A project class now hides a library class the spare already holds.
         Set<String> names = new HashSet<>(known);
         for (String c : classpath) {
@@ -633,7 +701,7 @@ final class Tests {
                 if (old != null && old.process.isAlive()) { SPARES.put(plan.key, old); continue; }
                 // Another classpath or setting for the same module: the older spare is no use any more.
                 SPARES.values().removeIf(s -> { if (!s.plan.cwd.equals(plan.cwd)) return false; drop(s); return true; });
-                try { SPARES.put(plan.key, start(plan)); } catch (IOException e) { System.err.println("spare: " + e); }
+                try { SPARES.put(plan.key, start(plan, true)); } catch (IOException e) { System.err.println("spare: " + e); }
             }
             WANTED.clear();
             var it = SPARES.values().iterator();

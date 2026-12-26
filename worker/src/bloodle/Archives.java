@@ -6,14 +6,18 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.*;
 
-/** Makes the JVM class archives that let `bootRun` start an application without parsing its libraries again. */
+/** Makes the JVM class archives that let `bootRun` and test JVMs start without parsing their libraries again. */
 final class Archives {
     private static final int KEPT = 8;
 
     /** Waits for a running application to finish loading classes, then archives those of its jars. */
     static String later(Request req) {
+        return later(Path.of(req.get("list")), Path.of(req.get("to")), req.get("java"), req.all("classpath"));
+    }
+
+    static String later(Path list, Path to, String java, List<String> jars) {
         Thread t = new Thread(() -> {
-            try { make(Path.of(req.get("list")), Path.of(req.get("to")), req.get("java"), req.all("classpath")); }
+            try { make(list, to, java, jars); }
             catch (Exception e) { System.err.println("archive: " + e); }
         });
         t.setDaemon(true);
@@ -37,11 +41,16 @@ final class Archives {
             // The last line may be half written.
             String text = Files.readString(list);
             Files.writeString(dir.resolve("list"), text.substring(0, text.lastIndexOf('\n') + 1));
-            Process p = new ProcessBuilder(java + "/bin/java", "-Xshare:dump", "-XX:TieredStopAtLevel=1", "-XX:SharedClassListFile=" + dir.resolve("list"),
-                "-XX:SharedArchiveFile=" + dir.resolve("jsa"), "-cp", String.join(File.pathSeparator, jars))
+            Process p = new ProcessBuilder(Host.fit(java, List.of(java + "/bin/java", "-Xshare:dump", "-XX:TieredStopAtLevel=1", "-XX:SharedClassListFile=" + dir.resolve("list"),
+                "-XX:SharedArchiveFile=" + dir.resolve("jsa"), "-cp", String.join(File.pathSeparator, jars)), dir))
                 .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
             if (!p.waitFor(120, TimeUnit.SECONDS)) { p.destroyForcibly(); return; }
-            if (p.exitValue() != 0 || !Files.exists(dir.resolve("jsa"))) return;
+            if (p.exitValue() != 0 || !Files.exists(dir.resolve("jsa"))) {
+                // Not to be tried at every run.
+                Files.writeString(Path.of(to + ".no"), "");
+                Files.deleteIfExists(list);
+                return;
+            }
             Set<String> names = new TreeSet<>();
             for (String j : jars) {
                 try (ZipFile z = new ZipFile(j)) {
@@ -61,6 +70,9 @@ final class Archives {
     }
 
     private static void prune(Path dir) throws IOException {
+        // Lists of JVMs that were started ahead of time and never ran tests.
+        File[] lists = dir.toFile().listFiles((d, n) -> n.endsWith(".list") && new File(d, n).lastModified() < System.currentTimeMillis() - 3_600_000);
+        if (lists != null) for (File f : lists) f.delete();
         File[] all = dir.toFile().listFiles((d, n) -> n.endsWith(".jsa"));
         if (all == null || all.length <= KEPT) return;
         Arrays.sort(all, Comparator.comparingLong(File::lastModified).reversed());
