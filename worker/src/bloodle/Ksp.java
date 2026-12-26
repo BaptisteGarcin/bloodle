@@ -70,7 +70,8 @@ final class Ksp {
         Object builder = builderType.getConstructor().newInstance();
         Map<String, List<String>> given = new LinkedHashMap<>();
         for (String s : req.all("set")) { int t = s.indexOf('='); given.computeIfAbsent(s.substring(0, t), k -> new ArrayList<>()).add(s.substring(t + 1)); }
-        given.put("libraries", req.all("library"));
+        // KSP keeps the jars it reads open: on Windows those of this build have to be copies.
+        given.put("libraries", req.all("library").stream().map(Host::held).toList());
         if (aside != null) given.replaceAll((k, v) -> k.endsWith("OutputDir") || k.equals("outputBaseDir") || k.equals("cachesDir") ? List.of(aside.resolve(k).toString()) : v);
         for (Method m : builderType.getMethods()) {
             if (!m.getName().startsWith("set") || m.getParameterCount() != 1) continue;
