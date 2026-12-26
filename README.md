@@ -5,7 +5,7 @@ A build tool that takes Gradle's command line and build files. The engine is wri
 
 From the sources, on macOS (Apple silicon) or Linux:
 
-    ./build.sh      # needs Blood 0.0.22 and JAVA_HOME on a JDK 17+
+    ./build.sh      # needs Blood 0.0.23 and JAVA_HOME on a JDK 17+
     ./install.sh    # links ~/.local/bin/bloodle
     bloodle build
 

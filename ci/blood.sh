@@ -2,13 +2,13 @@
 # For build machines: unpacks the Blood toolchain bloodle is written for into DIR and prints the folder to put on PATH.
 # Usage: ci/blood.sh DIR
 set -eu
-version=0.0.22
+version=0.0.23
 pack=tar.gz
 case $(uname -sm) in
-  "Linux x86_64") name=linux-x86_64 sum=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b ;;
-  "Linux aarch64") name=linux-arm64 sum=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 ;;
-  "Darwin arm64") name=macos-arm64 sum=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
-  MINGW*" x86_64"|MSYS*" x86_64") name=windows-x86_64 pack=zip sum=52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff ;;
+  "Linux x86_64") name=linux-x86_64 sum=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;;
+  "Linux aarch64") name=linux-arm64 sum=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e ;;
+  "Darwin arm64") name=macos-arm64 sum=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355 ;;
+  MINGW*" x86_64"|MSYS*" x86_64") name=windows-x86_64 pack=zip sum=5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc ;;
   *) echo "no Blood toolchain for $(uname -sm)" >&2; exit 1 ;;
 esac
 mkdir -p "$1"
