@@ -499,8 +499,7 @@ class Export {
         def args = o.allCompilerArgs.collect { it.toString() }
         if (o.deprecation && !args.contains('-deprecation')) args << '-deprecation'
         if (want.any { it.name == 'module-info.java' }) {
-            // Tests may run as a module then.
-            need(set == 'main' && t.modularity.inferModulePath.get(), 'module-info.java')
+            need(t.modularity.inferModulePath.get(), 'module-info.java')
             if (o.javaModuleVersion.present) args += ['--module-version', o.javaModuleVersion.get()]
         }
         [level: level, released: o.release.present, boot: (o.bootstrapClasspath?.files ?: []).collect { it.path }, args: args, java_dirs: dirs(from), jdk: compiled(t),
@@ -630,8 +629,8 @@ class Export {
         need(t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
         def ss = tested(p, t)
         need(ss != null && ss.name != 'main', 'test classes')
-        // Its tests run as a module then.
-        need(!(t.hasProperty('modularity') && t.modularity.inferModulePath.get() && ss.allSource.files.any { it.name == 'module-info.java' } && tests(p, ss)), 'module-info.java')
+        // Its tests run as a module then: what is one on the classpath goes to the module path.
+        if (t.hasProperty('modularity') && t.modularity.inferModulePath.get() && ss.allSource.files.any { it.name == 'module-info.java' } && tests(p, ss)) tags << 'module\t+'
         def roots = foreigners(p, ss).collect { it.path }
         // Kotlin's plugin puts the target behind the name of each test.
         if (ss instanceof Side && t.targetName) tags << "suffix\t+[$t.targetName]".toString()

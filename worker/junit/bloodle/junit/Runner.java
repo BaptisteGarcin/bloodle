@@ -3,6 +3,7 @@ package bloodle.junit;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.*;
 
@@ -229,10 +230,14 @@ abstract class Runner {
     boolean filtered() { return !filters.isEmpty() || options.containsKey("name\t+") || options.containsKey("name\t-"); }
 
     /** Whether both the command line and the build want a test, `Class.method`. */
-    boolean wants(String id) {
+    boolean wants(String id) { return wants(Collections.singletonList(id), true); }
+
+    /** By any of the names a test goes by. `inside`: a class also selects the classes within it. */
+    boolean wants(List<String> ids, boolean inside) {
         List<String> own = options.getOrDefault("name\t+", Collections.emptyList());
-        return (filters.isEmpty() || filters.stream().anyMatch(f -> matches(f, id))) && (own.isEmpty() || own.stream().anyMatch(f -> matches(f, id)))
-            && options.getOrDefault("name\t-", Collections.emptyList()).stream().noneMatch(f -> matches(f, id));
+        Predicate<String> hit = f -> ids.stream().anyMatch(id -> matches(f, id, inside));
+        return (filters.isEmpty() || filters.stream().anyMatch(hit)) && (own.isEmpty() || own.stream().anyMatch(hit))
+            && options.getOrDefault("name\t-", Collections.emptyList()).stream().noneMatch(hit);
     }
 
     /** Loads and verifies, without initializing, the library classes of the last run, until there is work to do. */
@@ -270,9 +275,9 @@ abstract class Runner {
     }
 
     /** Gradle's --tests rules: `*` is a wildcard, a simple class name works, and a class selects its methods. */
-    static boolean matches(String filter, String id) {
+    static boolean matches(String filter, String id, boolean inside) {
         String regex = Arrays.stream(filter.split("\\*", -1)).map(Pattern::quote).collect(Collectors.joining(".*"));
         String prefix = !filter.isEmpty() && Character.isUpperCase(filter.charAt(0)) ? "(.*\\.)?" : "";
-        return id.matches(prefix + regex + "([.$].*)?");
+        return id.matches(prefix + regex + (inside ? "([.$].*)?" : "([.].*)?"));
     }
 }

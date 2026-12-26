@@ -161,7 +161,7 @@ final class JavaCompiler {
     }
 
     /** A module by its descriptor, or a jar that names itself one. */
-    private static boolean isModule(String entry) {
+    static boolean isModule(String entry) {
         File f = new File(entry);
         if (f.isDirectory()) return new File(f, "module-info.class").exists();
         if (!f.isFile() || !entry.endsWith(".jar")) return false;

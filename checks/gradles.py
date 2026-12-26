@@ -63,6 +63,19 @@ ODD={'settings.gradle':"rootProject.name = 'odd'\ninclude 'base', 'side', 'top'\
 def spread(n): return 'package p;\npublic class %sTest { @org.junit.Test public void alone() { org.junit.Assert.assertNull(System.setProperty("taken", "%s")); org.junit.Assert.assertTrue(A.n() >= 0); } }\n'%(n,n)
 FORKS={'settings.gradle':"rootProject.name = 'forks'\n",'data.db':'','build.gradle':"plugins { id 'java' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ndependencies { testImplementation 'junit:junit:4.13.2' }\ntest { maxParallelForks = 2 }\n",
 'src/main/java/p/A.java':'package p;\npublic class A { static int n() { return 0; } }\n','src/test/java/p/ATest.java':spread('A'),'src/test/java/p/BTest.java':spread('B')}
+# Tests that are the module they test.
+MODULE={'settings.gradle':"rootProject.name = 'forks'\n",'data.db':'','build.gradle':"""plugins { id 'java' }
+repositories { mavenCentral() }
+for (x in [1]) { }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }
+def patch = "--patch-module=shop=${sourceSets.main.java.destinationDirectory.get().asFile}"
+compileTestJava { options.compilerArgs << patch }
+test { useJUnitPlatform(); jvmArgs patch }
+""",
+'src/main/java/module-info.java':'module shop { exports p; }\n',
+'src/main/java/p/A.java':'package p;\npublic class A { static int n() { return 0; } }\n',
+'src/test/java/module-info.java':'module shop { requires org.junit.jupiter.api; opens p to org.junit.platform.commons; }\n',
+'src/test/java/p/ATest.java':'package p;\nclass ATest { @org.junit.jupiter.api.Test void named() { org.junit.jupiter.api.Assertions.assertEquals("shop", getClass().getModule().getName()); org.junit.jupiter.api.Assertions.assertEquals("shop", A.class.getModule().getName()); org.junit.jupiter.api.Assertions.assertEquals(0, A.n()); } }\n'}
 def project(version,F,java,n=''):
     n=n or version[0]; D={w:f'{S}/g{n}-{w}' for w in 'gb'}; home=f'{S}/g{n}-home'; shutil.rmtree(home,ignore_errors=True); E=dict(os.environ,BLOODLE_HOME=home,JAVA_HOME=java); good=True
     for d in D.values():
@@ -91,6 +104,20 @@ def forks():
     step,end=project('8.14.3',FORKS,os.environ['JAVA_HOME'],'f')
     step('a JVM for each class',native=False); step('one line, on two JVMs',('src/main/java/p/A.java','return 0;','return 1;')); step('another, on one',('src/main/java/p/A.java','return 1;','return 2;'),native=False)
     return end()
+# A name selects a class and its @Nested ones, not the static classes in it.
+NAMED={'settings.gradle':"rootProject.name = 'forks'\n",'data.db':'','build.gradle':"plugins { id 'java' }\nrepositories { mavenCentral() }\nfor (x in [1]) { }\ndependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }\ntest { useJUnitPlatform(); filter { includeTestsMatching '*Tests' } }\n",
+'src/main/java/p/A.java':'package p;\npublic class A { static int n() { return 0; } }\n',
+'src/test/java/p/OuterTests.java':'package p;\nimport org.junit.jupiter.api.*;\nclass OuterTests { @Test void top() {} static class Cases { @Test void in() {} static class DeepTests { @Test void deep() {} } } @Nested class Within { @Test void within() {} } }\n'}
+def named():
+    step,end=project('8.14.3',NAMED,os.environ['JAVA_HOME'],'n')
+    step('a name and nested classes',native=False); step('one line',('src/main/java/p/A.java','return 0;','return 1;'))
+    return end()
+def module():
+    step,end=project('8.14.3',MODULE,os.environ['JAVA_HOME'],'m')
+    step('tests that are a module',native=False); step('nothing'); step('a body',('src/main/java/p/A.java','return 0;','return 0 + 0;'))
+    step('a signature',('src/main/java/p/A.java','static int n()','static long n()'),('src/test/java/p/ATest.java','assertEquals(0, A.n())','assertEquals(0L, A.n())'))
+    step('a test added',('src/test/java/p/ATest.java','@org.junit.jupiter.api.Test void named','@org.junit.jupiter.api.Test void more() {} @org.junit.jupiter.api.Test void named'))
+    return end()
 def main():
     good=True; asked=sys.argv[2:]
     if not asked or '7' in asked: good=seven() and good
@@ -99,6 +126,8 @@ def main():
     if not asked or 'groovy' in asked: good=groovy() and good
     if not asked or 'odd' in asked: good=odd() and good
     if not asked or 'forks' in asked: good=forks() and good
+    if not asked or 'module' in asked: good=module() and good
+    if not asked or 'named' in asked: good=named() and good
     return good
 def seven():
     step,end=project('7.5',F,jdk())

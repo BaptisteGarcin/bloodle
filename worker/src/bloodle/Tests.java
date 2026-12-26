@@ -312,7 +312,7 @@ final class Tests {
 
     /** What a build says about its tests as a whole. The rest of the options is for each test JVM. */
     private record Settings(int forks, int every, boolean ignore, boolean lenient, int retries, int enough) {
-        private static final Set<String> KINDS = Set.of("forks", "every", "ignore", "lenient", "retry", "main");
+        private static final Set<String> KINDS = Set.of("forks", "every", "ignore", "lenient", "retry", "main", "module");
 
         static boolean mine(String option) { return KINDS.contains(option.substring(0, option.indexOf('\t'))); }
 
@@ -548,7 +548,14 @@ final class Tests {
         // Each time class data outgrows a threshold that starts at 21 MB, the whole heap is marked: Spring passes it many times. A project's own value wins.
         cmd.add("-XX:MetaspaceSize=256m");
         cmd.addAll(req.all("jvmarg"));
-        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, classpath), req.all("option").contains("main\told") ? "bloodle.junit.Old" : req.all("option").contains("main\tng") ? "bloodle.junit.Ng" : "bloodle.junit.TestMain", notes.toString()));
+        List<String> plain = classpath;
+        if (req.all("option").contains("module\t+")) {
+            // As Gradle does for tests that are a module.
+            List<String> modules = classpath.stream().filter(JavaCompiler::isModule).toList();
+            plain = classpath.stream().filter(c -> !modules.contains(c)).toList();
+            cmd.addAll(List.of("--module-path", String.join(File.pathSeparator, modules), "--add-modules", "ALL-MODULE-PATH"));
+        }
+        cmd.addAll(List.of("-cp", String.join(File.pathSeparator, plain), req.all("option").contains("main\told") ? "bloodle.junit.Old" : req.all("option").contains("main\tng") ? "bloodle.junit.Ng" : "bloodle.junit.TestMain", notes.toString()));
         Map<String, String> env = environment(req);
         StringBuilder key = new StringBuilder(String.join("\n", cmd)).append('\n').append(req.get("cwd"));
         env.forEach((k, v) -> { if (!SHELL.contains(k)) key.append('\n').append(k).append('=').append(v); });

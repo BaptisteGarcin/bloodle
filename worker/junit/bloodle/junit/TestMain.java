@@ -42,9 +42,16 @@ public final class TestMain extends Runner implements TestExecutionListener {
         if (again.isEmpty()) request.filters((ClassNameFilter) n -> FilterResult.includedIf(takes(n)));
         if (filtered() || !rest) request.filters((PostDiscoveryFilter) d -> {
             String id = d.getSource().map(TestMain::sourceName).orElse(null);
-            // A container without a source stays; its children decide.
-            if (!d.isTest()) return FilterResult.included("container");
-            return FilterResult.includedIf(id == null ? rest : wants(id));
+            // A container stays and its children decide, unless it is a method: tests made while it runs are not asked about.
+            if (!d.isTest() && !(d.getSource().orElse(null) instanceof MethodSource)) return FilterResult.included("container");
+            if (id == null) return FilterResult.includedIf(rest);
+            // As in Gradle, a name also selects the @Nested classes of a class, but not the static ones, which are on their own.
+            List<String> ids = new ArrayList<>();
+            ids.add(id);
+            for (TestDescriptor at = d.getParent().orElse(null); at != null; at = at.getParent().orElse(null)) {
+                if (at.getSource().orElse(null) instanceof ClassSource) ids.add(sourceName(at.getSource().get()));
+            }
+            return FilterResult.includedIf(wants(ids, false));
         });
         return request.build();
     }
