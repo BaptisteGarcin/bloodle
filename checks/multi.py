@@ -106,5 +106,7 @@ step('withJava()',lambda d: (sub('lib/build.gradle.kts','jvm();','jvm { withJava
 step('its Java',sub('lib/src/jvmMain/java/a/Z.java','return 1','return 2'),alone=False)
 step('used by Kotlin',write('app/src/jvmMain/kotlin/D.kt','package b\nfun d(z: a.Z) = z\n'),alone=False)
 step('its Kotlin',sub(A,'0 + 1','1 + 0'),alone=False)
+# A Gradle daemon that ran KSP may keep a jar of the build open, which Windows will not delete. That is Gradle's own.
+if os.name=='nt': subprocess.run([host.gradlew(g),'--stop'],cwd=g,capture_output=True)
 step('clean',args=('clean','jvmTest','jvmJar'),alone=False)
 sys.exit(bad)
