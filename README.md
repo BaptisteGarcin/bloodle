@@ -169,8 +169,8 @@ on changes, and at least once a day.
   of each module afterwards still compiles that module in full. Meanwhile bloodle warms up its compilers and gets a JVM
   ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
 
-In a Kotlin Multiplatform module, bloodle compiles and tests the JVM side (`jvmTest`, `jvmJar`; Kotlin 2.0 to 2.3 tried). Other targets, and
-modules with Java or processors of their own, stay in Gradle.
+In a Kotlin Multiplatform module, bloodle compiles and tests the JVM side (`jvmTest`, `jvmJar`; Kotlin 2.0 to 2.3 tried). KSP 2 on that side is run too. Other targets, and
+modules with Java or KSP 1, stay in Gradle.
 
 Always Gradle, whole build: KSP 1, Android modules, Kotlin 1.x, and tasks that fail when run apart. When nothing
 changed since Gradle ran such a build, bloodle says so in about 0.02 s without starting it: it remembers every file the build's

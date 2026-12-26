@@ -7,7 +7,7 @@ class Custom extends RuntimeException { Custom(String why) { super(why) } }
 
 /** The JVM side of a Multiplatform module, `main` or `test`: a source set to bloodle. `place`: where it is under the build's folders. */
 class Side {
-    String name, place, processResourcesTaskName, jarTaskName, compileJavaTaskName, kotlin
+    String name, place, processResourcesTaskName, jarTaskName, compileJavaTaskName, kotlin, ksp
     Object of
     String getCompileTaskName(String language) { language == 'kotlin' ? kotlin : null }
     Object getOutput() { of.output }
@@ -44,7 +44,7 @@ class Export {
         if (!multi(p)) return p.plugins.hasPlugin('java-base') ? p.sourceSets : []
         p.kotlin.targets.findAll { it.platformType.name == 'jvm' }.collectMany { target ->
             target.compilations.findAll { it.name in ['main', 'test'] }.collect { c ->
-                new Side(name: "$target.name-$c.name", place: "$target.name/$c.name", of: c, kotlin: c.compileKotlinTaskName, processResourcesTaskName: c.processResourcesTaskName, jarTaskName: c.name == 'main' ? target.artifactsTaskName : null)
+                new Side(name: "$target.name-$c.name", place: "$target.name/$c.name", ksp: "$target.name/$c.defaultSourceSet.name", of: c, kotlin: c.compileKotlinTaskName, processResourcesTaskName: c.processResourcesTaskName, jarTaskName: c.name == 'main' ? target.artifactsTaskName : null)
             }
         }
     }
@@ -667,7 +667,8 @@ class Export {
         // The task lists today's files; tomorrow's come from the same folders, minus what KSP itself writes there.
         def own = path(c.outputBaseDir.get()) + File.separator
         def roots = { Iterable<File> all -> all.findAll { !it.path.startsWith(own) } }
-        def kt = roots(p.kotlin.sourceSets[set].kotlin.srcDirs), jv = roots(p.sourceSets[set].java.srcDirs)
+        def side = multi(p) ? setOf(p) { it.name == set } : null
+        def kt = roots(side ? side.of.allKotlinSourceSets.collectMany { it.kotlin.srcDirs } : p.kotlin.sourceSets[set].kotlin.srcDirs), jv = side ? [] : roots(p.sourceSets[set].java.srcDirs)
         need(c.sourceRoots.files.every { f -> kt.any { f == it || f.path.startsWith(it.path + File.separator) } }, 'KSP source roots')
         need(c.commonSourceRoots.empty, 'common sources')
         kt.findAll { it.exists() }.each { put('sourceRoots', it) }
@@ -835,8 +836,8 @@ class Export {
 
     Map resources(Project p, Task t, String set) {
         // KSP adds its own folder.
-        def made = p.plugins.hasPlugin('com.google.devtools.ksp') ? [new File(p.layout.buildDirectory.get().asFile, "generated/ksp/$set/resources")] : []
         def side = multi(p) ? setOf(p) { it.name == set } : null
+        def made = p.plugins.hasPlugin('com.google.devtools.ksp') ? [new File(p.layout.buildDirectory.get().asFile, "generated/ksp/${side ? side.ksp : set}/resources")] : []
         def all = side ? side.of.allKotlinSourceSets*.resources : [p.sourceSets[set].resources], from = all.collectMany { it.srcDirs }
         copies(t, made.size(), side ? from : null)
         need(t.source.files.every { f -> (from + made).any { f.path.startsWith(it.path + File.separator) } }, 'resources from elsewhere')
@@ -846,7 +847,7 @@ class Export {
     }
 
     /** Whether a task is the one of a source set that processors have: `kaptKotlin`, `kaptTestKotlin`. */
-    static boolean named(Task t, Object set, String verb) { t.name == verb + (set.name == 'main' ? '' : set.name.capitalize()) + 'Kotlin' }
+    static boolean named(Task t, Object set, String verb) { t.name == verb + (set instanceof Side ? set.kotlin - 'compile' : (set.name == 'main' ? '' : set.name.capitalize()) + 'Kotlin') }
 
     /** Whether a set is a module's tests, and not one that stands on its own. */
     boolean tests(Project p, Object set) { set.name == 'test' && home(p, 'test') == p.path }
@@ -866,7 +867,13 @@ class Export {
             if (first && prepared(t)) e.first = true
             if (multi(p) && t instanceof JavaCompile) {
                 compiles = setOf(p) { t.destinationDirectory.get().asFile in it.output.classesDirs.files }
-                parts(t.source, { need(false, 'Java in a Multiplatform module') }, { root, patterns -> need(!root.exists(), 'Java in a Multiplatform module'); vacant << root.path })
+                // KSP has a folder for the Java its processors write, which may well stay empty.
+                def made = new File(p.layout.buildDirectory.get().asFile, 'generated/ksp').path + File.separator
+                parts(t.source, { need(false, 'Java in a Multiplatform module') }, { root, patterns ->
+                    def ksp = root.path.startsWith(made)
+                    need(!root.exists() || ksp && !root.listFiles(), 'Java in a Multiplatform module')
+                    if (!ksp) vacant << root.path
+                })
                 e.kind = 'group'
             }
             else if (t instanceof Delete && t.name == 'clean') { need(t.targetFiles.files == ([p.layout.buildDirectory.get().asFile] as Set), 'clean'); e.kind = 'clean' }

@@ -65,6 +65,24 @@ step('one test',args=(':lib:jvmTest','--tests','a.J'),change=sub(V,'= 8','= 9'),
 step('one test again',args=(':lib:jvmTest','--tests','a.J'),change=sub(V,'= 9','= 10'))
 step('a JavaScript target',sub('app/build.gradle.kts','jvm();','jvm(); js { nodejs() };'),alone=False)
 step('a body beside it',sub('app/src/commonMain/kotlin/B.kt','Box(1).x','Box(2).x'))
+# A processor for the JVM side, its main code and its tests.
+KSP={'2.1.0':'2.1.0-1.0.29','2.2.21':'2.2.21-2.0.5','2.3.0':'2.3.4'}.get(K)
+if KSP:
+    def processor(d):
+        sub('build.gradle.kts','apply false }','apply false; id("com.google.devtools.ksp") version "'+KSP+'" apply false }')(d)
+        sub('app/build.gradle.kts','kotlin("multiplatform") }','kotlin("multiplatform"); id("com.google.devtools.ksp") }')(d)
+        open(d+'/app/build.gradle.kts','a').write('kotlin { sourceSets { jvmMain.dependencies { implementation("com.squareup.moshi:moshi-kotlin:1.15.2") } } }\ndependencies { listOf("kspJvm", "kspJvmTest").forEach { add(it, "com.squareup.moshi:moshi-kotlin-codegen:1.15.2") } }\n')
+        open(d+'/gradle.properties','a').write('\nksp.useKSP2=true\norg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=1g\n')
+        write('app/src/jvmMain/kotlin/M.kt','package b\n@com.squareup.moshi.JsonClass(generateAdapter = true) data class M(val x: Int)\n')(d)
+        write('app/src/jvmTest/kotlin/V.kt','package b\nimport kotlin.test.*\nclass V { @Test fun t() = assertEquals(1, MJsonAdapter(com.squareup.moshi.Moshi.Builder().build()).fromJson("{\\"x\\":1}")!!.x) }\n')(d)
+    step('a processor',processor,alone=False)
+    step('what it reads',sub('app/src/jvmMain/kotlin/M.kt','val x: Int','val x: Int, val y: String = "y"'))
+    step('another class for it',write('app/src/jvmMain/kotlin/N.kt','package b\n@com.squareup.moshi.JsonClass(generateAdapter = true) data class N(val n: Int)\n'))
+    step('and gone again',lambda d: os.remove(d+'/app/src/jvmMain/kotlin/N.kt'))
+    step('something it refuses',sub('app/src/jvmMain/kotlin/M.kt','data class M','private data class M'),code=1,alone=False)  # a failed processor is Gradle's to confirm
+    step('put right',sub('app/src/jvmMain/kotlin/M.kt','private data class M','data class M'),alone=False)
+    step('one for the tests',write('app/src/jvmTest/kotlin/W.kt','package b\n@com.squareup.moshi.JsonClass(generateAdapter = true) data class W(val w: Int)\n'))
+    step('a common body with it',sub('app/src/commonMain/kotlin/B.kt','fun h() = platform()','fun h() = platform() + ""'))
 step('Java in the module',write('lib/src/jvmMain/java/Z.java','public class Z {}\n'),alone=False)
 step('used by the other module',sub('app/src/commonMain/kotlin/B.kt','fun h()','fun k() = 1\nfun h()'),alone=False)
 step('more of it',write('lib/src/jvmMain/java/Y.java','public class Y {}\n'),alone=False)
@@ -73,15 +91,5 @@ step('withJava()',lambda d: (sub('lib/build.gradle.kts','jvm();','jvm { withJava
 step('its Java',sub('lib/src/jvmMain/java/a/Z.java','return 1','return 2'),alone=False)
 step('used by Kotlin',write('app/src/jvmMain/kotlin/D.kt','package b\nfun d(z: a.Z) = z\n'),alone=False)
 step('its Kotlin',sub(A,'0 + 1','1 + 0'),alone=False)
-# A processor for the JVM side alone.
-KSP={'2.1.0':'2.1.0-1.0.29','2.3.0':'2.3.4'}.get(K)
-if KSP:
-    def ksp(d):
-        sub('build.gradle.kts','apply false }','apply false; id("com.google.devtools.ksp") version "'+KSP+'" apply false }')(d)
-        sub('app/build.gradle.kts','kotlin("multiplatform") }','kotlin("multiplatform"); id("com.google.devtools.ksp") }')(d)
-        open(d+'/app/build.gradle.kts','a').write('kotlin { sourceSets { jvmMain.dependencies { implementation("com.squareup.moshi:moshi-kotlin:1.15.2") } } }\ndependencies { add("kspJvm", "com.squareup.moshi:moshi-kotlin-codegen:1.15.2") }\n')
-        write('app/src/jvmMain/kotlin/M.kt','package b\n@com.squareup.moshi.JsonClass(generateAdapter = true) data class M(val x: Int)\n')(d)
-    step('a processor',ksp,alone=False)
-    step('what it reads',sub('app/src/jvmMain/kotlin/M.kt','val x: Int','val x: Int, val y: String'),alone=False)
 step('clean',args=('clean','jvmTest','jvmJar'),alone=False)
 sys.exit(bad)
