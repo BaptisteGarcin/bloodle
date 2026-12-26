@@ -67,7 +67,7 @@ class Export {
             need(a in known || ['-Xallow-no-source-files', '-Xplugin=', '-Xfriend-paths=', '-Xfragment', '-Xjava-source-roots=', '-Xjvm-default='].any { a.startsWith(it) } && !a.startsWith('-Xfragment-dep'), "$a in a Multiplatform module")
         }
         need(!(t.compilerOptions.languageVersion.orNull?.version?.startsWith('1.')), 'an old Kotlin language')
-        [args: args, call: folders.collect { "${it[0]}\t${it[1].path}".toString() }, dirs: folders*.get(1), jdk: hidden(hidden(t, 'DefaultKotlinJavaToolchain').get(), 'BuildJvm').get().javaHome.path]
+        [args: args, call: folders.collect { "${it[0]}\t${slashes(it[1].path)}".toString() }, dirs: folders*.get(1), jdk: hidden(hidden(t, 'DefaultKotlinJavaToolchain').get(), 'BuildJvm').get().javaHome.path]
     }
 
     /** Folders of classes in a language that stays in Gradle: Groovy, say. KSP has a folder elsewhere. */
