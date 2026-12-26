@@ -57,6 +57,15 @@ pub struct Module {
     junit_platform: bool = false,
     /// `useTestNG()`. Neither this nor the platform means JUnit 4, as in Gradle.
     ng: bool = false,
+    /// `java { withSourcesJar() }`
+    sources_jar: bool = false,
+    /// The `maven-publish` plugin and its one publication. `publish_problem`: what in it only Gradle can do.
+    maven_publish: bool = false,
+    publications: u64 = 0,
+    publish_problem: str = "",
+    pub_group: str = "",
+    pub_artifact: str = "",
+    pub_version: str = "",
     /// Spring Boot plugin version, or empty.
     boot: str = "",
     boot_main: str = "",
@@ -214,6 +223,7 @@ fn apply_plugin(mut m: Module, id: str, version: str) fails { Unsupported } {
         "java-library" => { m.java = true; m.java_library = true },
         "application" => { m.java = true; m.application = true },
         "base" => {},
+        "maven-publish" => m.maven_publish = true,
         "java-test-fixtures" => fixtures_set(mut m),
         // The version Gradle 8.14 brings.
         "jacoco" => if m.jacoco == "" { m.jacoco = "0.8.13" },
@@ -356,6 +366,11 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
                     if kv.0 != "mainClass" && kv.0 != "mainClassName" { fail no(b, file) }
                     m.main_class = text_of(kv.1, vars, file)?
                 }
+            },
+            // Only publishing reads this, so only publishing fails on what bloodle can't do.
+            "publishing" => {
+                if !m.maven_publish { fail no(n, file) }
+                publishing(mut m, block, vars, file) catch { Unsupported { what } => m.publish_problem = what.clone() }
             },
             "springBoot" => {
                 for b in block {
@@ -692,6 +707,10 @@ fn filter_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails 
 fn java_setting(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
     if n.op == Op.Call && n.text == "toolchain" && n.recv.len() == 0 {
         for b in n.block { java_setting(mut m, b, vars, file)? }
+        return
+    }
+    if n.op == Op.Call && n.text == "withSourcesJar" && n.recv.len() == 0 && n.args.len() == 0 && !n.has_block {
+        m.sources_jar = true
         return
     }
     let .Some(kv) = setting(n) else { fail no(n, file) }

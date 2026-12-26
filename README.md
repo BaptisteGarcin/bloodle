@@ -137,6 +137,8 @@ Native:
 - extra source sets with their own `Test` task, such as `integrationTest`: `sourceSets`, `extendsFrom`, `tasks.register<Test>`
   and `check.dependsOn`, with the main classes added as `compileClasspath += sourceSets.main.get().output`. The `testing.suites`
   DSL still needs Gradle
+- `java { withSourcesJar() }` and `publishToMavenLocal` for one publication of `components["java"]`. The POM is written, Gradle's
+  `.module` file is not. A `pom { }` block, signing and `publish` to a remote repository still need Gradle
 - `java-test-fixtures`: `src/testFixtures` and `testImplementation(testFixtures(project(..)))`. No fixtures JAR is made
 - the `jacoco` plugin on `test`: `jacocoTestReport` with `dependsOn(test)`, `finalizedBy` and the HTML, XML and CSV reports.
   Without `toolVersion`, JaCoCo 0.8.13 is used, which may not be the version your Gradle brought. Coverage limits

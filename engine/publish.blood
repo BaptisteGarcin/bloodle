@@ -1,0 +1,150 @@
+/// `withSourcesJar()` and `publishToMavenLocal`, for one publication of `components["java"]`.
+namespace bloodle
+
+fn publishing(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+    for b in block {
+        // Only `publish` reads these, and that is Gradle's.
+        if b.text == "repositories" && b.has_block { continue }
+        if b.op != Op.Call || b.text != "publications" || !b.has_block { fail no(b, file) }
+        for p in live(b.block, mut vars.clone(), file)? { publication_block(mut m, p, vars, file)? }
+    }
+}
+
+/// `create<MavenPublication>("x") { }`, or Groovy's `x(MavenPublication) { }`.
+fn publication_block(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    let typed = false
+    for a in n.args { if a.op == Op.Prop && a.text == "MavenPublication" { typed = true } }
+    if n.op != Op.Call || !typed || !n.has_block { fail no(n, file) }
+    m.publications += 1
+    let from = false
+    for b in live(n.block, mut vars.clone(), file)? {
+        if b.op == Op.Call && b.text == "from" && b.args.len() == 1 {
+            let c = chain(b.args[0])
+            if c.len() != 2 || c[0] != "components" || c[1] != "java" { fail no(b, file) }
+            from = true
+            continue
+        }
+        let .Some(kv) = setting(b) else { fail no(b, file) }
+        match kv.0 {
+            "groupId" => m.pub_group = text_of(kv.1, vars, file)?,
+            "artifactId" => m.pub_artifact = text_of(kv.1, vars, file)?,
+            "version" => m.pub_version = text_of(kv.1, vars, file)?,
+            _ => fail no(b, file),
+        }
+    }
+    if !from { fail no(n, file) }
+}
+
+/// What a module is known as once published: group, artifact, version.
+fn coordinates(m: Module) -> (str, str, str) {
+    (if m.pub_group != "" { m.pub_group.clone() } else { m.group.clone() }, if m.pub_artifact != "" { m.pub_artifact.clone() } else { m.name.clone() }, if m.pub_version != "" { m.pub_version.clone() } else { m.version.clone() })
+}
+
+fn pom_dependency(mut out: str, group: str, artifact: str, version: str, scope: str, exclude: Vec<str>) {
+    out.push("    <dependency>\n      <groupId>$group</groupId>\n      <artifactId>$artifact</artifactId>\n      <version>$version</version>\n      <scope>$scope</scope>\n")
+    if exclude.len() > 0 {
+        out.push("      <exclusions>\n")
+        for x in exclude {
+            let p = x.split(":")
+            out.push("        <exclusion>\n          <groupId>${p[0]}</groupId>\n          <artifactId>${p[1]}</artifactId>\n        </exclusion>\n")
+        }
+        out.push("      </exclusions>\n")
+    }
+    out.push("    </dependency>\n")
+}
+
+/// What `publishToMavenLocal` writes for a module: group, artifact, version and POM.
+fn publication(b: Build, i: u64) -> Vec<str> fails { Unsupported } {
+    let m = b.modules[i]
+    if m.publish_problem != "" { fail Unsupported { what: m.publish_problem.clone() } }
+    if m.publications != 1 { fail Unsupported { what: "${m.path}: not exactly one Maven publication" } }
+    if m.boot != "" || m.managed || m.jar_off { fail Unsupported { what: "${m.path}: publishing with Spring's plugins or without a jar" } }
+    let me = coordinates(m)
+    if me.0 == "" || me.2 == "" { fail Unsupported { what: "${m.path}: publishing without a group and a version" } }
+    let deps = ""
+    // Compile first: `api`, then Kotlin's library. Then `implementation`, then `runtimeOnly`.
+    for conf in ["api", "stdlib", "implementation", "runtimeOnly"] {
+        if conf == "stdlib" {
+            if m.kotlin != "" { pom_dependency(mut deps, "org.jetbrains.kotlin", "kotlin-stdlib", m.kotlin, "compile", []) }
+            continue
+        }
+        let scope: str = if conf == "api" { "compile" } else { "runtime" }
+        for d in m.deps {
+            if d.conf != conf { continue }
+            if d.platform || d.fixtures { fail Unsupported { what: "${m.path}: publishing a platform or test fixtures" } }
+            match d.target {
+                .Project { path } => {
+                    let found = false
+                    for x in b.modules {
+                        if x.path != path { continue }
+                        let c = coordinates(x)
+                        if c.0 == "" || c.2 == "" { fail Unsupported { what: "${x.path}: published without a group and a version" } }
+                        pom_dependency(mut deps, c.0, c.1, c.2, scope, d.exclude)
+                        found = true
+                    }
+                    if !found { fail Unsupported { what: "project $path is not in the build" } }
+                },
+                .External { notation } => {
+                    let p = notation.split(":")
+                    if p.len() != 3 || p[2] == "" || (p[0] == "org.jetbrains.kotlin" && p[1].starts_with("kotlin-stdlib")) || (p[0] == "org.jetbrains.kotlin" && p[1] == "kotlin-test") { fail Unsupported { what: "${m.path}: publishing $notation" } }
+                    pom_dependency(mut deps, p[0].clone(), p[1].clone(), p[2].clone(), scope, d.exclude)
+                },
+            }
+        }
+    }
+    for e in m.deps { for x in e.exclude { if x.contains("*") { fail Unsupported { what: "${m.path}: publishing a partial exclusion" } } } }
+    let list: str = if deps == "" { "".clone() } else { "  <dependencies>\n$deps  </dependencies>\n" }
+    let pom = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>${me.0}</groupId>\n  <artifactId>${me.1}</artifactId>\n  <version>${me.2}</version>\n$list</project>\n"
+    [me.0.clone(), me.1.clone(), me.2.clone(), pom]
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `20261231235959`, as Maven writes it, from seconds since 1970 in UTC.
+fn maven_time(seconds: u64) -> str {
+    let z = seconds / 86400 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1u64 } else { 0 })
+    let rest = seconds % 86400
+    "$year${two(month)}${two(day)}${two(rest / 3600)}${two(rest % 3600 / 60)}${two(rest % 60)}"
+}
+
+/// The versions listed so far, with this one, which becomes the latest.
+fn maven_metadata(old: str, group: str, artifact: str, version: str, time: str) -> str {
+    let versions: Vec<str> = []
+    let parts = old.split("<versions>")
+    if parts.len() > 1 {
+        for piece in parts[1].split("</versions>")[0].split("<version>") {
+            let ends = piece.split("</version>")
+            if ends.len() > 1 { versions.push(ends[0].clone()) }
+        }
+    }
+    if !versions.contains(version) { versions.push(version.clone()) }
+    let list = ""
+    for v in versions { list.push("      <version>$v</version>\n") }
+    let release: str = if version.ends_with("-SNAPSHOT") { "".clone() } else { "    <release>$version</release>\n" }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<metadata>\n  <groupId>$group</groupId>\n  <artifactId>$artifact</artifactId>\n  <versioning>\n    <latest>$version</latest>\n$release    <versions>\n$list    </versions>\n    <lastUpdated>$time</lastUpdated>\n  </versioning>\n</metadata>\n"
+}
+
+fn publish_local(p: Plan, t: Task) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let group = t.own.sets[0].clone()
+    let artifact = t.own.sets[1].clone()
+    let version = t.own.sets[2].clone()
+    let user = user_folder()
+    let base = "$user/.m2/repository/${group.replace(".", "/")}/$artifact"
+    let dir = "$base/$version"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/$artifact-$version.jar", std.sys.Fs.read(jar_path(p))?)?
+    if p.module.sources_jar { std.sys.Fs.write_atomic("$dir/$artifact-$version-sources.jar", std.sys.Fs.read(sources_jar_path(p))?)? }
+    std.sys.Fs.write_atomic("$dir/$artifact-$version.pom", std.bytes.of_str(t.own.sets[3]))?
+    let list = "$base/maven-metadata-local.xml"
+    let old = if std.sys.Fs.exists(list)? { std.sys.Fs.read_text(list) catch { _ => "" } } else { "".clone() }
+    std.sys.Fs.write_atomic(list, std.bytes.of_str(maven_metadata(old, group, artifact, version, maven_time((std.sys.Clock.wall().ns / 1000000000).to_u64()))))?
+    .Executed
+}

@@ -102,3 +102,11 @@ test "junit 4 and testng settings are read" {
     let three = try load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.test { useTestNG { suites(\"testng.xml\") } }"))
     assert three.is_err()
 }
+
+test "a maven publication is read, and only publishing minds the rest" {
+    let ok = "plugins { `java-library`\n `maven-publish` }\njava { withSourcesJar() }\npublishing { publications { create<MavenPublication>(\"maven\") { artifactId = \"x\"\n from(components[\"java\"]) } } }"
+    let m = load("/p", files("include(\"core\")", "", ok))?.modules[1]
+    assert m.sources_jar && m.publications == 1 && m.pub_artifact == "x" && m.publish_problem == ""
+    let odd = "plugins { java\n `maven-publish` }\npublishing { publications { create<MavenPublication>(\"maven\") { pom { name.set(\"n\") } } } }"
+    assert load("/p", files("include(\"core\")", "", odd))?.modules[1].publish_problem != ""
+}
