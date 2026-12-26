@@ -208,7 +208,7 @@ Modules are tested one at a time unless `org.gradle.parallel` or `--parallel` sa
 
 ## Only the tests an edit can reach
 
-`bloodle test --affected` leaves out the test classes that already passed with exactly the code they can reach, by following
+`bloodle test --affected` is quicker but not guaranteed (see the end of this section). It leaves out the test classes that already passed with exactly the code they can reach, by following
 the references in compiled classes. Their reports stay. Gradle has no such option, and `test` without it still runs everything.
 
 | resilience4j-core, one line changed in | Gradle, `test` | `test --affected` |
@@ -233,8 +233,18 @@ the references in compiled classes. Their reports stay. Gradle has no such optio
   ones that ran cover now. Some more tests run for that: those that share a Spring context or a class with changing static fields with one that
   runs, and those that can reach code which was covered and no longer is. All of them run if test classes run at the same
   time, if the classpath holds a jar built by the project, or with `forkEvery`, the test-retry plugin or JUnit 4 without the JUnit Platform.
-- It cannot see a test that only passes, or fails, because of what another one left behind; nor, with JaCoCo, one that takes another way because
-  of what was left in a library, a file or a database that contexts share. Run `test` before you push.
+
+**It is not guaranteed: a test it leaves out may fail in a full run.** It only compares the code and settings named above, and
+it assumes that the libraries it knows do nothing with the project's classes that references don't show. A test can be left
+out wrongly when its result depends on:
+
+- the date or time, randomness, or the order or timing of threads;
+- an environment variable of your shell that the build doesn't set itself;
+- the network, a database, a container or another program;
+- what another test left behind in the same JVM; with JaCoCo, also what was left in a library, a file or a database that
+  contexts share.
+
+Use it while you work, and run `test` without it before you push and in CI.
 
 ## Clean builds
 
