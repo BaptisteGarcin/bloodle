@@ -221,7 +221,7 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
     for s in c.skip {
         let parts = s.split(":")
         let known = false
-        for x in plans { if job_in(x, parts[parts.len() - 1].clone()).is_some() { known = true } }
+        for x in plans { if job_in(x, parts[parts.len() - 1].clone()).is_some() || exec_at(x.module, parts[parts.len() - 1].clone()) < x.module.execs.len() { known = true } }
         if !known { fail Unsupported { what: "-x $s" } }
     }
     for name in c.tasks {
@@ -235,6 +235,11 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
                 m.path == path || (path == "" && m.path == ":")
             } else { m.dir == dir || m.dir.starts_with("$dir/") }
             if !wanted { continue }
+            if plans[i].set == "" && exec_at(plans[i].module, leaf) < plans[i].module.execs.len() {
+                hits += 1
+                let _ = add_exec(mut tasks, plans, c.skip, i, leaf.clone())
+                continue
+            }
             let .Some(job) = job_in(plans[i], leaf) else { continue }
             if !has_job(plans[i], job) { continue }
             hits += 1

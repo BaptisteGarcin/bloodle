@@ -110,3 +110,12 @@ test "a maven publication is read, and only publishing minds the rest" {
     let odd = "plugins { java\n `maven-publish` }\npublishing { publications { create<MavenPublication>(\"maven\") { pom { name.set(\"n\") } } } }"
     assert load("/p", files("include(\"core\")", "", odd))?.modules[1].publish_problem != ""
 }
+
+test "exec tasks are read, and unused registered tasks are ignored" {
+    let script = "plugins { java }\nval web = tasks.register<Exec>(\"web\") { commandLine(\"npm\", \"run\", \"build\")\n workingDir = file(\"ui\") }\ntasks.processResources { dependsOn(web) }\ntasks.register(\"hello\") { doLast { println(\"hi\") } }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.execs.len() == 1 && m.execs[0].command.len() == 3 && m.execs[0].dir == "/p/core/ui"
+    assert m.wired.len() == 1 && m.wired[0].0 == "processResources"
+    let used = try load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.register(\"hello\") { }\ntasks.check { dependsOn(\"hello\") }"))
+    assert used.is_err()
+}
