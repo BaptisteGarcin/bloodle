@@ -25,6 +25,19 @@ def left(d):
     for f in glob.glob(d+'/*/build/test-results/jvmTest/*.xml'):
         for c in E.parse(f).getroot().iter('testcase'): o[f'{os.path.relpath(f,d)} {c.get("classname")} {c.get("name")}']=(c.find('failure') is not None,c.find('skipped') is not None)
     return o
+def holders(path):
+    """Windows: the processes that have a file open, with their command lines."""
+    import ctypes; from ctypes import wintypes as W
+    class Unique(ctypes.Structure): _fields_=[('pid',W.DWORD),('started',W.FILETIME)]
+    class Info(ctypes.Structure): _fields_=[('process',Unique),('name',W.WCHAR*256),('service',W.WCHAR*64),('type',W.DWORD),('status',W.ULONG),('session',W.DWORD),('restartable',W.BOOL)]
+    rm=ctypes.WinDLL('rstrtmgr'); session=W.DWORD(); key=ctypes.create_unicode_buffer(33)
+    if rm.RmStartSession(ctypes.byref(session),0,key): return []
+    try:
+        files=(W.LPCWSTR*1)(path); rm.RmRegisterResources(session,1,files,0,None,0,None)
+        n=W.UINT(20); need=W.UINT(); infos=(Info*20)(); why=W.DWORD()
+        if rm.RmGetList(session,ctypes.byref(need),ctypes.byref(n),infos,ctypes.byref(why)): return [f'{need.value} processes']
+        return [subprocess.run(['powershell','-NoProfile','-Command',f'(Get-CimInstance Win32_Process -Filter "ProcessId={i.process.pid}").CommandLine'],capture_output=True,text=True).stdout.strip()[:900] for i in infos[:n.value]]
+    finally: rm.RmEndSession(session)
 def step(label,change=None,args=('jvmTest','jvmJar'),code=0,alone=True):
     global bad
     if change:
@@ -36,6 +49,8 @@ def step(label,change=None,args=('jvmTest','jvmJar'),code=0,alone=True):
     if alone and 'using Gradle' in L.stderr: why.append('ran in Gradle '+L.stderr[:300])
     if any(x in L.stdout+L.stderr for x in ('e: e: ','w: w: ')): why.append('a mark twice')
     p,q=left(g),left(b); why+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]+(X.jars(g,b) if code==0 else [])
+    if why and os.name=='nt':
+        for j in glob.glob(b+'/*/build/libs/*.jar'): why+=[f'{os.path.basename(j)} is open in {h}' for h in holders(j)]
     bad|=bool(why); print(*(['DIFF' if why else 'OK  ',f'{label:32}',f'{t1-t:.2f}s/{t2-t1:.2f}s',*why]),flush=True)
 def sub(p,x,y):
     def f(d):
