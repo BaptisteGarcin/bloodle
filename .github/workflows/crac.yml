@@ -1,0 +1,33 @@
+# `test --crac`, which needs Linux and a JDK with CRaC. Not on every push: it depends on someone else's repository.
+name: crac
+on:
+  push:
+    branches: [main, wip/crac]
+    paths: [checks/crac.py, .github/workflows/crac.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  crac:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      BLOOD_TARGET: x86_64-unknown-linux-musl
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-package: jdk+crac
+          java-version: 17
+      - run: sudo apt-get update -q && sudo apt-get install -qy clang lld gcc git musl-dev
+      - run: sh ci/blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: |
+          export BLOOD_CC="$PWD/ci/musl-cc.sh"
+          (cd engine && blood pkg fetch)
+          ./build.sh
+      - run: |
+          grep -o jdk.crac "$JAVA_HOME/release"
+          mkdir -p "$RUNNER_TEMP/w"
+          python3 checks/crac.py "$RUNNER_TEMP/w"
