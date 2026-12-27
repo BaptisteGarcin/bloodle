@@ -352,6 +352,7 @@ reboot too. Any other change takes a new snapshot. A failure in a restored JVM i
 - No snapshot is taken while tests leave a connection to another program open, such as a container's database.
 - As with `--hot`, the clock, random seeds and caches are those the JVM had, and no coverage is taken.
 - Not on macOS or Windows.
+- On GitHub's Linux (4 cores), spring-petclinic, one method body changed: 19 s restored, 26 to 28 s without the option.
 
 ### A native Kotlin compiler (experimental)
 
