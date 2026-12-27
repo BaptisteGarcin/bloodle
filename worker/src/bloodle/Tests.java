@@ -501,7 +501,7 @@ final class Tests {
         }
         List<String> options = req.all("option").stream().filter(o -> !Settings.mine(o)).toList();
         boolean filtered = !req.all("filter").isEmpty() || options.stream().anyMatch(o -> o.startsWith("name\t"));
-        List<List<String>> shares = set.every == 0 && (set.forks == 1 || !req.all("filter").isEmpty() || !covering.isEmpty() || watched(plan)) ? List.of(List.of()) : shares(req.all("root"), skip, times, set, req.all("filter"));
+        List<List<String>> shares = set.every == 0 && (set.forks == 1 || !req.all("filter").isEmpty() || cover != null || !covering.isEmpty() && (covering.size() > 1 || !COVER.matcher(covering.get(0)).matches()) || watched(plan)) ? List.of(List.of()) : shares(req.all("root"), skip, times, set, req.all("filter"));
         long from = System.nanoTime();
         Set<String> suspects = new TreeSet<>();
         Integer kept = null;

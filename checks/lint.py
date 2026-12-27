@@ -128,7 +128,11 @@ def coverage():
         p,q=(re.sub('<sessioninfo[^>]*>','',open(x+'/build/reports/jacoco/test/jacocoTestReport.xml').read()) for x in d.values())
         if p!=q: bad.append(f'reports differ: {[(a,b) for a,b in zip(p.split(">"),q.split(">")) if a!=b][:4]}')
         OK=OK and not bad; print('DIFF' if bad else 'OK  ',f'coverage: {label}',*bad,flush=True)
-    step('first build'); step('an edit in another module',lambda:put('lib/src/main/java/l/Lib.java','1 : 2','5 - 4 : 2'))
+    def forks():
+        for i in range(3):
+            for x in d.values(): open(f'{x}/src/test/java/F{i}Test.java','w').write(f'import org.junit.jupiter.api.*; class F{i}Test {{ @Test void t() {{ Bare.n({i}); l.Lib.n({i}); }} }}\n')
+        put('build.gradle','useJUnitPlatform();','useJUnitPlatform(); maxParallelForks = 3;')
+    step('first build'); step('several JVMs',forks); step('an edit in another module',lambda:put('lib/src/main/java/l/Lib.java','1 : 2','5 - 4 : 2'))
     step('an edit in the unnamed package',lambda:put('src/main/java/Bare.java','3 : 4','6 - 3 : 4'))
     step("a report on a library's classes",lambda:put('build.gradle','classes/java/main\'))',"classes/java/main')); classDirectories.from(zipTree(configurations.testRuntimeClasspath.filter { it.name.startsWith('opentest4j') }.singleFile))"))
     step('and an edit with it',lambda:put('lib/src/main/java/l/Lib.java','5 - 4 : 2','1 : 2'))
