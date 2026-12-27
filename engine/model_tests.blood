@@ -93,3 +93,12 @@ test "test fixtures are read without gradle" {
     let one = try load("/p", files("include(\"core\")", "", "plugins { java }\ndependencies { implementation(testFixtures(project(\":core\"))) }"))
     assert one.is_err()
 }
+
+test "junit 4 and testng settings are read" {
+    let one = load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.test { useJUnit { excludeCategories(\"a.Slow\") } }"))?.modules[1]
+    assert !one.ng && !one.junit_platform && one.test_options.len() == 1
+    let two = load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.test { useTestNG { excludeGroups(\"slow\") } }"))?.modules[1]
+    assert two.ng && two.test_options.len() == 1
+    let three = try load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.test { useTestNG { suites(\"testng.xml\") } }"))
+    assert three.is_err()
+}

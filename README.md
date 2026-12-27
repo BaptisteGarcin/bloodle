@@ -141,7 +141,8 @@ Native:
 - the `jacoco` plugin on `test`: `jacocoTestReport` with `dependsOn(test)`, `finalizedBy` and the HTML, XML and CSV reports.
   Without `toolVersion`, JaCoCo 0.8.13 is used, which may not be the version your Gradle brought. Coverage limits
   (`jacocoTestCoverageVerification`) still need Gradle
-- JUnit Platform tests, `--tests`, `-x`, `-p`, `-q`, `--offline`, `--rerun-tasks`, `--continue`, `--args`
+- tests on the JUnit Platform, JUnit 4 (`useJUnit`, also Gradle's default) or TestNG (`useTestNG`), with their groups and
+  categories, and `--tests`, `-x`, `-p`, `-q`, `--offline`, `--rerun-tasks`, `--continue`, `--args`
 - `--rerun` for one task, `--dry-run`, `--info`, `--max-workers`, `-Dname=value`, and the options that only say how Gradle itself is to run
   (`--build-cache`, `--no-daemon`, `--priority`, `--configuration-cache`). `--warning-mode fail` goes to Gradle
 - annotation processors, toolchains among the JDKs already installed. Java 25 is tested. bloodle runs its worker on JDK 21, or

@@ -384,8 +384,9 @@ fn external_roots(mut out: Vec<Root>, m: Module, confs: Vec<str>) fails { Unsupp
             let implied = if p[0] == "org.jetbrains.kotlin" { m.kotlin.clone() } else { "" }
             let root = Root { group: p[0].clone(), name: p[1].clone(), version: if p.len() > 2 { p[2].clone() } else if m.managed { "" } else { implied }, platform: d.platform, exclude: d.exclude.clone() }
             if root.group == "org.jetbrains.kotlin" && root.name == "kotlin-test" {
-                if !m.junit_platform { fail Unsupported { what: "${m.path}: kotlin-test without useJUnitPlatform()" } }
-                out.push(Root { group: root.group.clone(), name: "kotlin-test-junit5", version: root.version.clone(), platform: false, exclude: [] })
+                // Kotlin's plugin picks the variant for the framework the tests run on.
+                let variant: str = if m.junit_platform { "kotlin-test-junit5" } else if m.ng { "kotlin-test-testng" } else { "kotlin-test-junit" }
+                out.push(Root { group: root.group.clone(), name: variant.clone(), version: root.version.clone(), platform: false, exclude: [] })
             }
             out.push(move root)
         }
@@ -467,7 +468,6 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
             p.runtime_jars = jars(mut r, roots, true)?
             let has_tests = p.kotlin_test.len() + p.java_test.len() > 0
             if has_tests {
-                if !p.module.junit_platform { fail Unsupported { what: "${p.module.path}: tests without useJUnitPlatform()" } }
                 roots = []
                 external_roots(mut roots, p.module, test_confs)?
                 for x in p.test_compile_modules { external_roots(mut roots, b.modules[x], ["api"])? }
@@ -478,11 +478,7 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
                 for x in p.test_runtime_modules { external_roots(mut roots, b.modules[x], run)? }
                 for x in p.fixtures_of { external_roots(mut roots, b.modules[x], fixtures_run())? }
                 p.test_runtime_jars = jars(mut r, roots, true)?
-                let junit = platform_version(p.test_runtime_jars)
-                if junit == "" { fail Unsupported { what: "${p.module.path}: no JUnit Platform engine on the test classpath" } }
-                // Gradle supplies the launcher itself when a build does not.
-                roots.push(Root { group: "org.junit.platform", name: "junit-platform-launcher", version: junit, platform: false, exclude: [] })
-                p.test_runtime_jars = jars(mut r, roots, true)?
+                framework(mut p, mut r, roots, "")?
             }
             roots = []
             external_roots(mut roots, p.module, ["annotationProcessor"])?
@@ -580,7 +576,10 @@ fn set_plan(b: Build, plans: Vec<Plan>, i: u64, s: ExtraSet, home: str, offline:
     m.test_env = s.ran.env.clone()
     m.test_assertions = s.ran.assertions
     let fixtures = s.name == FIXTURES
-    if !fixtures { m.junit_platform = s.ran.junit_platform }
+    if !fixtures {
+        m.junit_platform = s.ran.junit_platform
+        m.ng = s.ran.ng
+    }
     // Fixtures hand on what the main classes do: their `api` to compile against, all of it at run time.
     let compile: Vec<str> = []
     let run: Vec<str> = []
@@ -631,11 +630,7 @@ fn set_plan(b: Build, plans: Vec<Plan>, i: u64, s: ExtraSet, home: str, offline:
     for x in p.fixtures_of { external_roots(mut roots, b.modules[x], fixtures_run())? }
     p.test_runtime_jars = jars(mut r, roots, true)?
     if s.task && p.kotlin_main.len() + p.java_main.len() > 0 {
-        if !s.ran.junit_platform { fail Unsupported { what: "${p.module.path}: ${s.name} without useJUnitPlatform()" } }
-        let junit = platform_version(p.test_runtime_jars)
-        if junit == "" { fail Unsupported { what: "${p.module.path}: no JUnit Platform engine for ${s.name}" } }
-        roots.push(Root { group: "org.junit.platform", name: "junit-platform-launcher", version: junit, platform: false, exclude: [] })
-        p.test_runtime_jars = jars(mut r, roots, true)?
+        framework(mut p, mut r, roots, " for ${s.name}")?
     }
     p.runtime_jars = p.test_runtime_jars.clone()
     // Gradle's plugin watches every test task; the report reads `test`'s data only.
@@ -650,6 +645,31 @@ fn set_plan(b: Build, plans: Vec<Plan>, i: u64, s: ExtraSet, home: str, offline:
 fn set_roots(mut out: Vec<Root>, m: Module, confs: Vec<str>) fails { Unsupported } {
     external_roots(mut out, m, confs)?
     if m.kotlin != "" && !confs.contains("api") { out.push(Root { group: "org.jetbrains.kotlin", name: "kotlin-stdlib", version: if m.managed { "" } else { m.kotlin.clone() }, platform: false, exclude: [] }) }
+}
+
+/// What the tests need to run on their framework. `roots`: what their runtime classpath was resolved from.
+fn framework(mut p: Plan, mut r: Repo, roots: Vec<Root>, whose: str) needs { std.sys.Fs, std.sys.Process } fails { Unsupported, ResolveError, std.sys.IoError } {
+    if p.module.junit_platform {
+        let junit = platform_version(p.test_runtime_jars)
+        if junit == "" { fail Unsupported { what: "${p.module.path}: no JUnit Platform engine$whose" } }
+        // Gradle supplies the launcher itself when a build does not.
+        let all = roots.clone()
+        all.push(Root { group: "org.junit.platform", name: "junit-platform-launcher", version: junit, platform: false, exclude: [] })
+        p.test_runtime_jars = jars(mut r, all, true)?
+        return
+    }
+    let found = false
+    for j in p.test_runtime_jars {
+        let parts = j.split("/")
+        let file = parts[parts.len() - 1].clone()
+        let right = if p.module.ng { file.starts_with("testng-7.") || file.starts_with("testng-6.9") || file.starts_with("testng-6.1") } else { file.starts_with("junit-4.") || file.starts_with("junit-dep-4.") }
+        if right { found = true }
+    }
+    if !found { fail Unsupported { what: "${p.module.path}: no ${if p.module.ng { "TestNG 6.9 or later" } else { "JUnit 4" }}$whose" } }
+    // As the worker is told by Gradle's description.
+    let options: Vec<str> = if p.module.ng { ["main\tng", "ng\t+policy=skip", "ng\t+ordered=false", "ng\t+grouped=false"] } else { ["main\told"] }
+    for o in p.module.test_options { options.push(o.clone()) }
+    p.module.test_options = options
 }
 
 /// What Gradle's `jacoco` plugin sets up for `test` and `jacocoTestReport`, from the same artifacts.
