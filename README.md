@@ -423,3 +423,4 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/kc.py DIR` | Kotlin compiled by kc, given in `BLOODLE_KC` (bloodle alone) |
 | `checks/projects.py DIR` | open source projects as they are, with times; `BLOODLE_KC` adds kc |
 | `checks/bench.py DIR` | the timings without Spring |
+| `checks/bench_spring.py DIR` | the Spring timings: 1 or 8 test contexts, with JaCoCo and AOT processing as wanted |
