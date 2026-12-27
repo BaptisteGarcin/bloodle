@@ -240,6 +240,16 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
         }
         if hits == 0 { fail Unsupported { what: "task $name" } }
     }
+    // A report asked for, or following the tests, is made once they have run.
+    let tested: Vec<u64> = []
+    for i in 0..tasks.len() { if tasks[i].job == Job.Test { tested.push(i) } }
+    for i in tested {
+        let module = tasks[i].module
+        if plans[module].module.jacoco_follows {
+            if add_job(mut tasks, plans, c.skip, module, Job.Coverage) is .Some(r) { add_unique(mut tasks[r].closes, i) }
+        }
+        for r in 0..tasks.len() { if tasks[r].job == Job.Coverage && tasks[r].module == module { add_unique(mut tasks[r].needs_tasks, i) } }
+    }
     // `clean build` cleans before anything else touches a build directory.
     let cleans: Vec<u64> = []
     for i in 0..tasks.len() { if tasks[i].job == Job.Clean { cleans.push(i) } }

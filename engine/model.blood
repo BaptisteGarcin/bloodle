@@ -42,6 +42,15 @@ pub struct Module {
     /// `NAME=value`, escaped as the worker reads it.
     test_env: Vec<str> = [],
     test_assertions: bool = true,
+    /// JaCoCo's version when its plugin is applied, or empty.
+    jacoco: str = "",
+    jacoco_html: bool = true,
+    jacoco_xml: bool = false,
+    jacoco_csv: bool = false,
+    /// `test { finalizedBy(jacocoTestReport) }`
+    jacoco_follows: bool = false,
+    /// `jacocoTestReport { dependsOn(test) }`
+    jacoco_needs_test: bool = false,
     main_class: str = "",
     junit_platform: bool = false,
     /// Spring Boot plugin version, or empty.
@@ -197,6 +206,8 @@ fn apply_plugin(mut m: Module, id: str, version: str) fails { Unsupported } {
         "java-library" => { m.java = true; m.java_library = true },
         "application" => { m.java = true; m.application = true },
         "base" => {},
+        // The version Gradle 8.14 brings.
+        "jacoco" => if m.jacoco == "" { m.jacoco = "0.8.13" },
         "org.springframework.boot" => {
             if version == "" { fail Unsupported { what: "${m.path}: Spring Boot plugin without a version" } }
             m.boot = version.clone()
@@ -343,6 +354,14 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
                     m.boot_main = text_of(kv.1, vars, file)?
                 }
             },
+            "jacoco" => {
+                if m.jacoco == "" { fail no(n, file) }
+                for b in block {
+                    let .Some(kv) = setting(b) else { fail no(b, file) }
+                    if kv.0 != "toolVersion" { fail no(b, file) }
+                    m.jacoco = text_of(kv.1, vars, file)?
+                }
+            },
             "dependencyManagement" => for b in block { managed_setting(mut m, b, vars, file)? },
             "allOpen" | "noArg" => {
                 let id = if n.text == "allOpen" { "allopen" } else { "noarg" }
@@ -427,6 +446,10 @@ fn task(mut m: Module, n: Node, on: str, vars: Map<str, str>, file: str) fails {
                     _ => fail no(b, file),
                 }
             }
+        },
+        "jacocoTestReport" => {
+            if m.jacoco == "" { fail no(n, file) }
+            for b in block { jacoco_report(mut m, b, inner, file)? }
         },
         "wrapper" => {},
         _ => fail no(n, file),
@@ -523,6 +546,9 @@ fn test_settings(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str
             m.test_env.push("${text_of(b.args[0], vars, file)?}=$value")
         } else if plain && (b.text == "include" || b.text == "exclude") && b.args.len() > 0 {
             test_patterns(mut m, b, "file", if b.text == "include" { "+" } else { "-" }, vars, file)?
+        } else if plain && b.text == "finalizedBy" && b.args.len() == 1 {
+            if m.jacoco == "" || task_name(b.args[0]) != "jacocoTestReport" { fail no(b, file) }
+            m.jacoco_follows = true
         } else if plain && b.text == "setForkEvery" && b.args.len() == 1 {
             every(mut m, b.args[0], vars, file)?
         } else if b.op == Op.Call && b.text == "testLogging" {
@@ -546,6 +572,44 @@ fn test_settings(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str
                 _ => fail no(b, file),
             }
         } else { fail no(b, file) }
+    }
+}
+
+/// The task meant by `tasks.test`, `test`, `"test"` or `tasks.named("test")`, or empty.
+fn task_name(n: Node) -> str {
+    if n.op == Op.Text { return n.text.clone() }
+    if n.op == Op.Call && (n.text == "named" || n.text == "getByName") && n.args.len() == 1 && n.args[0].op == Op.Text { return n.args[0].text.clone() }
+    let name = dotted(n)
+    if name.starts_with("tasks.") { name[6..].clone() } else { name }
+}
+
+fn jacoco_report(mut m: Module, b: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if b.op == Op.Call && b.text == "dependsOn" && b.recv.len() == 0 && !b.has_block && b.args.len() == 1 && task_name(b.args[0]) == "test" {
+        m.jacoco_needs_test = true
+        return
+    }
+    if b.op != Op.Call || b.text != "reports" || b.args.len() > 0 || !b.has_block { fail no(b, file) }
+    for x in live(b.block, mut vars.clone(), file)? {
+        if x.op == Op.Call && x.has_block && x.recv.len() == 0 && x.args.len() == 0 {
+            for y in x.block {
+                let .Some(kv) = setting(y) else { fail no(y, file) }
+                if kv.0 != "required" { fail no(y, file) }
+                jacoco_format(mut m, x.text, flag_of(kv.1, vars, file)?, x, file)?
+            }
+        } else {
+            let .Some(kv) = setting(x) else { fail no(x, file) }
+            if !kv.0.ends_with(".required") { fail no(x, file) }
+            jacoco_format(mut m, kv.0[0..kv.0.len() - 9].clone(), flag_of(kv.1, vars, file)?, x, file)?
+        }
+    }
+}
+
+fn jacoco_format(mut m: Module, format: str, on: bool, n: Node, file: str) fails { Unsupported } {
+    match format {
+        "html" => m.jacoco_html = on,
+        "xml" => m.jacoco_xml = on,
+        "csv" => m.jacoco_csv = on,
+        _ => fail no(n, file),
     }
 }
 

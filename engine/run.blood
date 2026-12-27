@@ -635,7 +635,13 @@ fn plans_named(plans: Vec<Plan>, paths: Vec<str>) -> Vec<u64> {
 
 fn call_of(p: Plan, t: Task) -> TestCall {
     if t.call is .Some(c) { return c.clone() }
-    TestCall { jdk: p.test_jdk.clone(), args: p.module.test_jvm_args.clone(), assertions: p.test_assertions, env: p.test_env.clone(), options: p.module.test_options.clone(), modules: p.test_runtime_modules.clone(), jars: p.test_runtime_jars.clone() }
+    let c = TestCall { jdk: p.test_jdk.clone(), args: p.module.test_jvm_args.clone(), assertions: p.test_assertions, env: p.test_env.clone(), options: p.module.test_options.clone(), modules: p.test_runtime_modules.clone(), jars: p.test_runtime_jars.clone() }
+    if p.coverage_agent != "" {
+        // As Gradle's plugin says it.
+        c.args.push("-javaagent:${p.coverage_agent}=destfile=${p.coverage_data},append=true,inclnolocationclasses=false,dumponexit=true,output=file,jmx=false")
+        c.extra.push(p.coverage_data.clone())
+    }
+    c
 }
 
 fn test_key(c: TestCall, entries: Vec<str>, o: Options) -> str {
@@ -1785,7 +1791,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                 finish(mut w.state, w.state_file, w.outputs)?
                 if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest || tasks[w.task].job == Job.KaptMain || tasks[w.task].job == Job.KaptTest { for p in mut plans { list_sources(mut p)? } }
                 settle(mut e, tasks, w.task, .Executed, reply.log, o)?
-            } else if apart(tasks[w.task].job) && reply.result != "faults" {
+            } else if apart(tasks[w.task].job) && reply.result != "faults" && o.gradle.len() > 0 {
                 // Gradle has the last word.
                 e.handed[w.task] = true
                 e.started[w.task] = false
