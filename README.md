@@ -14,7 +14,7 @@ On Windows (x86-64):
     sh build.sh     # in Git Bash; also needs Clang 16+, lld-link and Visual Studio's C++ tools
     powershell -ExecutionPolicy Bypass -File install.ps1
 
-`get.sh` (`get.ps1` on Windows) installs a published release instead, with no Blood or C compiler, once there is one. On Linux the program is
+`get.sh` (`get.ps1` on Windows) installs a published release instead, with no Blood or C compiler. On Linux the program is
 static; it needs `curl` and a JDK.
 
 ## Timings
