@@ -4,6 +4,8 @@ import os,shutil,subprocess,sys,time
 S=os.path.abspath(sys.argv[1]); sys.argv=['x',S]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,projects as P
 repo,commit,_,_=P.PROJECTS['petclinic']
 src=P.fetch('petclinic',repo,commit)
+# Testcontainers finds Docker's socket whatever DOCKER_HOST says. GitHub's machines are thrown away afterwards.
+if os.environ.get('GITHUB_ACTIONS')=='true': subprocess.run(['sudo','systemctl','stop','docker.socket','docker.service'])
 d=f'{S}/crac'; shutil.rmtree(d,ignore_errors=True); shutil.copytree(src,d,symlinks=True)
 with open(d+'/gradle.properties','a') as f: f.write('\norg.gradle.caching=false\n')
 env=dict(os.environ,BLOODLE_HOME=f'{S}/home-crac',DOCKER_HOST='tcp://127.0.0.1:1')

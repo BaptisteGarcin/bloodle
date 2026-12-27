@@ -138,7 +138,10 @@ final class Tests {
     private static boolean crac(Request req) throws IOException {
         if (!System.getProperty("os.name").startsWith("Linux")) return false;
         Path release = Path.of(req.get("java"), "release");
-        return Files.exists(release) && Files.readString(release).contains("jdk.crac");
+        // The warp engine is Azul's: others need privileges.
+        if (!Files.exists(release)) return false;
+        String said = Files.readString(release);
+        return said.contains("jdk.crac") && said.contains("Azul");
     }
 
     /** What the classes of a snapshot were, or null if there is none. */

@@ -341,6 +341,18 @@ project's code keeps the cache; a change of a library, the JDK or a JVM setting 
 - On spring-petclinic without its ahead-of-time tests, on JDK 27 (Apple M1 Pro): one line, then `test`, 16.7 s instead of 19.5 s
   from a new JVM, and 15.3 s instead of 16.1 s with a JVM ready. Not tried on Windows or Linux.
 
+`bloodle test --crac` (Linux, experimental) is `--hot` with the test JVM on disk between two runs rather than in memory: after a
+run that passes, it is written there with CRaC, and the next run restores it and puts the changed method bodies into it, after a
+reboot too. Any other change takes a new snapshot. A failure in a restored JVM is run again in a new one. Limits:
+
+- Only Azul Zulu's JDK with CRaC (its `crac` build) is used. A company's own JDK, with its certificates or changes, is not one:
+  its certificates can be given to Zulu (`-Djavax.net.ssl.trustStore=...`), other changes cannot, and tests may then differ.
+- **A snapshot is the memory of the test JVM in a file**, under `~/.bloodle/crac`: passwords and tokens that tests used can be
+  read from it. It takes a few hundred megabytes, and those of the last three modules are kept.
+- No snapshot is taken while tests leave a connection to another program open, such as a container's database.
+- As with `--hot`, the clock, random seeds and caches are those the JVM had, and no coverage is taken.
+- Not on macOS or Windows.
+
 ### A native Kotlin compiler (experimental)
 
 `BLOODLE_KC=/path/to/kc` compiles Kotlin with [this fork of kc](https://github.com/BaptisteGarcin/kotlin-compiler-go), a
