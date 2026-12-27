@@ -305,7 +305,9 @@ compiler has to warm up; the worker then stays for 3 hours.
 `--affected` (above) · `--test-forks=N` (test classes on N JVMs at once, though the build asks for one; those that fail
 only because of which others shared their JVM send the task to Gradle) · `--no-fallback` · `--classpaths` prints each module's resolved jars.
 
-State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 3 idle hours.
+State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). The worker exits after 3 idle hours. As it does, its
+JVM keeps the classes it loaded in an archive of about 100 MB (`~/.bloodle/worker/*.jsa`, the last three), from which the next
+worker starts: on `fixtures/multi`, the first build after `--stop` took 2.85 s instead of 4.04 s (Linux, JDK 21).
 
 On Windows, where Blood has no Unix sockets, the worker listens on a port of `127.0.0.1` and only answers who knows the key in
 `~/.bloodle/worker/*.port`, a file for the user alone. `BLOODLE_PORT=yes` does the same elsewhere.
