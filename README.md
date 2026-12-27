@@ -134,6 +134,9 @@ Native:
 - in a `test` block: `useJUnitPlatform` with its tags and engines, `filter`, `include`, `exclude`, `maxParallelForks`,
   `forkEvery`, `ignoreFailures`, `environment`, `systemProperty`, `jvmArgs`, the heap sizes and `enableAssertions`, with
   values written out in the script
+- extra source sets with their own `Test` task, such as `integrationTest`: `sourceSets`, `extendsFrom`, `tasks.register<Test>`
+  and `check.dependsOn`, with the main classes added as `compileClasspath += sourceSets.main.get().output`. The `testing.suites`
+  DSL still needs Gradle
 - the `jacoco` plugin on `test`: `jacocoTestReport` with `dependsOn(test)`, `finalizedBy` and the HTML, XML and CSV reports.
   Without `toolVersion`, JaCoCo 0.8.13 is used, which may not be the version your Gradle brought. Coverage limits
   (`jacocoTestCoverageVerification`) still need Gradle

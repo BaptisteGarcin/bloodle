@@ -179,6 +179,10 @@ pub struct Plan {
     coverage_data: str = "",
     coverage: OwnCall = OwnCall {},
     coverage_writes: Vec<str> = [],
+    /// For an extra source set: its test task, and how that one is ordered.
+    set_task: bool = false,
+    in_check: bool = false,
+    after_test: bool = false,
 }
 
 const JOBS: [(str, Job); 29] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest), ("jacocoTestReport", Job.Coverage)]
@@ -193,7 +197,36 @@ fn job_name(job: Job) -> str {
     ""
 }
 
+fn capital(s: str) -> str { "${std.text.ascii_upper_str(s[0..1].clone())}${s[1..]}" }
+
+/// The task of this plan that `leaf` names. An extra source set has names of its own.
+pub fn job_in(p: Plan, leaf: str) -> Option<Job> {
+    if p.set == "" { return job_named(leaf) }
+    for job in [Job.KotlinMain, Job.JavaMain, Job.Resources, Job.Classes, Job.Test] { if job_name_in(p, job) == leaf { return .Some(job) } }
+    .None
+}
+
+fn job_name_in(p: Plan, job: Job) -> str {
+    if p.set == "" { return job_name(job) }
+    match job {
+        .KotlinMain => "compile${capital(p.set)}Kotlin",
+        .JavaMain => "compile${capital(p.set)}Java",
+        .Resources => "process${capital(p.set)}Resources",
+        .Classes => "${p.set}Classes",
+        .Test => p.set.clone(),
+        _ => job_name(job),
+    }
+}
+
 fn has_job(p: Plan, job: Job) -> bool {
+    if p.set != "" {
+        return match job {
+            .KotlinMain => p.module.kotlin != "",
+            .JavaMain | .Resources | .Classes => true,
+            .Test => p.set_task,
+            _ => false,
+        }
+    }
     match job {
         .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Lint | .LintReport | .Detekt => false,
         .Coverage => p.module.java && p.module.jacoco != "",
@@ -211,8 +244,9 @@ fn add_unique(mut v: Vec<u64>, x: u64) { if !v.contains(x) { v.push(x) } }
 fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, job: Job) -> Option<u64> {
     if !has_job(plans[module], job) { return .None }
     let path = plans[module].module.path.clone()
-    let id = if path == ":" { ":${job_name(job)}" } else { "$path:${job_name(job)}" }
-    for s in skip { if s == id || s == job_name(job) { return .None } }
+    let name = job_name_in(plans[module], job)
+    let id = if path == ":" { ":$name" } else { "$path:$name" }
+    for s in skip { if s == id || s == name { return .None } }
     for i in 0..tasks.len() { if tasks[i].id == id { return .Some(i) } }
     let deps: Vec<u64> = []
     let local: Vec<Job> = match job {
@@ -243,6 +277,8 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
         .Test => for m in p.test_runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Classes) is .Some(t) { add_unique(mut deps, t) } },
         .Run | .BootRun => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Classes) is .Some(t) { add_unique(mut deps, t) } },
         .DistZip | .DistTar | .Install | .BootJar => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Jar) is .Some(t) { add_unique(mut deps, t) } },
+        // `check.dependsOn(integrationTest)`
+        .Check => for k in 0..plans.len() { if plans[k].in_check && plans[k].module.path == p.module.path { if add_job(mut tasks, plans, skip, k, Job.Test) is .Some(t) { add_unique(mut deps, t) } } },
         .Coverage => if p.module.jacoco_needs_test { if add_job(mut tasks, plans, skip, module, Job.Test) is .Some(t) { add_unique(mut deps, t) } },
         _ => {},
     }
@@ -477,6 +513,10 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
         }
         plans.push(move p)
     }
+    for i in 0..b.modules.len() {
+        check_sets(b.modules[i])?
+        for s in b.modules[i].sets { plans.push(set_plan(b, plans, i, s, home, offline)?) }
+    }
     // A module with no Kotlin of its own that Kotlin compiles against still has to say what it holds as Kotlin reads it.
     for k in 0..plans.len() {
         if plans[k].module.kotlin == "" { continue }
@@ -490,6 +530,69 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
         }
     }
     plans
+}
+
+/// An extra source set, compiled and tested beside its module's `main`.
+fn set_plan(b: Build, plans: Vec<Plan>, i: u64, s: ExtraSet, home: str, offline: bool) -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Unsupported, ResolveError, std.sys.IoError } {
+    let main = plans[i]
+    let m = main.module.clone()
+    m.test_jvm_args = s.ran.jvm_args.clone()
+    m.test_options = s.ran.options.clone()
+    m.test_env = s.ran.env.clone()
+    m.test_assertions = s.ran.assertions
+    m.junit_platform = s.ran.junit_platform
+    let compile = closure(s, ["${s.name}Implementation", "${s.name}CompileOnly"])
+    let run = closure(s, ["${s.name}Implementation", "${s.name}RuntimeOnly"])
+    let p = Plan { module: m, build_dir: main.build_dir.clone(), set: s.name.clone(), set_task: s.task, in_check: s.in_check, after_test: s.after_test }
+    p.jdk = main.jdk.clone()
+    p.level = main.level
+    p.released = main.released
+    p.compiler = main.compiler.clone()
+    p.kotlin_plugins = main.kotlin_plugins.clone()
+    p.test_env = s.ran.env.clone()
+    p.test_assertions = s.ran.assertions
+    let dir = p.module.dir.clone()
+    p.kotlin_dirs = ["$dir/src/${s.name}/kotlin", "$dir/src/${s.name}/java"]
+    p.java_dirs = ["$dir/src/${s.name}/java"]
+    p.resource_dirs = ["$dir/src/${s.name}/resources"]
+    list_sources(mut p)?
+    for f in p.java_main { if f.ends_with("/module-info.java") { fail Unsupported { what: "module-info.java" } } }
+    if p.module.kotlin != "" && below_all(["$dir/src/${s.name}/kotlin"], ".java")?.len() > 0 { fail Unsupported { what: "Java files in src/${s.name}/kotlin" } }
+    settings_from_module(mut p)
+    p.kotlin_name = "${main.kotlin_name}_${s.name}"
+    if s.main_compile { p.compile_modules.push(i) }
+    if s.main_run { p.test_runtime_modules.push(i) }
+    for x in reach(b, i, compile, true)? { add_unique(mut p.compile_modules, x) }
+    for x in reach(b, i, run, false)? { add_unique(mut p.test_runtime_modules, x) }
+    let r = Repo { home: "$home/m2", urls: p.module.repos.clone(), offline, level: p.level, poms: Map.new(), managed: Managed { boms: p.module.managed_boms.clone(), versions: p.module.managed_versions.clone(), props: p.module.bom_props.clone() } }
+    let roots: Vec<Root> = []
+    set_roots(mut roots, p.module, compile)?
+    for x in p.compile_modules { if x != i { external_roots(mut roots, b.modules[x], ["api"])? } }
+    p.compile_jars = jars(mut r, roots, false)?
+    roots = []
+    set_roots(mut roots, p.module, run)?
+    for x in p.test_runtime_modules { if x != i { external_roots(mut roots, b.modules[x], ["api", "implementation", "runtimeOnly"])? } }
+    p.test_runtime_jars = jars(mut r, roots, true)?
+    if s.task && p.kotlin_main.len() + p.java_main.len() > 0 {
+        if !s.ran.junit_platform { fail Unsupported { what: "${p.module.path}: ${s.name} without useJUnitPlatform()" } }
+        let junit = platform_version(p.test_runtime_jars)
+        if junit == "" { fail Unsupported { what: "${p.module.path}: no JUnit Platform engine for ${s.name}" } }
+        roots.push(Root { group: "org.junit.platform", name: "junit-platform-launcher", version: junit, platform: false, exclude: [] })
+        p.test_runtime_jars = jars(mut r, roots, true)?
+    }
+    p.runtime_jars = p.test_runtime_jars.clone()
+    // Gradle's plugin watches every test task; the report reads `test`'s data only.
+    if main.coverage_agent != "" {
+        p.coverage_agent = main.coverage_agent.clone()
+        p.coverage_data = "${p.build_dir}/jacoco/${s.name}.exec"
+    }
+    p
+}
+
+/// A set's own declarations. Kotlin adds its standard library to every set.
+fn set_roots(mut out: Vec<Root>, m: Module, confs: Vec<str>) fails { Unsupported } {
+    external_roots(mut out, m, confs)?
+    if m.kotlin != "" && !confs.contains("api") { out.push(Root { group: "org.jetbrains.kotlin", name: "kotlin-stdlib", version: if m.managed { "" } else { m.kotlin.clone() }, platform: false, exclude: [] }) }
 }
 
 /// What Gradle's `jacoco` plugin sets up for `test` and `jacocoTestReport`, from the same artifacts.

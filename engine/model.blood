@@ -71,6 +71,10 @@ pub struct Module {
     kotlin_plugins: Vec<KotlinPlugin> = [],
     /// `configurations { compileOnly { extendsFrom(annotationProcessor) } }`.
     lombok_style: bool = false,
+    /// Source sets beside `main` and `test`.
+    sets: Vec<ExtraSet> = [],
+    /// What `tasks.withType<Test>` told every test task.
+    shared_tests: TestSettings = TestSettings {},
 }
 
 @derive(Eq)
@@ -315,6 +319,7 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
             }
         }
         if n.op != Op.Call { fail no(n, file) }
+        if extra_sets(mut m, n, "", vars, file)? { continue }
         let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
         let block = if n.has_block && n.text != "tasks" { let inner = vars.clone(); live(n.block, mut inner, file)? } else { n.block.clone() }
         match n.text {
@@ -384,7 +389,7 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
             },
             "tasks" => {
                 let inner = vars.clone()
-                for t in live(n.block, mut inner, file)? { task(mut m, t, "tasks", inner, file)? }
+                for t in live(n.block, mut inner, file)? { if !extra_sets(mut m, t, "tasks", inner, file)? { task(mut m, t, "tasks", inner, file)? } }
             },
             _ => task(mut m, n, on, vars, file)?,
         }
@@ -425,7 +430,7 @@ fn task(mut m: Module, n: Node, on: str, vars: Map<str, str>, file: str) fails {
         _ => if n.args.len() > 0 { fail no(n, file) } else { n.text.clone() },
     }
     match name {
-        "test" => test_settings(mut m, block, inner, file)?,
+        "test" => if n.text == "withType" { all_tests(mut m, block, inner, file)? } else { test_settings(mut m, block, inner, file)? },
         "compileJava" => {
             if n.text != "withType" { fail no(n, file) }
             java_compile(mut m, block, inner, file)?
@@ -699,7 +704,7 @@ fn dependency(mut m: Module, n: Node, vars: Map<str, str>, file: str) fails { Un
     let known = false
     for c in CONFIGURATIONS { if c == n.text { known = true } }
     if n.text.ends_with("evelopmentOnly") && m.boot == "" { fail no(n, file) }
-    if !known || (n.text == "api" && !m.java_library && m.kotlin == "") { fail no(n, file) }
+    if !(known || is_set_conf(m, n.text)) || (n.text == "api" && !m.java_library && m.kotlin == "") { fail no(n, file) }
     let exclude: Vec<str> = []
     for b in n.block {
         if b.text != "exclude" { fail no(b, file) }

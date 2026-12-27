@@ -144,13 +144,27 @@ fn parse_let(mut p: Parser) -> Node fails { Unsupported } {
             let inner = if value.args.len() == 1 { value.args[0].clone() } else if value.args.len() == 0 && value.block.len() == 1 { value.block[0].clone() } else { fail bad(p, "extra") }
             return Node { op: .Let, text: name, line, args: [inner], has_block: true }
         }
+        // `by creating`, `by configurations.getting`, `by tasks.registering(Test::class)`: that call, with the name.
+        let made: str = match value.text { "creating" => "create", "getting" => "getByName", "registering" => "register", _ => "" }
+        if made != "" { return named_call(value, made, name, line) }
         // `by project`, `by settings`, `by extra`: the value of the property of that name.
         if value.op != Op.Prop { fail bad(p, "delegate") }
         return Node { op: .Let, text: name.clone(), line, args: [Node { op: .Call, text: "property", line, args: [Node { op: .Text, text: name, line }] }] }
     }
     expect(mut p, "=")?
     skip_newlines(mut p)
-    Node { op: .Let, text: name, line, args: [parse_expr(mut p, false)?] }
+    let value = parse_expr(mut p, false)?
+    // `val x = tasks.register<Test>("x")`: later uses of `x` mean the task of that name.
+    if value.op == Op.Call && (value.text == "register" || value.text == "create") && value.recv.len() == 1 {
+        for a in value.args { if a.op == Op.Text && a.text == name { return value.clone() } }
+    }
+    Node { op: .Let, text: name, line, args: [move value] }
+}
+
+fn named_call(value: Node, made: str, name: str, line: u64) -> Node {
+    let args: Vec<Node> = [Node { op: .Text, text: name.clone(), line }]
+    for a in value.args { args.push(a.clone()) }
+    Node { op: .Call, text: made.clone(), line, recv: value.recv.clone(), args, block: value.block.clone(), has_block: value.has_block }
 }
 
 fn parse_branch(mut p: Parser) -> Vec<Node> fails { Unsupported } {
@@ -301,6 +315,8 @@ fn parse_chain(mut p: Parser, statement: bool) -> Node fails { Unsupported } {
     }
     loop {
         // A chained call may start the next line with its dot.
+        // `Test::class`
+        if peek_is(p, "::") && p.toks[p.at + 1].text == "class" { p.at += 2; continue }
         let save = p.at
         while p.toks[p.at].kind == Kind.Newline { p.at += 1 }
         if !eat(mut p, ".") && !eat(mut p, "?.") { p.at = save; break }
@@ -334,6 +350,14 @@ fn parse_suffix(mut p: Parser, move node: Node, statement: bool) -> Node fails {
         p.at += 1
         expect(mut p, "]")?
         return move named
+    }
+    if peek_is(p, "[") && (node.text == "sourceSets" || node.text == "configurations") && node.recv.len() == 0 {
+        // `sourceSets["x"]` is `sourceSets.getByName("x")`.
+        p.at += 1
+        let line = node.line
+        let key = parse_expr(mut p, false)?
+        expect(mut p, "]")?
+        return Node { op: .Call, text: "getByName", line, recv: [move node], args: [move key] }
     }
     if peek_is(p, "<") {
         // `withType<JavaCompile>`: keep the type as an argument.
