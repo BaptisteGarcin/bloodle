@@ -16,9 +16,26 @@ final class Archives {
     }
 
     static String later(Path list, Path to, String java, List<String> jars) {
+        return later(list, to, java, jars, null);
+    }
+
+    private static final Set<Path> MAKING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static boolean making(Path to) { return MAKING.contains(to); }
+
+    /** Whether an archive is being made, which takes a core for a while. */
+    static boolean busy() { return !MAKING.isEmpty(); }
+
+    /** `writer`: the JVM that records the list, if it ends by itself. */
+    static String later(Path list, Path to, String java, List<String> jars, Process writer) {
+        if (!MAKING.add(to)) {
+            if (writer != null) Host.delete(list, writer);
+            return "ok";
+        }
         Thread t = new Thread(() -> {
-            try { make(list, to, java, jars); }
+            try { make(list, to, java, jars, writer); }
             catch (Exception e) { System.err.println("archive: " + e); }
+            finally { MAKING.remove(to); }
         });
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
@@ -74,13 +91,16 @@ final class Archives {
         return names;
     }
 
-    private static void make(Path list, Path to, String java, List<String> jars) throws Exception {
+    private static void make(Path list, Path to, String java, List<String> jars, Process writer) throws Exception {
         long size = -1;
-        for (int i = 0; ; i++) {
-            Thread.sleep(3000);
+        // Until that JVM is gone, or has not loaded a class for 3 seconds.
+        for (int i = 0, still = 0; ; i++, still++) {
+            Thread.sleep(200);
+            boolean gone = writer != null && !writer.isAlive();
             long now = Files.exists(list) ? Files.size(list) : 0;
-            if (now > 0 && now == size) break;
-            if (i > 100) return;
+            if (now != size) still = 0;
+            if (now > 0 && (gone || still >= 15)) break;
+            if (gone || i > 1500) return;
             size = now;
         }
         if (Files.exists(to)) return;

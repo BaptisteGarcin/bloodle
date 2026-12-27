@@ -525,6 +525,8 @@ final class Tests {
         if (cache != null && req.all("jvmarg").stream().anyMatch(a -> COVER.matcher(a).matches())) log.accept("say: --aot-cache: no coverage was taken");
         boolean stayed = kept != null;
         Spare first = stayed ? null : take(plan, classpath, known);
+        // A JVM that was ready: what it takes says how long the tests are, and not how long a JVM takes to get going.
+        boolean warm = first != null;
         if (!stayed && first == null) first = start(plan, true);
         Path list = stayed ? null : first.list;
         Path loaded = stayed ? null : first.loaded;
@@ -635,7 +637,7 @@ final class Tests {
         }
         if (list != null) {
             // The plan of the JVM that wrote the list: a spare's is the one it was started with.
-            if (code == 0) Archives.later(list, first.plan.archive.to, plan.java, first.plan.archive.jars);
+            if (code == 0) Archives.later(list, first.plan.archive.to, plan.java, first.plan.archive.jars, p);
             else Host.delete(list, p);
         }
         if (!suspects.isEmpty() && code == 0) {
@@ -668,8 +670,10 @@ final class Tests {
             if (!good) { if (loaded != null) Host.delete(loaded, p); return run(req, log); }
         }
         if (!skip.isEmpty()) log.accept("--affected: " + skip.size() + (skip.size() == 1 ? " test class" : " test classes") + " not run again, as nothing they use has changed");
-        // A suite that got long without the optimizing compiler keeps it from then on.
-        String next = pace.equals("slow") || (pace.equals("quick") && seconds > LONG) ? "slow" : seconds > LONG ? "full" : "quick";
+        // A suite that got long without the optimizing compiler keeps it from then on. A cold start, or an archive being made
+        // beside the run, says nothing of that.
+        boolean quick = pace.equals("quick") || pace.equals("guess-quick"), fair = !quick || warm && !Archives.busy();
+        String next = pace.equals("slow") ? "slow" : seconds <= LONG || !fair ? "quick" : pace.equals("quick") ? "slow" : "full";
         if (loaded != null) {
             Set<String> names = new LinkedHashSet<>();
             try (BufferedReader r = Files.newBufferedReader(loaded)) {
@@ -723,31 +727,19 @@ final class Tests {
 
     /**
      * Gradle has just run these tests, so an edit may be next: gets a JVM ready. If they never ran here, it loads what the
-     * tests with the most similar classpath needed. Names that don't exist here do no harm.
+     * tests with the most similar classpath needed, if any did. Names that don't exist here do no harm. Gradle's reports tell
+     * whether the tests are short enough to do without the optimizing compiler from the first run on.
      */
     static String expect(Request req) throws IOException {
         List<String> classpath = req.all("classpath");
         if (Host.locks(classpath)) return "ok";
         Path notes = notes(req);
         if (!Files.exists(notes)) {
-            Set<String> mine = new HashSet<>(parts(classpath));
-            Path best = null;
-            double most = .5;
-            if (!Files.isDirectory(notes.getParent())) return "ok";
-            try (var all = Files.newDirectoryStream(notes.getParent(), "*.jars")) {
-                for (Path f : all) {
-                    List<String> other = Files.readAllLines(f);
-                    long both = other.stream().filter(mine::contains).count();
-                    double like = (double) both / (mine.size() + other.size() - both);
-                    if (like > most) { most = like; best = f; }
-                }
-            }
-            if (best == null) return "ok";
-            String name = best.getFileName().toString();
-            Path from = best.resolveSibling(name.substring(0, name.length() - 5));
-            if (!Files.exists(from)) return "ok";
-            List<String> known = new ArrayList<>(Files.readAllLines(from));
-            known.set(0, "guess");
+            List<String> known = similar(notes.getParent(), classpath);
+            double tests = methods(Path.of(req.get("reports")));
+            String guess = tests > 0 && tests < LONG ? "guess-quick" : "guess";
+            if (known.isEmpty()) known.add(guess);
+            else known.set(0, guess);
             write(notes, known);
         }
         String pace;
@@ -755,6 +747,45 @@ final class Tests {
         Plan plan = plan(req, classpath, notes, pace);
         synchronized (SPARES) { WANTED.put(plan.key, plan); }
         return "ok";
+    }
+
+    private static final Pattern CASE = Pattern.compile("<testcase [^>]*\\btime=\"([0-9.]+)\"");
+
+    /** The seconds the test methods took, which leaves out what Spring's contexts take to start. */
+    private static double methods(Path reports) throws IOException {
+        double total = 0;
+        if (!Files.isDirectory(reports)) return total;
+        try (var all = Files.newDirectoryStream(reports, "TEST-*.xml")) {
+            for (Path f : all) {
+                try (BufferedReader r = Files.newBufferedReader(f)) {
+                    for (String line; (line = r.readLine()) != null; ) {
+                        Matcher m = CASE.matcher(line);
+                        if (m.find()) total += Double.parseDouble(m.group(1));
+                    }
+                } catch (java.nio.charset.CharacterCodingException e) { /* another tool's */ }
+            }
+        }
+        return total;
+    }
+
+    /** The notes of the tests with the classpath most like this one, or nothing. */
+    private static List<String> similar(Path dir, List<String> classpath) throws IOException {
+        Set<String> mine = new HashSet<>(parts(classpath));
+        Path best = null;
+        double most = .5;
+        if (!Files.isDirectory(dir)) return new ArrayList<>();
+        try (var all = Files.newDirectoryStream(dir, "*.jars")) {
+            for (Path f : all) {
+                List<String> other = Files.readAllLines(f);
+                long both = other.stream().filter(mine::contains).count();
+                double like = (double) both / (mine.size() + other.size() - both);
+                if (like > most) { most = like; best = f; }
+            }
+        }
+        if (best == null) return new ArrayList<>();
+        String name = best.getFileName().toString();
+        Path from = best.resolveSibling(name.substring(0, name.length() - 5));
+        return Files.exists(from) ? new ArrayList<>(Files.readAllLines(from)) : new ArrayList<>();
     }
 
     private interface Talk { void to(Writer w) throws IOException; }
@@ -929,7 +960,7 @@ final class Tests {
     private static Plan plan(Request req, List<String> classpath, Path notes, String pace) throws IOException {
         List<String> cmd = new ArrayList<>();
         cmd.add(Path.of(req.get("java"), "bin", "java").toString());
-        if (pace.equals("quick")) cmd.add("-XX:TieredStopAtLevel=1");
+        if (pace.equals("quick") || pace.equals("guess-quick")) cmd.add("-XX:TieredStopAtLevel=1");
         cmd.add(WORKER + 1);
         // Each time class data outgrows a threshold that starts at 21 MB, the whole heap is marked: Spring passes it many times. A project's own value wins.
         cmd.add("-XX:MetaspaceSize=256m");
@@ -970,7 +1001,7 @@ final class Tests {
             archive = null;
             key.append('\n').append(cache);
         }
-        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.equals("guess") || !Files.exists(notes)), archive);
+        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.startsWith("guess") || !Files.exists(notes)), archive);
     }
 
     /** Where the class archive for a test JVM is, or null if it is better without one. */
@@ -1088,7 +1119,8 @@ final class Tests {
     private static Spare start(Plan plan, boolean record) throws IOException {
         Path cover = null, loaded = null, list = null;
         List<String> cmd = new ArrayList<>(plan.command);
-        if (record && plan.archive != null) {
+        // Not one list more while an archive is being made of another.
+        if (record && plan.archive != null && !Archives.making(plan.archive.to)) {
             Files.createDirectories(plan.archive.to.getParent());
             list = Files.createTempFile(plan.archive.to.getParent(), "", ".list");
             cmd.add(1, "-XX:DumpLoadedClassList=" + list);
