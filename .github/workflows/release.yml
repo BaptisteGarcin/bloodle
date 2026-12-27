@@ -1,11 +1,29 @@
 name: release
+# A release starts from a pushed tag, or from "Run workflow" in the Actions tab, which makes the tag itself.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish from main, such as v0.1.0
+        required: true
 permissions:
   contents: read
 jobs:
+  # Fails at once, before the long builds, on a version that does not fit.
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::run it on main"; exit 1; }
+          said=$(sed -n 's/^const VERSION: str = "\(.*\)"$/\1/p' engine/main.blood)
+          [ "$TAG" = "v$said" ] || { echo "::error::engine/main.blood says $said: the version to publish is v$said, not $TAG"; exit 1; }
   check:
+    needs: version
     uses: ./.github/workflows/check.yml
   build:
     needs: check
@@ -70,6 +88,9 @@ jobs:
       - run: |
           cd out
           sha256sum *.tar.gz *.zip > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tar.gz *.zip SHA256SUMS
+          # With no tag yet, the release makes it on the commit that was built.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then at=--verify-tag; else at=--target=$GITHUB_SHA; fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "$at" --generate-notes *.tar.gz *.zip SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version || github.ref_name }}
