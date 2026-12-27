@@ -43,11 +43,6 @@ final class Kc {
         return why;
     }
 
-    /** Reads the request's class path ahead of the first edit. False if kc will not compile it. */
-    static boolean warm(Request req, String out) {
-        return compile(req, out, l -> { }) == null;
-    }
-
     private static String compile(Request req, String out, Consumer<String> log) {
         if (req.get("kc", "").isEmpty()) return "";
         Path made = Path.of(out + ".kc");

@@ -35,6 +35,8 @@ pub struct Options {
     gradle_home: GradleHome = GradleHome {},
     /// When not 0: Gradle just did all this, having started then. Record it instead of doing it again.
     adopt: i64 = 0,
+    /// Compile again, and nothing else but what compiling needs.
+    prime: bool = false,
     /// `org.gradle.parallel`: whether modules may test at the same time. They may share a port or a database.
     parallel: bool = false,
     /// A native Kotlin compiler to try before the official one.
@@ -1594,8 +1596,8 @@ fn take_over(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, i: u64, request:
     let w = work.clone()
     w.state.whole = false
     if t.job == Job.KotlinMain || t.job == Job.JavaMain || t.job == Job.KaptMain || t.job == Job.KaptTest {
-        // The compile request holds all a snapshot needs, and lets the worker warm its compiler up.
-        e.outbox.push("${request.replace("cmd\tkotlinc\n", "cmd\tadopt\n").replace("cmd\tjavac\n", "cmd\tsnapshot\n").replace("cmd\tkapt\n", "cmd\tkaptdone\n")}\n")
+        // The compile request holds all a snapshot needs.
+        e.outbox.push("${request.replace("cmd\tkotlinc\n", "cmd\tsnapshot\n").replace("cmd\tjavac\n", "cmd\tsnapshot\n").replace("cmd\tkapt\n", "cmd\tkaptdone\n")}\n")
         w.task = i
         e.waiting.push(move w)
         return
@@ -1839,7 +1841,26 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
 pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
     let e = Engine { done: [], started: [], waiting: [], outbox: "", snapshots: [], gradle: GradleRun { ids: [], preps: [], chained: [], gates: [] }, given: [], handed: [], report: Report {} }
     for _t in tasks { e.done.push(false); e.started.push(false); e.handed.push(false) }
-    start_ready(mut e, mut plans, tasks, tools, root, o)?
+    let mine = o.clone()
+    if mine.prime {
+        let wanted: Vec<bool> = []
+        for t in tasks {
+            let compile = t.job == Job.KotlinMain || t.job == Job.KotlinTest || t.job == Job.JavaMain || t.job == Job.JavaTest || t.job == Job.KaptStubs || t.job == Job.KaptTestStubs
+            wanted.push(compile)
+            if compile { mine.again.push(t.id.clone()) }
+        }
+        let more = true
+        while more {
+            more = false
+            for i in 0..tasks.len() {
+                if !wanted[i] { continue }
+                for d in tasks[i].needs_tasks { if !wanted[d] { wanted[d] = true; more = true } }
+            }
+        }
+        // The rest stands as it is: no tests, no program to run.
+        for i in 0..tasks.len() { if !wanted[i] { e.done[i] = true; e.started[i] = true } }
+    }
+    start_ready(mut e, mut plans, tasks, tools, root, mine)?
     // An up-to-date build never needs the JVM.
     if e.outbox == "" { return std.mem.replace(mut e.report, Report {}) }
     let fd = connect(tools)?
@@ -1862,7 +1883,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                 let g = e.gradle.gates[k].clone()
                 if g.taken || follows(tasks[g.task]) || !std.sys.Fs.exists(g.to)? { continue }
                 e.gradle.gates[k].taken = true
-                take_first(mut e, mut plans, tasks, g.task, g.to, o)?
+                take_first(mut e, mut plans, tasks, g.task, g.to, mine)?
             }
             // "ok" means that Gradle is still at it.
             if reply.result == "ok" { await_firsts(mut e) }
@@ -1876,28 +1897,28 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                 for end in ["go", "skip"] { if std.sys.Fs.exists("${x.to}.$end")? { std.sys.Fs.remove("${x.to}.$end")? } }
                 if x.taken { if std.sys.Fs.exists(x.to)? { std.sys.Fs.remove(x.to)? }; continue }
                 if !std.sys.Fs.exists(x.to)? {
-                    if x.open && !e.done[i] { e.report.apart.push(tasks[i].id.clone()); settle(mut e, tasks, i, .Failed, reply.log, o)? }
+                    if x.open && !e.done[i] { e.report.apart.push(tasks[i].id.clone()); settle(mut e, tasks, i, .Failed, reply.log, mine)? }
                     continue
                 }
                 if follows(tasks[i]) {
-                    let prep = prepare_other(plans, tasks[i], o)?
+                    let prep = prepare_other(plans, tasks[i], mine)?
                     let file = prep.file.clone()
                     finish(mut prep.state, file, tasks[i].writes)?
                     // Got ready while the tests ran, so never marked as started: after a failed test it would run again.
                     e.started[i] = true
-                    settle(mut e, tasks, i, .Executed, [], o)?
-                } else { take_first(mut e, mut plans, tasks, i, x.to, o)? }
+                    settle(mut e, tasks, i, .Executed, [], mine)?
+                } else { take_first(mut e, mut plans, tasks, i, x.to, mine)? }
                 std.sys.Fs.remove(x.to)?
             }
             for k in 0..g.ids.len() {
                 let i = g.ids[k]
                 if !good { e.report.apart.push(tasks[i].id.clone()) }
                 if good {
-                    if g.chained[k] { g.preps[k] = prepare_other(plans, tasks[i], o)? }
+                    if g.chained[k] { g.preps[k] = prepare_other(plans, tasks[i], mine)? }
                     let file = g.preps[k].file.clone()
                     finish(mut g.preps[k].state, file, tasks[i].writes)?
                 }
-                settle(mut e, tasks, i, if good { .Executed } else { .Failed }, if good { [] } else { reason(reply.log) }, o)?
+                settle(mut e, tasks, i, if good { .Executed } else { .Failed }, if good { [] } else { reason(reply.log) }, mine)?
             }
             if good { for p in mut plans { list_sources(mut p)? } }
         } else {
@@ -1909,8 +1930,8 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             if reply.result == "ok" {
                 finish(mut w.state, w.state_file, w.outputs)?
                 if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest || tasks[w.task].job == Job.KaptMain || tasks[w.task].job == Job.KaptTest { for p in mut plans { list_sources(mut p)? } }
-                settle(mut e, tasks, w.task, .Executed, reply.log, o)?
-            } else if apart(tasks[w.task].job) && reply.result != "faults" && o.gradle.len() > 0 {
+                settle(mut e, tasks, w.task, .Executed, reply.log, mine)?
+            } else if apart(tasks[w.task].job) && reply.result != "faults" && mine.gradle.len() > 0 {
                 // Gradle has the last word.
                 e.handed[w.task] = true
                 e.started[w.task] = false
@@ -1919,16 +1940,16 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                 if tasks[w.task].first { for d in tasks[w.task].needs_tasks { if tasks[d].job == Job.Other { e.report.apart.push(tasks[w.task].id.clone()); break } } }
                 if tasks[w.task].retries || reply.result == "retry" { e.report.apart.push(tasks[w.task].id.clone()) }
                 let log = reply.log.clone()
-                if reply.result == "nomatch" { log.push("No tests found for given includes: ${std.text.join(o.filters, ", ")}") }
-                settle(mut e, tasks, w.task, .Failed, log, o)?
+                if reply.result == "nomatch" { log.push("No tests found for given includes: ${std.text.join(mine.filters, ", ")}") }
+                settle(mut e, tasks, w.task, .Failed, log, mine)?
             }
         }
-        start_ready(mut e, mut plans, tasks, tools, root, o)?
+        start_ready(mut e, mut plans, tasks, tools, root, mine)?
         // Nothing more will start: a Gradle still waiting for its turn is let go.
         // `doFirst` actions that are running lead to the tests that others wait for.
         let acting = false
         for g in e.gradle.gates { if g.open && !g.taken && !g.to.ends_with(".last") { acting = true } }
-        if (e.report.failed.len() > 0 && !o.keep_going) || (e.waiting.len() == 0 && e.snapshots.len() == 0 && !acting) {
+        if (e.report.failed.len() > 0 && !mine.keep_going) || (e.waiting.len() == 0 && e.snapshots.len() == 0 && !acting) {
             let left: Vec<u64> = []
             for g in e.gradle.gates { if !g.open { left.push(g.task) } }
             for i in left { let _ = open_gate(mut e, i, false)? }

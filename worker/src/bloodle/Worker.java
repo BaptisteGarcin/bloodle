@@ -197,7 +197,6 @@ public final class Worker {
             case "coverage" -> Coverage.run(req, log);
             case "detekt" -> Detekt.run(req, log);
             case "ktlint" -> Ktlint.run(req, log);
-            case "adopt" -> { warm(req); yield snapshot(req, log); }
             case "gradle" -> { try { yield GradleTasks.run(req, log); } finally { ENDED.add(req.get("run", "")); } }
             case "await" -> await(req);
             case "archive" -> Archives.later(req);
@@ -228,29 +227,6 @@ public final class Worker {
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
         t.start();
-    }
-
-    /** Kotlin compilers that have compiled something, and so are fast. */
-    private static final Set<String> WARM = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    /** After a build Gradle did, compiles one module for nothing, so that the first edit meets a warm compiler. */
-    private static void warm(Request req) {
-        if (!WARM.add(String.join("\n", req.all("compiler")))) return;
-        aside(() -> {
-            Path dir = null;
-            try {
-                dir = Files.createTempDirectory("bloodle-warm");
-                List<String> options = new ArrayList<>(req.all("option"));
-                String out = dir.resolve("out").toString();
-                options.set(options.indexOf("-d") + 1, out);
-                Files.createDirectories(Path.of(out));
-                if (!Kc.warm(req, out)) kotlin(req, l -> { }, "kotlinc", Map.of("option", options, "out", List.of(out), "cache", List.of(dir.resolve("own/cache").toString()), "full", List.of("true")));
-            } catch (Exception | LinkageError e) {
-                // Only a head start.
-            } finally {
-                try { if (dir != null) JavaCompiler.deleteTree(dir); } catch (IOException e) { /* a temporary folder */ }
-            }
-        });
     }
 
     private static String kotlinc(Request req, Consumer<String> log) throws IOException {
@@ -288,7 +264,6 @@ public final class Worker {
     /** Each Kotlin version gets its own class loader, so projects on different versions can share a worker. */
     @SuppressWarnings("unchecked")
     private static String kotlin(Request req, Consumer<String> log, String cmd) {
-        if (cmd.equals("kotlinc")) WARM.add(String.join("\n", req.all("compiler")));
         return kotlin(req, log, cmd, Map.of());
     }
 
