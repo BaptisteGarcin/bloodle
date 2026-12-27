@@ -20,6 +20,8 @@ final class ClassInfo {
     String shape;
     String abi;
     String constants;
+    /** The name of the file it was compiled from, when the class says so. */
+    String source;
     /** Has `public static void main(String[])`. */
     boolean main;
     boolean springApp;
@@ -196,6 +198,7 @@ final class ClassInfo {
                     }
                 }
                 case "Deprecated" -> { }
+                case "SourceFile" -> { source = render(b.readUnsignedShort()); continue; }
                 case "MethodParameters" -> {
                     for (int k = b.readUnsignedByte(); k > 0; k--) s.append(render(b.readUnsignedShort())).append(b.readUnsignedShort());
                 }
