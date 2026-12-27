@@ -238,11 +238,12 @@ fn kind_job(kind: str) -> Job {
     if kind == "lint" { return .Lint }
     if kind == "lintReport" { return .LintReport }
     if kind == "detekt" { return .Detekt }
+    if kind == "aot" { return .Aot }
     job_named(kind) ?? Job.Other
 }
 
 /// What bloodle may do itself but Gradle can take over.
-fn apart(job: Job) -> bool { job == Job.Coverage || job == Job.Lint || job == Job.LintReport || job == Job.Detekt }
+fn apart(job: Job) -> bool { job == Job.Coverage || job == Job.Lint || job == Job.LintReport || job == Job.Detekt || job == Job.Aot }
 
 fn test_call(d: ModelData, used: Vec<u64>) -> TestCall {
     TestCall { name: d.file.clone(), jdk: d.jdk.clone(), args: d.args.clone(), assertions: d.ea, env: d.env.clone(), options: d.options.clone(), modules: used.clone(), jars: d.jars.clone(), extra: d.outputs.clone(), html: d.main_class.clone(), roots: d.roots.clone(), jarred: d.jarred }

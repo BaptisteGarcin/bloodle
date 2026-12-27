@@ -578,6 +578,66 @@ fn start_coverage(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) 
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: t.writes.clone() })
 }
 
+/// What a setting `name=value` of a task holds, each time it is there.
+fn named_values(all: Vec<str>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in all { if s.starts_with("$name=") { out.push(s[name.len() + 1..s.len()].clone()) } }
+    out
+}
+
+/// Spring's AOT processing: its own JVM, on the classpath Gradle would give it. Gradle does it when anything is amiss.
+fn start_aot(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let all = t.own.sets
+    let args: Vec<str> = []
+    if named_values(all, "main") == ["org.springframework.boot.SpringApplicationAotProcessor"] {
+        // Told apart from the build that described it: another application class, or none written down, is Gradle's to sort out.
+        let resolved = named_values(all, "resolved")
+        let app = named_values(all, "app")
+        if resolved.len() != 1 || app.len() != 1 || !std.sys.Fs.exists(resolved[0])? { return .Hand }
+        if (std.sys.Fs.read_text(resolved[0]) catch { _ => "" }).trim() != app[0] { return .Hand }
+        args.push(app[0].clone())
+    }
+    let roots = named_values(all, "root")
+    if roots.len() > 0 {
+        let there: Vec<str> = []
+        let classes = false
+        for d in roots {
+            if !std.sys.Fs.exists(d)? { continue }
+            there.push(d.clone())
+            for f in files_below(d)? { if f.ends_with(".class") { classes = true } }
+        }
+        // Gradle then clears the folders.
+        if !classes { return .Hand }
+        args.push(std.text.join(there, path_separator()))
+    }
+    for a in named_values(all, "arg") { args.push(a.clone()) }
+    let classpath = named_values(all, "cp")
+    let names = ""
+    let inputs = read_by(t.reads, mut names)?
+    for e in classpath {
+        if is_settled(e) || !std.sys.Fs.exists(e)? { continue }
+        if std.sys.Fs.stat(e)?.kind is .Dir { for f in files_below(e)? { inputs.push(f.clone()) } } else { inputs.push(e.clone()) }
+    }
+    inputs.sort()
+    inputs.dedup()
+    let prep = prepare(plans[t.module], "aot-${digest(t.id)}", "aot ${t.id} ${std.text.join(all, "\n")} ${std.text.join(args, "\n")} $names", "", inputs, o)?
+    if prep.fresh { return .Done(.UpToDate) }
+    let r = Request.new("aot", id)
+    for x in named_values(all, "java") { r.add("java", x) }
+    for x in named_values(all, "cwd") { r.add("cwd", x) }
+    for x in named_values(all, "main") { r.add("main", x) }
+    r.add_all("jvmarg", named_values(all, "jvm"))
+    r.add_all("classpath", classpath)
+    r.add_all("arg", args)
+    r.add_all("out", named_values(all, "out"))
+    r.add_environment()
+    // Later ones win.
+    r.add_all("env", named_values(all, "env"))
+    if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
+    out = r.text.clone()
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: t.writes.clone() })
+}
+
 fn is_kotlin(path: str) -> bool { path.ends_with(".kt") || path.ends_with(".kts") }
 
 /// Everything a ktlint check depends on: its settings, each .editorconfig ktlint could find, and Kotlin files.
@@ -1670,6 +1730,8 @@ fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, 
         // The worker's own progress notes only matter when asked for.
         if l.starts_with("java: ") { continue }
         if l.starts_with("say: ") { if !o.quiet || how == Outcome.Failed { std.sys.Stdio.write_out("${l[5..]}\n")? }; continue }
+        // What a program of the build printed: its point, so shown even when quiet, as Gradle does.
+        if l.starts_with("out: ") { std.sys.Stdio.write_out("${l[5..]}\n")?; continue }
         if how == Outcome.Failed || o.info || l.starts_with("w: ") || l.starts_with("--affected: ") || l.contains(": warning:") { std.sys.Stdio.write_out("$l\n")? }
     }
     if how == Outcome.Failed { e.report.failed.push((id, log.clone())) } else { e.done[i] = true }
@@ -1740,6 +1802,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .Coverage | .CoverageCheck => start_coverage(mut request, plans, i, t, o)?,
                 .Lint => if o.adopt != 0 { .Hand } else { start_lint(mut request, plans, i, t, o)? },
                 .Detekt => if o.adopt != 0 { .Hand } else { start_detekt(mut request, plans, i, t, o)? },
+                .Aot => start_aot(mut request, plans, i, t, o)?,
                 .LintReport => {
                     // Gradle skips it when no check ran.
                     let found = false
@@ -1908,7 +1971,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             let _ = try e.waiting.swap_remove(at)
             if reply.result == "ok" {
                 finish(mut w.state, w.state_file, w.outputs)?
-                if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest || tasks[w.task].job == Job.KaptMain || tasks[w.task].job == Job.KaptTest { for p in mut plans { list_sources(mut p)? } }
+                if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest || tasks[w.task].job == Job.KaptMain || tasks[w.task].job == Job.KaptTest || tasks[w.task].job == Job.Aot { for p in mut plans { list_sources(mut p)? } }
                 settle(mut e, tasks, w.task, .Executed, reply.log, o)?
             } else if apart(tasks[w.task].job) && reply.result != "faults" && o.gradle.len() > 0 {
                 // Gradle has the last word.

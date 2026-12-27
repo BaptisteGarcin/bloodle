@@ -42,6 +42,8 @@ pub enum Job {
     /// Done here when nothing stands in the way, by Gradle otherwise.
     Coverage,
     CoverageCheck,
+    /// Spring's `processAot` and `processTestAot`.
+    Aot,
     Lint,
     LintReport,
     Detekt,
@@ -236,7 +238,7 @@ fn has_job(p: Plan, job: Job) -> bool {
         }
     }
     match job {
-        .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Lint | .LintReport | .Detekt => false,
+        .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Lint | .LintReport | .Detekt | .Aot => false,
         .Coverage => p.module.java && p.module.jacoco != "",
         .CoverageCheck => p.module.java && p.module.jacoco_rules.len() > 0,
         .SourcesJar => p.module.java && p.module.sources_jar,
