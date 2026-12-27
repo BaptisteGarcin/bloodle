@@ -81,17 +81,34 @@ them at fixed commits, on GitHub's Linux machines too. Tests that need Docker ar
 | | one line, `classes` | 0.7 s | 0.04 s |
 | | one line, `test` (250 tests) | 17.8 s | 16.2 s |
 
-On Linux (GitHub, 4 cores, 16 GB), medians of five edits:
+### On Linux, six projects
 
-| Project | One line, then | Gradle | bloodle | with `BLOODLE_KC` |
-|---|---|---|---|---|
-| spring-petclinic | `classes` | 1.5 s | 0.2 s | |
-| | `test` | 25.3 s | 15.8 s | |
-| spring-petclinic-kotlin | `classes` | 1.4 s | 0.6 s | 0.04 s |
-| | `test` | 12.9 s | 5.2 s | 4.8 s |
-| resilience4j-core | `classes` | 1.1 s | 0.09 s | |
-| | `test` | 18.4 s | 16.9 s | |
+GitHub's `ubuntu-24.04` machines (4 cores, 16 GB), JDK 21, warm Gradle daemon, Gradle's build cache off on both sides.
+Each figure is the median of 3 runs; before the edits one more is made and not counted. Each project is at a fixed commit, and
+after every step bloodle's class files, resources and test results are compared with Gradle's. To repeat: run the `projects`
+workflow, or `python3 checks/projects.py DIR`. One run of December 2026: expect some variation from one machine to another.
 
+One line changed, then:
+
+| Project | Task | Tests | Gradle | bloodle | with `BLOODLE_KC` |
+|---|---|---|---|---|---|
+| [spring-petclinic](https://github.com/spring-projects/spring-petclinic) | `classes` | | 1.6 s | 0.3 s | |
+| | `test` | 84 | 25.8 s | 15.4 s | |
+| [spring-petclinic-kotlin](https://github.com/spring-petclinic/spring-petclinic-kotlin) | `classes` | | 1.4 s | 0.6 s | 0.04 s |
+| | `test` | 54 | 12.1 s | 4.5 s | 4.2 s |
+| [resilience4j](https://github.com/resilience4j/resilience4j) core | `classes` | | 1.2 s | 0.09 s | |
+| | `test` | 250 | 19.3 s | 19.0 s | |
+| [moshi](https://github.com/square/moshi) | `classes` | | 1.1 s | 0.3 s | |
+| | `test` | 1292 | 2.5 s | 1.5 s | |
+| [micrometer](https://github.com/micrometer-metrics/micrometer) commons | `classes` | | 3.5 s | 1.1 s | |
+| | `test` | 70 | 5.2 s | 2.8 s | |
+| [caffeine](https://github.com/ben-manes/caffeine) | `classes` | | 32.3 s | 29.7 s | |
+
+With nothing changed, `classes` takes 0.8 to 3.1 s in Gradle and 0.02 s or less in bloodle on these six.
+
+- bloodle gains little where the time is in the tests themselves (resilience4j) or in tasks of the project's own that both
+  run (caffeine).
+- Times of the first build are not given: the second tool to build finds the downloads of the first.
 - The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's,
   as bloodle then compiles the module in full.
 - spring-petclinic's SBOM, checked resources and ahead-of-time contexts are made by its own Gradle tasks, and only when what they
