@@ -24,7 +24,7 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -qy clang lld gcc git musl-dev
       - run: sh ci/blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: |
-          export BLOOD_CC="$PWD/ci/musl-cc.sh"
+          export BLOOD_CC="$PWD/ci/clang-musl.sh"
           (cd engine && blood pkg fetch)
           ./build.sh
       - run: |
