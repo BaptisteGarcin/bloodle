@@ -221,7 +221,9 @@ What runs from the description:
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
   like `main` and `test`, with kapt and KSP 2 if they use them. One with unusual compiler options stays with Gradle.
 - Groovy: Gradle compiles it, and bloodle runs the tests, Spock's included. A Kotlin or Java module may build on it.
-- JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo.
+- JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo. Unless the build sets `includes`,
+  `excludes` or a `classDumpDir`, or reports on classes it did not make, bloodle has the agent instrument the build's packages
+  only, so that the test JVM can use a class archive: reports are the same, and the `.exec` file holds fewer libraries' classes.
 - ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files. If it
   finds nothing, the task is done. If it finds anything, the real task runs in Gradle and has the last word. Sonar stays
   with Gradle.

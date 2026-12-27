@@ -102,4 +102,34 @@ def main():
     step('and the other',alone=False,change=lambda:edit('src/test/java/a/T.kt','c: Int, d: Int) = a + b + c + d','c: Int) = a + b + c'))
     step('one line with that folder',change=lambda:edit(A,'1 + x','x + 1'))
     step('one fault more there',code=1,alone=False,change=lambda:edit('src/test/java/a/T.kt','fun q(a: Int, b: Int, c: Int) = a + b + c','fun q(a: Int, b: Int, c: Int, d: Int, e: Int) = a + b + c + d + e\n    fun r(a: Int, b: Int, c: Int, d: Int) = a + b + c + d'),says='LongParameterList')
-if __name__=='__main__': main(); sys.exit(0 if OK else 1)
+# bloodle has JaCoCo instrument the build's packages only, its other modules' and the unnamed one too, and every class once a
+# report reads a library's: the report has to be Gradle's either way.
+C={'settings.gradle':"rootProject.name = 'c'\ninclude 'lib'\n",'lib/build.gradle':"plugins { id 'java-library' }\n",
+'lib/src/main/java/l/Lib.java':'package l; public class Lib { public static int n(int x) { return x > 0 ? 1 : 2; } }\n',
+'src/main/java/Bare.java':'public class Bare { public static int n(int x) { return x > 0 ? 3 : 4; } }\n',
+'src/test/java/BareTest.java':'import org.junit.jupiter.api.*; class BareTest { @Test void t() { Assertions.assertEquals(4, l.Lib.n(1) + Bare.n(1)); new org.opentest4j.AssertionFailedError("x"); } }\n',
+'build.gradle':"""plugins { id 'java'; id 'jacoco' }
+repositories { mavenCentral() }
+dependencies { implementation project(':lib'); testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }
+test { useJUnitPlatform(); finalizedBy jacocoTestReport }
+jacocoTestReport { reports { xml.required = true }; classDirectories.from(project(':lib').layout.buildDirectory.dir('classes/java/main')) }
+"""}
+def coverage():
+    global OK
+    d={w:f'{S}/lint-cover-{w}' for w in 'gb'}; E=dict(os.environ,BLOODLE_HOME=S+'/home')
+    for x in d.values(): X.put(x,C); shutil.copytree(S+'/sp-java3-w',x,dirs_exist_ok=True)
+    def put(p,a,b):
+        for x in d.values(): t=open(f'{x}/{p}').read(); assert a in t,(p,a); open(f'{x}/{p}','w').write(t.replace(a,b,1))
+    def step(label,change=None):
+        global OK
+        if change: change()
+        time.sleep(1.1); got={w:subprocess.run([host.gradlew(d[w]),'--console=plain','test'] if w=='g' else [X.B,'test'],cwd=d[w],env=E,capture_output=True,text=True,timeout=200) for w in d}
+        bad=[f'{w}: exit {r.returncode}: {(r.stdout+r.stderr)[-900:]}' for w,r in got.items() if r.returncode]
+        p,q=(re.sub('<sessioninfo[^>]*>','',open(x+'/build/reports/jacoco/test/jacocoTestReport.xml').read()) for x in d.values())
+        if p!=q: bad.append(f'reports differ: {[(a,b) for a,b in zip(p.split(">"),q.split(">")) if a!=b][:4]}')
+        OK=OK and not bad; print('DIFF' if bad else 'OK  ',f'coverage: {label}',*bad,flush=True)
+    step('first build'); step('an edit in another module',lambda:put('lib/src/main/java/l/Lib.java','1 : 2','5 - 4 : 2'))
+    step('an edit in the unnamed package',lambda:put('src/main/java/Bare.java','3 : 4','6 - 3 : 4'))
+    step("a report on a library's classes",lambda:put('build.gradle','classes/java/main\'))',"classes/java/main')); classDirectories.from(zipTree(configurations.testRuntimeClasspath.filter { it.name.startsWith('opentest4j') }.singleFile))"))
+    step('and an edit with it',lambda:put('lib/src/main/java/l/Lib.java','5 - 4 : 2','1 : 2'))
+if __name__=='__main__': main(); coverage(); sys.exit(0 if OK else 1)
