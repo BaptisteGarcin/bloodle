@@ -876,6 +876,13 @@ fn plugin_versions(mut b: Build, block: Vec<Node>, vars: Map<str, str>, file: st
     }
 }
 
+/// Settings of how Gradle and its services run: nothing a build produces depends on them.
+fn only_how(key: str) -> bool {
+    if key == "kotlin.compiler.execution.strategy" || key == "kotlin.build.archivesTaskOutputAsFriendModule" { return true }
+    for k in ["systemProp.develocity.", "systemProp.gradle.enterprise.", "systemProp.sun.net.client.", "systemProp.sonar."] { if key.starts_with(k) { return true } }
+    false
+}
+
 /// `gradle.properties`. Keys that change what a build produces are refused.
 pub fn properties(text: str) -> Map<str, str> fails { Unsupported } {
     let out: Map<str, str> = Map.new()
@@ -886,7 +893,7 @@ pub fn properties(text: str) -> Map<str, str> fails { Unsupported } {
         let key = line[0..eq].trim().clone()
         let value = line[eq + 1..].trim().clone()
         if line.contains("\\") { fail Unsupported { what: "gradle.properties: escape in $key" } }
-        let harmless = key.starts_with("org.gradle.") || key == "kotlin.code.style" || key == "kotlin.incremental" || key.starts_with("kotlin.daemon.")
+        let harmless = key.starts_with("org.gradle.") || key == "kotlin.code.style" || key == "kotlin.incremental" || key.starts_with("kotlin.daemon.") || only_how(key)
         if !harmless && (key.starts_with("kotlin.") || key.starts_with("systemProp.") || key.starts_with("android.")) {
             fail Unsupported { what: "gradle.properties: $key" }
         }
@@ -952,6 +959,11 @@ pub fn load_with(root: str, sources: Map<str, str>, given: Map<str, str>) -> Bui
         }
         let is_root = m.path == ":"
         for k in inherited.keys() { vars.insert(k.clone(), inherited.lookup(k) ?? "") }
+        // A module's own `gradle.properties`, which the command line and the user still beat.
+        if !is_root && sources.lookup("${m.dir}/gradle.properties") is .Some(text) {
+            let own = properties(text)?
+            for k in own.keys() { if given.lookup("gradle:$k").is_none() { set_property(mut vars, k.clone(), own.lookup(k) ?? "") } }
+        }
         if is_root {
             evaluate(mut m, shared, versions, mut vars, root_file, true, false)?
             for k in vars.keys() {
