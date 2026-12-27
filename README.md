@@ -113,7 +113,8 @@ With nothing changed, `classes` takes 0.8 to 3.1 s in Gradle and 0.02 s or less 
   as bloodle then compiles the module in full.
 - spring-petclinic's SBOM, checked resources and ahead-of-time contexts are made by its own Gradle tasks, and only when what they
   declare changed.
-- Nearly all of resilience4j-core's 16 s are the tests themselves, 11 s of them one class. With `--affected`, the same edit takes 1.3 s.
+- Nearly all of resilience4j-core's time is the tests themselves, most of it one class. With `--affected`, the same edit took 1.3 s
+  on the Mac.
 - With kc, which compiles the tests too, all 54 pass. 15 classes are named or shaped otherwise than Kotlin does.
 - reactor-core's code, checked by error-prone and NullAway: after a comment changes, `compileJava` takes 0.4 s, and Gradle 2.9 s. Its
   jars stay in Gradle, as its script has bnd write them. Its 10,049 tests run in bloodle on Java 8 in seven JVMs, with the results
