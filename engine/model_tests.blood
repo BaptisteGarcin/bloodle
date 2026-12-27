@@ -120,6 +120,13 @@ test "exec tasks are read, and unused registered tasks are ignored" {
     assert used.is_err()
 }
 
+test "a module's gradle.properties and settings of how Gradle runs" {
+    let extra = files("include(\"core\")", "", "plugins { java }\nversion = flavour")
+    extra.insert("/p/core/gradle.properties", "flavour=9.1")
+    extra.insert("/p/gradle.properties", "systemProp.sun.net.client.defaultReadTimeout=1\nkotlin.compiler.execution.strategy=in-process\nflavour=1")
+    assert load("/p", extra)?.modules[1].version == "9.1"
+}
+
 test "JavaExec tasks are read" {
     let script = "plugins { java }\ntasks.register<JavaExec>(\"gen\") { classpath = sourceSets[\"main\"].runtimeClasspath\n mainClass.set(\"a.Gen\")\n args(\"x\")\n systemProperty(\"k\", \"v\") }\ntasks.check { dependsOn(\"gen\") }"
     let m = load("/p", files("include(\"core\")", "", script))?.modules[1]

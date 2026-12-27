@@ -233,8 +233,8 @@ fn read_build(root: str, user_home: str, props: Vec<(str, str)>) -> Build needs 
     probe.props = starting_names(root, sources, given)?
     if script(sources, "$root/settings.gradle") is .Some(s) { settings(mut probe, parse_named(s.1, s.0)?, s.0)? }
     for m in probe.modules {
-        for f in ["build.gradle.kts", "build.gradle"] { read_source(mut sources, "${m.dir}/$f")? }
-        for f in ["gradle.properties", "gradle.lockfile"] { if std.sys.Fs.exists("${m.dir}/$f")? { fail Unsupported { what: "${m.dir}/$f" } } }
+        for f in ["build.gradle.kts", "build.gradle", "gradle.properties"] { read_source(mut sources, "${m.dir}/$f")? }
+        if std.sys.Fs.exists("${m.dir}/gradle.lockfile")? { fail Unsupported { what: "${m.dir}/gradle.lockfile" } }
     }
     load_with(root, sources, given)?
 }
