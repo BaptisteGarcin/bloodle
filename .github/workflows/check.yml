@@ -42,7 +42,7 @@ jobs:
       - name: build
         run: |
           [ -n "$BLOOD_CPU" ] || unset BLOOD_CPU
-          [ -z "$BLOOD_TARGET" ] || export BLOOD_CC="$PWD/ci/musl-cc.sh"
+          [ -z "$BLOOD_TARGET" ] || export BLOOD_CC="$PWD/ci/clang-musl.sh"
           (cd engine && blood pkg fetch)
           ./build.sh
           file dist/bin/bloodle

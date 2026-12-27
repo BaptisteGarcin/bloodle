@@ -34,7 +34,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          if [ -n "$TARGET" ]; then export BLOOD_TARGET="$TARGET" BLOOD_CPU=generic BLOOD_CC="$PWD/ci/musl-cc.sh"; fi
+          if [ -n "$TARGET" ]; then export BLOOD_TARGET="$TARGET" BLOOD_CPU=generic BLOOD_CC="$PWD/ci/clang-musl.sh"; fi
           [ "$RUNNER_OS" != Windows ] || export BLOOD_CPU=generic
           (cd engine && blood pkg fetch)
           ./build.sh
