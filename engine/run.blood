@@ -21,6 +21,8 @@ pub struct Options {
     affected: bool = false,
     /// `--hot`: test JVMs stay, and take changed classes.
     hot: bool = false,
+    /// `--hot=8h`: how long they stay without a build.
+    hold: str = "",
     /// `--aot-cache`: test JVMs take an AOT cache of the libraries.
     aot_cache: bool = false,
     /// `--crac`: as `--hot`, with the test JVM on disk between two runs. Linux only.
@@ -713,6 +715,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     }
     if o.workers > 0 { r.add("workers", "${o.workers}") }
     if o.hot { r.add("hot", "yes") }
+    if o.hold != "" { r.add("hold", o.hold) }
     if o.aot_cache { r.add("aot", "yes") }
     if o.crac { r.add("crac", "yes") }
     // Tests see the environment of this command, not the one the worker was started in.

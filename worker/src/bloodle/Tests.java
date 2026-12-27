@@ -120,7 +120,31 @@ final class Tests {
     /** Nobody has built for a while. */
     static void rest() {
         synchronized (SPARES) { SPARES.values().forEach(Tests::drop); SPARES.clear(); }
-        synchronized (KEPT) { KEPT.values().forEach(k -> k.spare.process.destroyForcibly()); KEPT.clear(); }
+        expire();
+    }
+
+    /** Ends the `--hot` JVMs that were not asked to stay longer. */
+    static void expire() {
+        synchronized (KEPT) {
+            KEPT.values().removeIf(k -> {
+                if (k.until > System.currentTimeMillis()) return false;
+                k.spare.process.destroyForcibly();
+                return true;
+            });
+        }
+    }
+
+    /** Whether a JVM still has to be held, which the worker stays for. */
+    static boolean holding() {
+        synchronized (KEPT) { return KEPT.values().stream().anyMatch(k -> k.until > System.currentTimeMillis() && k.spare.process.isAlive()); }
+    }
+
+    private static final Pattern HOLD = Pattern.compile("([1-9][0-9]{0,3})([mh])");
+
+    /** `8h` or `90m`, a day at most; 0 if it is neither. */
+    private static long hold(String said) {
+        Matcher m = HOLD.matcher(said);
+        return !m.matches() ? 0 : Math.min(Long.parseLong(m.group(1)) * (m.group(2).equals("h") ? 3_600_000 : 60_000), 86_400_000);
     }
 
     /** With `--hot`: a JVM that has run tests and waits for the next run, with what its classes were. By module. */
@@ -131,6 +155,8 @@ final class Tests {
         String key;
         Map<String, byte[]> files;
         boolean used;
+        /** Until when it stays, if asked to beyond the usual rest. */
+        long until;
     }
     private static final Map<String, Kept> KEPT = new LinkedHashMap<>();
 
@@ -310,6 +336,9 @@ final class Tests {
             // Killed rather than ended: exit hooks would delete files the snapshot needs.
             if (code == 1 || crac) kept.spare.process.destroyForcibly();
             else synchronized (KEPT) {
+                long held = hold(req.get("hold", ""));
+                if (held == 0 && !req.get("hold", "").isEmpty()) heard.add("say: --hot: " + req.get("hold", "") + " is not a time such as 8h or 90m");
+                kept.until = held == 0 ? 0 : System.currentTimeMillis() + held;
                 KEPT.put(module, kept);
                 var it = KEPT.values().iterator();
                 for (int extra = KEPT.size() - 2; extra > 0; extra--) { it.next().spare.process.destroyForcibly(); it.remove(); }

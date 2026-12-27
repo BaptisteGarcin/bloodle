@@ -131,6 +131,9 @@ and 0.3 s instead of 2.3 s with `--affected`. It is not what Gradle does, so it 
   closed after every run, which also clears an embedded database. If it still fails in the kept JVM, its class gets a new one
   every time.
 - No coverage is taken.
+- The JVM goes after 10 minutes without a build, like the others. `--hot=8h`, or `90m`, keeps it for that long after the last
+  run, and the worker with it: its Spring contexts stay warm through the day, also over the laptop's sleep, at the cost of
+  their memory. `bloodle --stop` ends it.
 
 ## What runs natively, and what goes to Gradle
 

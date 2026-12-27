@@ -51,7 +51,7 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
         }
         // `-xtest`, `-p../other`
         if a.len() > 2 && (a.starts_with("-x") || a.starts_with("-p")) && !a.starts_with("--") { value = a[2..].clone(); a = a[0..2].clone() }
-        for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console", "--warning-mode", "--max-workers", "--test-forks", "--priority", "--configuration-cache-problems"] {
+        for flag in ["--tests", "--args", "--project-dir", "--exclude-task", "--console", "--warning-mode", "--max-workers", "--test-forks", "--hot", "--priority", "--configuration-cache-problems"] {
             if a.starts_with("$flag=") { value = a[flag.len() + 1..].clone(); a = flag.clone() }
         }
         let takes = a == "--tests" || a == "--args" || a == "-p" || a == "--project-dir" || a == "-x" || a == "--exclude-task" || a == "--console" || a == "--warning-mode" || a == "--max-workers" || a == "--test-forks" || a == "--priority" || a == "--configuration-cache-problems"
@@ -81,7 +81,10 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             },
             "--continue" => c.options.keep_going = true,
             "--affected" => c.options.affected = true,
-            "--hot" => c.options.hot = true,
+            "--hot" => {
+                c.options.hot = true
+                c.options.hold = value
+            },
             "--aot-cache" => c.options.aot_cache = true,
             "--crac" => c.options.crac = true,
             "--rerun-tasks" => c.options.rerun = true,
@@ -370,7 +373,7 @@ fn to_gradle(given: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { 
     for a in given {
         if a == "--test-forks" { forks = true; continue }
         if forks { forks = false; continue }
-        if a != "--affected" && a != "--hot" && a != "--aot-cache" && a != "--crac" && !a.starts_with("--test-forks=") { args.push(a.clone()) }
+        if a != "--affected" && a != "--hot" && a != "--aot-cache" && a != "--crac" && !a.starts_with("--test-forks=") && !a.starts_with("--hot=") { args.push(a.clone()) }
     }
     wait_for_closing(bloodle_home())?
     foreground(gradle_command(root, args)?, [], "", "")?
