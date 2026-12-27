@@ -190,6 +190,7 @@ public final class Worker {
             case "snapshot" -> snapshot(req, log);
             case "test" -> Tests.run(req, log);
             case "expect" -> Tests.expect(req);
+            case "early" -> Tests.early(req);
             case "ksp" -> Ksp.run(req, log);
             case "kspwarm" -> { aside(() -> Ksp.warm(req)); yield "ok"; }
             case "kapt" -> Kapt.run(req, log).equals("ok") ? snapshot(req, log) : "failed";

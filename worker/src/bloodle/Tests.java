@@ -788,6 +788,44 @@ final class Tests {
         return Files.exists(from) ? new ArrayList<>(Files.readAllLines(from)) : new ArrayList<>();
     }
 
+    /**
+     * A build that will run these tests has begun: if no JVM that is ready fits them, one starts now, beside the compilers,
+     * instead of once all is compiled. Only for tests that ran here before, and never at the risk of the build.
+     */
+    static String early(Request req) {
+        List<String> classpath = req.all("classpath");
+        Path notes = notes(req);
+        // A jar of the build may be written again before the tests run, under the JVM.
+        if (!Files.exists(notes) || Host.locks(classpath) || classpath.stream().anyMatch(c -> c.endsWith(".jar") && own(c)) || !room()) return "ok";
+        try {
+            String pace;
+            try (BufferedReader r = Files.newBufferedReader(notes)) { pace = r.readLine(); }
+            Plan plan = plan(req, classpath, notes, pace);
+            if (spied(plan)) return "ok";
+            synchronized (SPARES) {
+                Spare old = SPARES.get(plan.key);
+                if (old != null && old.process.isAlive()) return "ok";
+                SPARES.values().removeIf(s -> { if (!s.plan.cwd.equals(plan.cwd)) return false; drop(s); return true; });
+                SPARES.put(plan.key, start(plan, true));
+                trim();
+            }
+        } catch (IOException | UncheckedIOException e) {
+            // The compilers are at work in these folders. The tests start their JVM themselves then.
+            System.err.println("spare: " + e);
+        }
+        return "ok";
+    }
+
+    /** Whether a JVM started beside the compilers takes nothing from them. */
+    private static boolean room() {
+        return Runtime.getRuntime().availableProcessors() >= 4 && Memory.available() >= 2L << 30;
+    }
+
+    private static void trim() {
+        var it = SPARES.values().iterator();
+        for (int extra = SPARES.size() - LIMIT; extra > 0; extra--) { drop(it.next()); it.remove(); }
+    }
+
     private interface Talk { void to(Writer w) throws IOException; }
 
     private static final Pattern COUNTS = Pattern.compile("tests: (\\d+) run, (\\d+) failed, (\\d+) skipped");
@@ -1211,8 +1249,7 @@ final class Tests {
                 try { SPARES.put(plan.key, start(plan, true)); } catch (IOException e) { System.err.println("spare: " + e); }
             }
             WANTED.clear();
-            var it = SPARES.values().iterator();
-            for (int extra = SPARES.size() - LIMIT; extra > 0; extra--) { drop(it.next()); it.remove(); }
+            trim();
         }
     }
 

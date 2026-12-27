@@ -722,6 +722,50 @@ fn prepare_test(plans: Vec<Plan>, t: Task, c: TestCall, entries: Vec<str>, o: Op
     prepare(plans[t.module], if c.name == "test" { "test" } else { "test-${c.name}" }, key, "", inputs, o)?
 }
 
+/// What says how to start a test JVM.
+fn test_jvm(mut r: Request, p: Plan, c: TestCall, lib: str, entries: Vec<str>) needs { std.sys.Env } {
+    r.add("java", c.jdk)
+    r.add("cwd", p.module.dir)
+    if c.assertions { r.add("jvmarg", "-ea") }
+    let heap = false
+    for a in c.args { if a.starts_with("-Xmx") { heap = true } }
+    if !heap { r.add("jvmarg", "-Xmx512m") }
+    r.add_all("jvmarg", c.args)
+    r.add("classpath", "$lib/junit.jar")
+    r.add_all("classpath", entries)
+    r.add_all("option", c.options)
+    // Tests see the environment of this command, not the one the worker was started in.
+    r.add_environment()
+    // Later ones win.
+    r.add_all("env", c.env)
+}
+
+/// A test JVM takes seconds to get ready. While what the first test task needs is still being built, the worker starts
+/// one, if it has none that fits.
+fn early(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, o: Options) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if o.adopt != 0 || o.hot || o.crac || o.aot_cache { return }
+    for i in 0..tasks.len() {
+        let t = tasks[i].clone()
+        if t.job != Job.Test || e.done[i] { continue }
+        // Its run is already asked for, and takes what there is.
+        if e.started[i] { return }
+        let p = plans[t.module]
+        let c = call_of(p, t)
+        if t.first {
+            // What the actions will say isn't known yet. A JVM started with what they said the last time is only used if that
+            // is what they say again.
+            let file = last_file(t, o)
+            if o.gradle_home.model == "" || !std.sys.Fs.exists(file)? { return }
+            let d = std.json.decode_bytes<ModelData>(std.sys.Fs.read(file)?) catch { _ => return }
+            c = test_call(d, plans_named(plans, d.modules))
+        }
+        let r = Request.new("early", EARLY_ID)
+        test_jvm(mut r, p, c, tools.lib, runtime_entries(plans, t.module, true, c.modules, c.jars, c.jarred)?)
+        e.outbox.push("${r.text}\n")
+        return
+    }
+}
+
 /// `now`: the settings Gradle's `doFirst` actions left. What Gradle was told before them decides whether the task is stale.
 fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<TestCall>, lib: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let p = plans[t.module]
@@ -740,24 +784,15 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     let entries = runtime_entries(plans, t.module, true, c.modules, c.jars, c.jarred)?
     let reports = "${p.build_dir}/test-results/${c.name}"
     let r = Request.new("test", id)
-    r.add("java", c.jdk)
-    r.add("cwd", p.module.dir)
+    test_jvm(mut r, p, c, lib, entries)
     // Test JVMs of one parallel build overlap; any other waits for the one before to close down.
     r.add("build", if o.parallel { o.build.clone() } else { "$id ${std.sys.Clock.wall().ns}" })
     r.add("reports", reports)
     let html = if c.html == "usual" { "${p.build_dir}/reports/tests/${c.name}" } else { c.html.clone() }
     if html != "" { r.add("html", html) }
-    if c.assertions { r.add("jvmarg", "-ea") }
-    let heap = false
-    for a in c.args { if a.starts_with("-Xmx") { heap = true } }
-    if !heap { r.add("jvmarg", "-Xmx512m") }
-    r.add_all("jvmarg", c.args)
-    r.add("classpath", "$lib/junit.jar")
-    r.add_all("classpath", entries)
     for l in ["java", "kotlin"] { let d = classes_dir(p, l, if p.set == "" { "test" } else { p.set }); if !c.roots.contains(d) && std.sys.Fs.exists(d)? { r.add("root", d) } }
     for d in c.roots { if std.sys.Fs.exists(d)? { r.add("root", d) } }
     r.add_all("filter", o.filters)
-    r.add_all("option", c.options)
     // Later ones win.
     if o.forks > 0 { r.add("option", "forks\t${o.forks}") }
     r.add_all("extra", c.extra)
@@ -774,10 +809,6 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     if o.hold != "" { r.add("hold", o.hold) }
     if o.aot_cache { r.add("aot", "yes") }
     if o.crac { r.add("crac", "yes") }
-    // Tests see the environment of this command, not the one the worker was started in.
-    r.add_environment()
-    // Later ones win.
-    r.add_all("env", c.env)
     if o.adopt == 0 && std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
     out = r.text.clone()
     let outputs: Vec<str> = [reports]
@@ -1472,6 +1503,7 @@ fn take_first(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, i: u64, to:
     let d = std.json.decode_bytes<ModelData>(bytes) catch { _ => fail std.sys.IoError { kind: .Invalid, path: to.clone() } }
     if tasks[i].steady && o.gradle_home.model != "" { std.sys.Fs.write_atomic(steady_file(tasks[i], o)?, bytes)? }
     let used = plans_named(plans, d.modules)
+    if tasks[i].job == Job.Test && o.gradle_home.model != "" { std.sys.Fs.write_atomic(last_file(tasks[i], o), bytes)? }
     if tasks[i].job == Job.Test { e.given.push(Given { task: i, call: test_call(d, used) }); e.started[i] = false } else {
         boot_call(mut plans[tasks[i].module], d, used)
         settle(mut e, tasks, i, .Lifecycle, [], o)?
@@ -1490,6 +1522,9 @@ fn open_gate(mut e: Engine, i: u64, run: bool) -> bool needs { std.sys.Fs } fail
     }
     false
 }
+
+/// What a test task's `doFirst` actions left the last time, steady or not: good for a guess and no more.
+fn last_file(t: Task, o: Options) -> str { "${o.gradle_home.model}.${digest(t.id)[0..16]}.last" }
 
 /// Where the settings of a steady `doFirst` are kept for the next builds.
 /// Another content of a file they read makes another name.
@@ -1653,6 +1688,7 @@ fn by_gradle(e: Engine, tasks: Vec<Task>, i: u64) -> bool { tasks[i].job == Job.
 const SNAPSHOT_ID: u64 = 1_000_000
 const GRADLE_ID: u64 = 1_000_001
 const FIRST_ID: u64 = 1_000_002
+const EARLY_ID: u64 = 1_000_003
 
 fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, o: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let id = tasks[i].id.clone()
@@ -1842,6 +1878,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
     start_ready(mut e, mut plans, tasks, tools, root, o)?
     // An up-to-date build never needs the JVM.
     if e.outbox == "" { return std.mem.replace(mut e.report, Report {}) }
+    early(mut e, plans, tasks, tools, o)?
     let fd = connect(tools)?
     defer std.sys.Net.close_quiet(move fd)
     let buf = ""
@@ -1852,6 +1889,8 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
         }
         if e.waiting.len() == 0 && e.snapshots.len() == 0 && !gradle_busy(e) { break }
         let reply = next_reply(fd, mut buf)?
+        // Nobody waits for this one.
+        if reply.id == EARLY_ID { continue }
         if reply.id == SNAPSHOT_ID {
             if reply.result != "ok" { fail std.sys.IoError { kind: .Invalid, path: "ABI snapshot: ${std.text.join(reply.log, " ")}" } }
             let left: Vec<str> = []
