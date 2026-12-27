@@ -1593,8 +1593,9 @@ fn take_over(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, i: u64, request:
     if stale != "" && std.sys.Fs.exists(stale)? { if std.sys.Fs.stat(stale)?.kind is .Dir { std.sys.Fs.remove_tree(stale)? } else { std.sys.Fs.remove(stale)? } }
     let w = work.clone()
     w.state.whole = false
-    if t.job == Job.KotlinMain || t.job == Job.JavaMain || t.job == Job.KaptMain || t.job == Job.KaptTest {
-        // The compile request holds all a snapshot needs, and lets the worker warm its compiler up.
+    if t.job == Job.KotlinMain || t.job == Job.JavaMain || t.job == Job.JavaTest || t.job == Job.KaptMain || t.job == Job.KaptTest {
+        // The compile request holds all a snapshot needs, and lets the worker warm its compiler up or read
+        // what Gradle's left for the next Java compile.
         e.outbox.push("${request.replace("cmd\tkotlinc\n", "cmd\tadopt\n").replace("cmd\tjavac\n", "cmd\tsnapshot\n").replace("cmd\tkapt\n", "cmd\tkaptdone\n")}\n")
         w.task = i
         e.waiting.push(move w)

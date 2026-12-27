@@ -50,6 +50,37 @@ final class JavaCompiler {
         return ok;
     }
 
+    /**
+     * Rebuilds the state from classes another build wrote, so that the first edit after it is incremental too.
+     * Kept only if every class has one source and every source a class; else the next compile is a full one.
+     */
+    void adopt() {
+        List<String> sources = req.all("source");
+        try {
+            // Weaving changes classes after javac, and processors write some that no source here stands for.
+            if (sources.stream().anyMatch(s -> new File(s).getName().equals("module-info.java")) || processes()
+                    || !req.all("weave").isEmpty()) return;
+            Map<String, List<String>> named = new HashMap<>();
+            for (String s : sources) named.computeIfAbsent(new File(s).getName(), k -> new ArrayList<>()).add(s);
+            try (var walk = Files.walk(out)) {
+                for (Path p : (Iterable<Path>) walk.filter(f -> f.toString().endsWith(".class"))::iterator) {
+                    ClassInfo c = ClassInfo.read(Files.readAllBytes(p));
+                    if (c.source == null || !classFile(c.name).equals(p)) return;
+                    String end = "/" + c.name.substring(0, c.name.lastIndexOf('/') + 1) + c.source;
+                    List<String> from = named.getOrDefault(c.source, List.of()).stream()
+                        .filter(s -> s.replace('\\', '/').endsWith(end)).toList();
+                    if (from.size() != 1) return;
+                    produced.computeIfAbsent(from.get(0), k -> new TreeSet<>()).add(c.name);
+                    classes.put(c.name, c);
+                }
+            }
+            for (String s : sources) if (!s.endsWith("-info.java") && !produced.containsKey(s)) return;
+            saveState();
+        } catch (IOException | RuntimeException e) {
+            // Only a head start.
+        }
+    }
+
     private boolean compileAll(List<String> sources) throws IOException {
         for (Set<String> names : produced.values()) for (String c : names) Files.deleteIfExists(classFile(c));
         deleteTree(out);
