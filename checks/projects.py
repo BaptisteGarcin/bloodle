@@ -8,6 +8,10 @@ PROJECTS={
 'petclinic':('spring-projects/spring-petclinic','3be767b4d6ebde5e331302c546d31a3e6884737c','src/main/java/org/springframework/samples/petclinic/owner/Owner.java',['classes','test']),
 'petclinic-kotlin':('spring-petclinic/spring-petclinic-kotlin','a2a84574c73051783dbe6ef8dc02490a47ebc0c0','src/main/kotlin/org/springframework/samples/petclinic/owner/Owner.kt',['classes','test']),
 'resilience4j':('resilience4j/resilience4j','2671d78c7b9852f9947199a932b26e050c0c6d65','resilience4j-core/src/main/java/io/github/resilience4j/core/ClassUtils.java',[':resilience4j-core:classes',':resilience4j-core:test']),
+'moshi':('square/moshi','fda59acd68a0fc884c16f659fcaa899d67d3e7ec','moshi/src/main/java/com/squareup/moshi/JsonClass.kt',[':moshi:classes', ':moshi:test']),
+'ktlint':('pinterest/ktlint','cfb5f4de1e8ae2ead7de1aab2ac652c872ea2664','ktlint-rule-engine/src/main/kotlin/io/github/ktlint/core/rule/engine/api/Code.kt',[':ktlint-rule-engine:classes', ':ktlint-rule-engine:test']),
+'caffeine':('ben-manes/caffeine','61486da57677e732de95b5fc27a20c185e0d8214','caffeine/src/main/java/com/github/benmanes/caffeine/cache/stats/CacheStats.java',[':caffeine:classes']),
+'micrometer':('micrometer-metrics/micrometer','be69208515f3ba0e265537b9cf9298e394e5be5c','micrometer-commons/src/main/java/io/micrometer/common/util/StringUtils.java',[':micrometer-commons:classes', ':micrometer-commons:test']),
 }
 def git(*a): subprocess.run(['git',*a],check=True,capture_output=True)
 def fetch(name,repo,commit):
