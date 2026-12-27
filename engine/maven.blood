@@ -211,26 +211,48 @@ fn fetch(mut r: Repo, paths: Vec<str>) needs { std.sys.Fs, std.sys.Process } fai
     // Names no other bloodle uses: several builds may fill this cache at once.
     let dir = "${r.home}/tmp/${std.sys.Fs.temp_seed("fetch").1}"
     std.sys.Fs.make_dir_all(dir)?
+    // Why a repository that may well have a file did not give it.
+    let refused: Map<str, str> = Map.new()
+    let round: u64 = 0
     for url in r.urls {
         if missing.len() == 0 { break }
+        round += 1
         let conf = ""
         for i in 0..missing.len() {
-            for ext in ["", ".sha1"] { conf.push("url = \"$url/${missing[i]}$ext\"\noutput = \"$dir/$i$ext\"\n") }
+            // A name per repository: what one left half done is not taken for the next one's.
+            for ext in ["", ".sha1"] { conf.push("url = \"$url/${missing[i]}$ext\"\noutput = \"$dir/$round-$i$ext\"\n") }
         }
         let list = "$dir/list"
         std.sys.write_text(list, conf)?
         let cmd = std.sys.command(if std.sys.Fs.exists("/usr/bin/curl")? { "/usr/bin/curl" } else { "curl" })
-        for a in ["-q", "-sSL", "--fail", "--parallel", "--parallel-max", "16", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "20", "--max-time", "600", "--config"] { cmd.args.push(a.clone()) }
+        // A repository that is asked too often (429) or has a bad moment (5xx) is asked again, 1, 2, 4, 8 and 16 s later, or
+        // when it says.
+        for a in ["-q", "-sSL", "--fail", "--parallel", "--parallel-max", "16", "--proto", "=https", "--proto-redir", "=https", "--retry", "5", "--retry-max-time", "60", "--connect-timeout", "20", "--max-time", "600", "--write-out", "%{http_code} %{filename_effective}\\n", "--config"] { cmd.args.push(a.clone()) }
         cmd.args.push(list.clone())
         // Without it, Gradle does the whole build.
-        let ran = try std.sys.Process.run_status(cmd)
-        if ran.is_err() { fail ResolveError { what: "curl is not installed" } }
+        let codes = "$dir/codes"
+        if !run_into(cmd, codes) { fail ResolveError { what: "curl is not installed" } }
+        let said: Map<str, str> = Map.new()
+        for line in (std.sys.Fs.read_text(codes) catch { _ => "" }).lines() {
+            // The path may hold spaces.
+            if line.len() > 4 && line.byte(3) == ' ' { said.insert(line[4..].clone(), line[0..3].clone()) }
+        }
         let still: Vec<str> = []
         for i in 0..missing.len() {
             let p = missing[i].clone()
-            let part = "$dir/$i"
+            let part = "$dir/$round-$i"
             let sum = "$part.sha1"
-            if !std.sys.Fs.exists(part)? || !std.sys.Fs.exists(sum)? { still.push(p); continue }
+            if !std.sys.Fs.exists(part)? || !std.sys.Fs.exists(sum)? {
+                for file in [part.clone(), sum.clone()] {
+                    let code = said.lookup(file) ?? ""
+                    // Anything but "not here".
+                    if code != "" && code != "200" && code != "404" && code != "410" {
+                        refused.insert(p.clone(), if code == "000" { "no answer from $url" } else { "HTTP $code from $url" })
+                    }
+                }
+                still.push(p)
+                continue
+            }
             let want = (std.sys.Fs.read_text(sum) catch { _ => "" }).trim().clone()
             let got = std.enc.hex_str(std.crypto.sha1(std.sys.Fs.read(part)?))
             std.sys.Fs.remove(sum)?
@@ -246,7 +268,23 @@ fn fetch(mut r: Repo, paths: Vec<str>) needs { std.sys.Fs, std.sys.Process } fai
         missing = still
     }
     std.sys.Fs.remove_tree(dir)?
-    if missing.len() > 0 { fail ResolveError { what: "could not find ${missing[0]} in ${std.text.join(r.urls, ", ")}" } }
+    if missing.len() == 0 { return }
+    for p in missing { if refused.lookup(p) is .Some(why) { fail ResolveError { what: "could not download $p: $why" } } }
+    fail ResolveError { what: "could not find ${missing[0]} in ${std.text.join(r.urls, ", ")}" }
+}
+
+/// Runs `cmd` with what it prints in the file `to`. False when it could not be started. What it did is in that file.
+fn run_into(cmd: std.sys.Command, to: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let out: std.sys.Stream = .File { path: to.clone() }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: out, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let started = try std.sys.spawn_io(cmd, options)
+    match move started {
+        .Ok(child) => {
+            let ended = try std.sys.IoChild.close_exit(move child)
+            ended.is_ok()
+        },
+        .Err(_) => false,
+    }
 }
 
 fn pom_path(gav: str) -> str {
