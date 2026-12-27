@@ -151,3 +151,13 @@ test "a Zip task is read" {
     let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
     assert m.execs[0].command.contains("zp.zip") && m.execs[0].command.contains("t/p/core/build/out")
 }
+
+test "which Java may name a Kotlin class" {
+    let table = "package a.b.gen;\nimport a.b.gen.Keys;\nclass T {}"
+    assert !may_name([table.clone()], ["a.b"])
+    assert may_name([table.clone(), "package a.b;\nclass J {}"], ["a.b"])
+    assert may_name([table.clone(), "package z;\nimport a.b.Thing;\nclass J {}"], ["a.b"])
+    assert may_name(["package z;\nimport a.b.*;\nclass J {}"], ["a.b"])
+    assert may_name(["package z;\nclass J { a.b.Thing t; }"], ["a.b"])
+    assert !may_name(["package z;\nclass J { xa.b.Thing t; a.bc.Thing u; }"], ["a.b"])
+}
