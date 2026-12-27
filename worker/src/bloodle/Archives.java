@@ -26,6 +26,54 @@ final class Archives {
         return "ok";
     }
 
+    /** Waits for the JVM that records to be gone, then makes the cache of its libraries. */
+    static void aotLater(Process recording, Path config, Path to, String java, List<String> jars) {
+        Thread t = new Thread(() -> {
+            try {
+                recording.waitFor();
+                makeAot(config, to, java, jars);
+            } catch (Exception e) { System.err.println("aot cache: " + e); }
+        });
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
+    private static void makeAot(Path config, Path to, String java, List<String> jars) throws Exception {
+        Path dir = Files.createTempDirectory(to.getParent(), "part");
+        try {
+            if (Files.exists(to) || Files.size(config) == 0) return;
+            Process p = new ProcessBuilder(Host.fit(java, List.of(java + "/bin/java", "-Xlog:aot=off", "-Xlog:cds=off", "-XX:AOTMode=create", "-XX:AOTConfiguration=" + config,
+                "-XX:AOTCache=" + dir.resolve("aot"), "-cp", String.join(File.pathSeparator, jars)), dir))
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            if (!p.waitFor(300, TimeUnit.SECONDS)) { p.destroyForcibly(); return; }
+            if (p.exitValue() != 0 || !Files.exists(dir.resolve("aot"))) {
+                Files.writeString(Path.of(to + ".no"), "");
+                return;
+            }
+            Files.write(Path.of(to + ".names"), names(jars));
+            Files.move(dir.resolve("aot"), to, StandardCopyOption.ATOMIC_MOVE);
+            prune(to.getParent());
+        } finally {
+            Files.deleteIfExists(config);
+            JavaCompiler.deleteTree(dir);
+        }
+    }
+
+    /** The files and packages of some jars: a folder with one of them must not move behind them. */
+    static Set<String> names(List<String> jars) throws IOException {
+        Set<String> names = new TreeSet<>();
+        for (String j : jars) {
+            try (ZipFile z = new ZipFile(j)) {
+                z.stream().map(ZipEntry::getName).filter(n -> !n.endsWith("/")).forEach(n -> {
+                    names.add(n);
+                    if (n.endsWith(".class") && n.lastIndexOf('/') > 0) names.add(n.substring(0, n.lastIndexOf('/') + 1));
+                });
+            }
+        }
+        return names;
+    }
+
     private static void make(Path list, Path to, String java, List<String> jars) throws Exception {
         long size = -1;
         for (int i = 0; ; i++) {
@@ -51,16 +99,7 @@ final class Archives {
                 Files.deleteIfExists(list);
                 return;
             }
-            Set<String> names = new TreeSet<>();
-            for (String j : jars) {
-                try (ZipFile z = new ZipFile(j)) {
-                    z.stream().map(ZipEntry::getName).filter(n -> !n.endsWith("/")).forEach(n -> {
-                        names.add(n);
-                        if (n.endsWith(".class") && n.lastIndexOf('/') > 0) names.add(n.substring(0, n.lastIndexOf('/') + 1));
-                    });
-                }
-            }
-            Files.write(Path.of(to + ".names"), names);
+            Files.write(Path.of(to + ".names"), names(jars));
             Files.move(dir.resolve("jsa"), to, StandardCopyOption.ATOMIC_MOVE);
             Files.deleteIfExists(list);
             prune(to.getParent());
@@ -73,9 +112,15 @@ final class Archives {
         // Lists of JVMs that were started ahead of time and never ran tests.
         File[] lists = dir.toFile().listFiles((d, n) -> n.endsWith(".list") && new File(d, n).lastModified() < System.currentTimeMillis() - 3_600_000);
         if (lists != null) for (File f : lists) f.delete();
-        File[] all = dir.toFile().listFiles((d, n) -> n.endsWith(".jsa"));
-        if (all == null || all.length <= KEPT) return;
+        prune(dir, ".jsa", KEPT);
+        // Each is a few hundred megabytes.
+        prune(dir, ".aot", 3);
+    }
+
+    private static void prune(Path dir, String kind, int kept) {
+        File[] all = dir.toFile().listFiles((d, n) -> n.endsWith(kind));
+        if (all == null || all.length <= kept) return;
         Arrays.sort(all, Comparator.comparingLong(File::lastModified).reversed());
-        for (int i = KEPT; i < all.length; i++) { all[i].delete(); new File(all[i] + ".names").delete(); }
+        for (int i = kept; i < all.length; i++) { all[i].delete(); new File(all[i] + ".names").delete(); }
     }
 }

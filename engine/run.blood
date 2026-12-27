@@ -21,6 +21,8 @@ pub struct Options {
     affected: bool = false,
     /// `--hot`: test JVMs stay, and take changed classes.
     hot: bool = false,
+    /// `--aot-cache`: test JVMs take an AOT cache of the libraries.
+    aot_cache: bool = false,
     /// Something in this build may read what the tests covered.
     whole_coverage: bool = false,
     run_args: Vec<str> = [],
@@ -702,6 +704,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     }
     if o.workers > 0 { r.add("workers", "${o.workers}") }
     if o.hot { r.add("hot", "yes") }
+    if o.aot_cache { r.add("aot", "yes") }
     // Tests see the environment of this command, not the one the worker was started in.
     r.add_environment()
     // Later ones win.
