@@ -138,3 +138,9 @@ test "coverage thresholds are read" {
     let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
     assert m.jacoco_in_check && m.jacoco_rules.len() == 4
 }
+
+test "a Zip task is read" {
+    let script = "plugins { java }\ntasks.register<Zip>(\"pack\") { from(\"d\")\n archiveFileName.set(\"p.zip\")\n destinationDirectory = layout.buildDirectory.dir(\"out\") }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.execs[0].command.contains("zp.zip") && m.execs[0].command.contains("t/p/core/build/out")
+}
