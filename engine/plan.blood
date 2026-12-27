@@ -541,6 +541,13 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
             }
         }
     }
+    // A module with no Kotlin of its own that Kotlin compiles against still has to say what it holds as Kotlin reads it.
+    for k in 0..plans.len() {
+        if plans[k].module.kotlin == "" { continue }
+        let used = plans[k].compile_modules.clone()
+        for x in plans[k].test_compile_modules.clone() { used.push(x) }
+        for u in used { if plans[u].compiler.len() == 0 { plans[u].compiler = plans[k].compiler.clone() } }
+    }
     for p in plans {
         for used in [p.runtime_modules.clone(), p.test_runtime_modules.clone()] {
             for x in used { if plans[x].module.jar_off { fail Unsupported { what: "${plans[x].module.path}: jar disabled, but ${p.module.path} needs it" } } }

@@ -5,7 +5,7 @@ A build tool that takes Gradle's command line and build files. The engine is wri
 
 From the sources, on macOS (Apple silicon) or Linux:
 
-    ./build.sh      # needs Blood 0.0.23 and JAVA_HOME on a JDK 17+
+    ./build.sh      # needs Blood 0.0.24 and JAVA_HOME on a JDK 17+
     ./install.sh    # links ~/.local/bin/bloodle
     bloodle build
 
@@ -147,12 +147,22 @@ Native:
 - annotation processors, toolchains among the JDKs already installed. Java 25 is tested. bloodle runs its worker on JDK 21, or
   on the project's own JDK when that is newer. `BLOODLE_JAVA_HOME` overrides it.
 
-### Builds bloodle cannot read
+### Builds that Gradle describes first
 
-Loops, functions, custom tasks, `buildSrc`, included builds and in-house plugins are not interpreted. Instead, the first
-build runs in Gradle, which also writes down the tasks it set up: sources, classpaths, options, order. The next builds run
-from that description without Gradle. It is redone when a build script, plugin source or environment variable it depends
-on changes, and at least once a day.
+Loops, functions, custom tasks, `buildSrc`, included builds and in-house plugins don't rule out bloodle. It does not
+interpret them itself: the first build runs in Gradle, which also writes down the tasks it set up (sources, classpaths,
+options, order). The next builds run from that description.
+
+What to expect:
+
+- The first build takes Gradle's time. So does the next one after a change to a build script, a plugin's source or an
+  environment variable the description depends on, and at least once a day.
+- The description is kept in bloodle's home folder. A machine that starts without it, such as a fresh CI runner, builds
+  with Gradle first.
+- Gradle has to stay installed: it describes the build, and still runs the tasks bloodle does not know.
+- Android modules, KSP 1, Kotlin 1.x and tasks that fail when run apart keep the [whole build in Gradle](#always-gradle).
+
+What runs from the description:
 
 - Compiling, resources, tests, JARs, boot JARs, `bootRun` and KSP 2 (`kspKotlin`, `kspTestKotlin`) then run in bloodle. The
   KSP processor may be a module of the same build.
@@ -197,7 +207,9 @@ on changes, and at least once a day.
 In a Kotlin Multiplatform module, bloodle compiles and tests the JVM side (`jvmTest`, `jvmJar`; Kotlin 2.0 to 2.3 tried). KSP 2 on that side is run too. Other targets, and
 modules with Java or KSP 1, stay in Gradle.
 
-Always Gradle, whole build: KSP 1, Android modules, Kotlin 1.x, and tasks that fail when run apart. When nothing
+#### Always Gradle
+
+The whole build stays in Gradle with KSP 1, Android modules, Kotlin 1.x, or tasks that fail when run apart. When nothing
 changed since Gradle ran such a build, bloodle says so in about 0.02 s without starting it: it remembers every file the build's
 tasks declare. It cannot if one of them runs each time, or has a condition written in the project. In an Android project, plain Kotlin or
 Java modules still benefit when built by themselves (`:domain:test`).
@@ -291,6 +303,17 @@ State lives in `<module>/build/bloodle` and in `~/.bloodle` (`BLOODLE_HOME`). Th
 
 On Windows, where Blood has no Unix sockets, the worker listens on a port of `127.0.0.1` and only answers who knows the key in
 `~/.bloodle/worker/*.port`, a file for the user alone. `BLOODLE_PORT=yes` does the same elsewhere.
+
+`bloodle test --aot-cache` (JDK 27 or later, experimental) starts test JVMs from an AOT cache of the libraries. A change of the
+project's code keeps the cache; a change of a library, the JDK or a JVM setting makes a new one.
+
+- The first run with new libraries records it: the project is loaded apart from the libraries, and a failure there has the
+  tests run again as usual. The cache is then made in the background. It takes about 200 MB, and the last three are kept.
+- Later runs are ordinary ones, with the libraries first on the class path. So it is not used when the project has classes or
+  files in a package of a library, as spring-petclinic's ahead-of-time tests do.
+- No coverage is taken: the JaCoCo agent rewrites classes.
+- On spring-petclinic without its ahead-of-time tests, on JDK 27 (Apple M1 Pro): one line, then `test`, 16.7 s instead of 19.5 s
+  from a new JVM, and 15.3 s instead of 16.1 s with a JVM ready. Not tried on Windows or Linux.
 
 ### A native Kotlin compiler (experimental)
 
