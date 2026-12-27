@@ -243,6 +243,7 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
         }
         if hits == 0 { fail Unsupported { what: "task $name" } }
     }
+    for t in mut tasks { if t.job == Job.PublishLocal { t.own = OwnCall { sets: publication(b, t.module)? } } }
     // A report asked for, or following the tests, is made once they have run.
     let tested: Vec<u64> = []
     for i in 0..tasks.len() { if tasks[i].job == Job.Test { tested.push(i) } }
@@ -507,6 +508,10 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
         for t in tasks {
             if t.job == Job.Run && (plans[t.module].module.main_class == "" || c.tasks.len() != 1) { fail Unsupported { what: "run without a main class, or with other tasks" } }
             if t.job == Job.BootRun && c.tasks.len() != 1 { fail Unsupported { what: "bootRun with other tasks" } }
+            if t.job == Job.PublishLocal {
+                let settings = "${user_folder()}/.m2/settings.xml"
+                if std.sys.Fs.exists(settings)? && (std.sys.Fs.read_text(settings) catch { _ => "" }).contains("<localRepository>") { fail Unsupported { what: "a local repository set in $settings" } }
+            }
             if t.job == Job.Scripts && plans[t.module].module.main_class == "" { fail Unsupported { what: "startScripts without a main class" } }
         }
         check_levels(plans, tasks)?

@@ -15,6 +15,8 @@ pub enum Job {
     Test,
     Jar,
     Scripts,
+    SourcesJar,
+    PublishLocal,
     DistZip,
     DistTar,
     Install,
@@ -187,7 +189,7 @@ pub struct Plan {
     after_test: bool = false,
 }
 
-const JOBS: [(str, Job); 29] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest), ("jacocoTestReport", Job.Coverage)]
+const JOBS: [(str, Job); 31] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest), ("jacocoTestReport", Job.Coverage), ("sourcesJar", Job.SourcesJar), ("publishToMavenLocal", Job.PublishLocal)]
 
 pub fn job_named(name: str) -> Option<Job> {
     for j in JOBS { if j.0 == name { return .Some(j.1) } }
@@ -232,6 +234,8 @@ fn has_job(p: Plan, job: Job) -> bool {
     match job {
         .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Lint | .LintReport | .Detekt => false,
         .Coverage => p.module.java && p.module.jacoco != "",
+        .SourcesJar => p.module.java && p.module.sources_jar,
+        .PublishLocal => p.module.java && p.module.maven_publish,
         .KotlinMain | .KotlinTest => p.module.kotlin != "",
         .Scripts | .DistZip | .DistTar | .Install | .Run => p.module.application,
         .MainName | .BootRun => p.module.boot != "",
@@ -264,7 +268,8 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
         .MainName => [Job.JavaMain, Job.KotlinMain],
         .BootJar => [Job.Classes, Job.MainName],
         .BootRun => [Job.Classes, Job.MainName],
-        .Assemble => [Job.BootJar, Job.Jar, Job.Scripts, Job.DistZip, Job.DistTar],
+        .PublishLocal => [Job.Jar, Job.SourcesJar],
+        .Assemble => [Job.BootJar, Job.Jar, Job.SourcesJar, Job.Scripts, Job.DistZip, Job.DistTar],
         .Check => [Job.Test],
         .Build => [Job.Assemble, Job.Check],
         .Run | .Coverage => [Job.Classes],

@@ -351,7 +351,7 @@ fn parse_suffix(mut p: Parser, move node: Node, statement: bool) -> Node fails {
         expect(mut p, "]")?
         return move named
     }
-    if peek_is(p, "[") && (node.text == "sourceSets" || node.text == "configurations") && node.recv.len() == 0 {
+    if peek_is(p, "[") && (node.text == "sourceSets" || node.text == "configurations" || node.text == "components") && node.recv.len() == 0 {
         // `sourceSets["x"]` is `sourceSets.getByName("x")`.
         p.at += 1
         let line = node.line
