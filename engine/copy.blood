@@ -1,0 +1,88 @@
+/// `Copy` tasks: files from folders into one, picked by patterns.
+namespace bloodle
+
+/// Marks a task's command as a copy. After it: `f` and a source, `i` or `e` and a pattern, `t` and the destination.
+const COPY: str = "--bloodle-copy--"
+
+/// What Gradle leaves out unless told otherwise, as far as it turns up in projects.
+fn never_copied(rel: str) -> bool {
+    for part in rel.split("/") { if part == ".git" || part == ".gitignore" || part == ".gitattributes" || part == ".DS_Store" || part.ends_with("~") { return true } }
+    false
+}
+
+/// An Ant pattern: `*` and `?` within a name, `**` for any number of folders.
+fn ant_match(pattern: str, path: str) -> bool {
+    let p: Vec<str> = []
+    for x in pattern.split("/") { p.push(x.clone()) }
+    // `dir/` is all of dir.
+    if pattern.ends_with("/") { p[p.len() - 1] = "**" }
+    let s: Vec<str> = []
+    for x in path.split("/") { s.push(x.clone()) }
+    parts_match(p, 0, s, 0)
+}
+
+fn parts_match(p: Vec<str>, i: u64, s: Vec<str>, j: u64) -> bool {
+    if i == p.len() { return j == s.len() }
+    if p[i] == "**" { return parts_match(p, i + 1, s, j) || (j < s.len() && parts_match(p, i, s, j + 1)) }
+    j < s.len() && name_match(p[i], 0, s[j], 0) && parts_match(p, i + 1, s, j + 1)
+}
+
+fn name_match(p: str, i: u64, s: str, j: u64) -> bool {
+    if i == p.len() { return j == s.len() }
+    if p.byte(i) == '*' { return name_match(p, i + 1, s, j) || (j < s.len() && name_match(p, i, s, j + 1)) }
+    j < s.len() && (p.byte(i) == '?' || p.byte(i) == s.byte(j)) && name_match(p, i + 1, s, j + 1)
+}
+
+fn picked(rel: str, include: Vec<str>, exclude: Vec<str>) -> bool {
+    if never_copied(rel) { return false }
+    for x in exclude { if ant_match(x, rel) { return false } }
+    for x in include { if ant_match(x, rel) { return true } }
+    include.len() == 0
+}
+
+fn run_copy(spec: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let from: Vec<str> = []
+    let include: Vec<str> = []
+    let exclude: Vec<str> = []
+    let into = ""
+    for i in 1..spec.len() {
+        let value = spec[i][1..].clone()
+        let kind = spec[i].byte(0)
+        if kind == 'f' { from.push(value) } else if kind == 'i' { include.push(value) } else if kind == 'e' { exclude.push(value) } else { into = value }
+    }
+    // Source file, then where it goes under the destination.
+    let found: Vec<(str, str)> = []
+    let taken: Set<str> = Set.new()
+    for source in from {
+        if !std.sys.Fs.exists(source)? { continue }
+        let all: Vec<(str, str)> = []
+        if std.sys.Fs.stat(source)?.kind is .Dir {
+            for f in files_below(source)? { all.push((f.clone(), f[source.len() + 1..].clone())) }
+        } else {
+            let parts = source.split("/")
+            all.push((source.clone(), parts[parts.len() - 1].clone()))
+        }
+        for f in all {
+            if !picked(f.1, include, exclude) { continue }
+            if !taken.insert(f.1.clone()) {
+                std.sys.Stdio.write_out("Two files would become ${f.1}: set a duplicatesStrategy, which takes Gradle\n")?
+                return .Failed
+            }
+            found.push(f.clone())
+        }
+    }
+    if found.len() == 0 { return .NoSource }
+    let written = false
+    for f in found {
+        let to = "$into/${f.1}"
+        if std.sys.Fs.exists(to)? && std.sys.Fs.stat(to)?.len == std.sys.Fs.stat(f.0)?.len && digest_file(to)? == digest_file(f.0)? { continue }
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? into)?
+        if std.sys.Fs.exists(to)? { std.sys.Fs.remove(to)? }
+        // Keeps what may run runnable.
+        std.sys.Fs.copy_file(f.0, to)?
+        written = true
+    }
+    if written { .Executed } else { .UpToDate }
+}
+
+fn digest_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.enc.hex_str(std.crypto.sha1(std.sys.Fs.read(path)?)) }

@@ -852,6 +852,7 @@ fn make_sources_jar(p: Plan, o: Options) -> Outcome needs { std.sys.Fs, std.sys.
 /// An `Exec` task runs every time it is asked for, as in Gradle.
 fn run_exec(plans: Vec<Plan>, t: Task, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let argv = t.own.sets.clone()
+    if argv.len() > 0 && argv[0] == COPY { return run_copy(argv)? }
     if argv.contains(CLASSPATH_HERE) {
         let p = plans[t.module]
         let entries = runtime_entries(plans, t.module, false, p.runtime_modules, p.runtime_jars, false)?

@@ -49,6 +49,10 @@ fn declared_task(n: Node, inside: str, vars: Map<str, str>, file: str) -> Option
 fn custom_tasks(mut m: Module, n: Node, inside: str, vars: Map<str, str>, file: str) -> bool fails { Unsupported } {
     if declared_task(n, inside, vars, file)? is .Some(d) {
         if has_set(m, d.0) || job_named(d.0).is_some() { return false }
+        if d.1 == "Copy" {
+            copy_task(mut m, d.0.clone(), n.block, vars, file)?
+            return true
+        }
         if d.1 == "Exec" || d.1 == "JavaExec" {
             // In `tasks { }` and at the top, the block is not yet run through its conditions.
             exec_task(mut m, d.0.clone(), d.1 == "JavaExec", n.block, vars, file)?
@@ -140,6 +144,46 @@ fn exec_task(mut m: Module, name: str, java: bool, block: Vec<Node>, vars: Map<s
     if e.command.len() == 0 { fail Unsupported { what: "$file: task $name without a command" } }
     for x in more { e.command.push(x.clone()) }
     m.execs.push(move e)
+}
+
+/// `from`, `into`, `include` and `exclude`, without nested specs.
+fn copy_task(mut m: Module, name: str, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if exec_at(m, name) < m.execs.len() { fail Unsupported { what: "$file: task $name declared twice" } }
+    let e = ExecTask { name: name.clone(), dir: m.dir.clone() }
+    e.command = [COPY.clone()]
+    let from = false
+    let into = false
+    for b in live(block, mut vars.clone(), file)? {
+        let plain = b.op == Op.Call && b.recv.len() == 0 && !b.has_block
+        let key = if b.op == Op.Assign && b.text == "=" { dotted(b.args[0]) } else { "" }
+        if key == "description" || key == "group" { continue }
+        if plain && b.text == "from" && b.args.len() > 0 {
+            for a in b.args { e.command.push("f${folder(m, a, vars, file)?}") }
+            from = true
+        } else if plain && b.text == "into" && b.args.len() == 1 && !into {
+            e.command.push("t${destination(m, b.args[0], vars, file)?}")
+            into = true
+        } else if plain && (b.text == "include" || b.text == "exclude") {
+            let kind = if b.text == "include" { "i" } else { "e" }
+            for a in b.args { for p in texts_of(a, vars, file)? { e.command.push("$kind$p") } }
+        } else if plain && b.text == "dependsOn" {
+            for a in b.args {
+                let other = one_name(a)
+                if exec_at(m, other) == m.execs.len() && job_named(other).is_none() { fail no(b, file) }
+                e.after.push(other)
+            }
+        } else { fail no(b, file) }
+    }
+    if !from || !into { fail Unsupported { what: "$file: task $name without from and into" } }
+    m.execs.push(move e)
+}
+
+/// As `folder`, or a folder of the build's: `layout.buildDirectory.dir("x")`.
+fn destination(m: Module, n: Node, vars: Map<str, str>, file: str) -> str fails { Unsupported } {
+    if n.op == Op.Call && n.recv.len() == 1 && n.args.len() == 1 && (n.text == "dir") && dotted(n.recv[0]) == "layout.buildDirectory" {
+        return "${m.dir}/build/${text_of(n.args[0], vars, file)?}"
+    }
+    folder(m, n, vars, file)?
 }
 
 /// `"web"`, `file("web")` or `projectDir`, under the module's folder.
