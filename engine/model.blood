@@ -84,6 +84,9 @@ pub struct Module {
     kotlin_plugins: Vec<KotlinPlugin> = [],
     /// `configurations { compileOnly { extendsFrom(annotationProcessor) } }`.
     lombok_style: bool = false,
+    /// `Exec` tasks of the script's own, and the standard tasks that wait for them: `(standard, exec)`.
+    execs: Vec<ExecTask> = [],
+    wired: Vec<(str, str)> = [],
     /// Source sets beside `main` and `test`.
     sets: Vec<ExtraSet> = [],
     /// What `tasks.withType<Test>` told every test task.
@@ -334,6 +337,7 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
             }
         }
         if n.op != Op.Call { fail no(n, file) }
+        if custom_tasks(mut m, n, "", vars, file)? { continue }
         if extra_sets(mut m, n, "", vars, file)? { continue }
         let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
         let block = if n.has_block && n.text != "tasks" { let inner = vars.clone(); live(n.block, mut inner, file)? } else { n.block.clone() }
@@ -409,7 +413,7 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
             },
             "tasks" => {
                 let inner = vars.clone()
-                for t in live(n.block, mut inner, file)? { if !extra_sets(mut m, t, "tasks", inner, file)? { task(mut m, t, "tasks", inner, file)? } }
+                for t in live(n.block, mut inner, file)? { if !custom_tasks(mut m, t, "tasks", inner, file)? && !extra_sets(mut m, t, "tasks", inner, file)? { task(mut m, t, "tasks", inner, file)? } }
             },
             _ => task(mut m, n, on, vars, file)?,
         }

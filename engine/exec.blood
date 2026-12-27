@@ -1,0 +1,124 @@
+/// Tasks a script writes itself. `Exec` tasks run here. Other lazily registered ones run only when asked for, so a build
+/// that doesn't ask needs nothing of them.
+namespace bloodle
+
+/// One `Exec` task: `command` in `dir`, after the tasks in `after`.
+pub struct ExecTask {
+    name: str,
+    command: Vec<str> = [],
+    dir: str,
+    env: Vec<str> = [],
+    after: Vec<str> = [],
+}
+
+/// Tasks that may be told to depend on one of them.
+fn may_wait(name: str) -> bool {
+    for t in ["check", "build", "assemble", "classes", "processResources", "compileKotlin", "compileJava", "test", "jar"] { if t == name { return true } }
+    false
+}
+
+fn exec_at(m: Module, name: str) -> u64 {
+    for i in 0..m.execs.len() { if m.execs[i].name == name { return i } }
+    m.execs.len()
+}
+
+/// The name and type of a task being declared, when `n` declares one.
+fn declared_task(n: Node, inside: str, vars: Map<str, str>, file: str) -> Option<(str, str, bool)> fails { Unsupported } {
+    if n.op != Op.Call { return .None }
+    let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
+    let tasks = on == "tasks" || (on == "" && inside == "tasks")
+    let lazy = tasks && n.text == "register"
+    if !(lazy || (tasks && n.text == "create") || (n.recv.len() == 0 && n.text == "task")) { return .None }
+    // Groovy's `task x(type: Exec)`.
+    if n.text == "task" && n.args.len() == 1 && n.args[0].op == Op.Call && n.args[0].args.len() == 1 && n.args[0].args[0].op == Op.Named && n.args[0].args[0].text == "type" && n.args[0].args[0].args.len() == 1 {
+        return .Some((n.args[0].text.clone(), dotted(n.args[0].args[0].args[0]), false))
+    }
+    let name = ""
+    let kind = ""
+    for a in n.args {
+        if a.op == Op.Prop && a.recv.len() == 0 { kind = a.text.clone() } else if a.op == Op.Text || a.op == Op.Template { name = text_of(a, vars, file)? } else { return .None }
+    }
+    if name == "" { return .None }
+    .Some((name, kind, lazy))
+}
+
+/// Handles a task of the script's own, or a standard task told to wait for one. False when it is about something else.
+fn custom_tasks(mut m: Module, n: Node, inside: str, vars: Map<str, str>, file: str) -> bool fails { Unsupported } {
+    if declared_task(n, inside, vars, file)? is .Some(d) {
+        if has_set(m, d.0) || job_named(d.0).is_some() { return false }
+        if d.1 == "Exec" {
+            // In `tasks { }` and at the top, the block is not yet run through its conditions.
+            exec_task(mut m, d.0.clone(), n.block, vars, file)?
+            return true
+        }
+        // Gradle does not even configure a registered task nothing asks for. Whatever refers to it is refused.
+        return d.2
+    }
+    if m.execs.len() == 0 || n.op != Op.Call { return false }
+    // `check.dependsOn(x)`
+    if n.text == "dependsOn" && n.recv.len() == 1 && !n.has_block { return waits(mut m, one_name(n.recv[0]), n, file)? }
+    // `tasks.check { dependsOn(x) }`, `tasks.named("processResources") { dependsOn(x) }`
+    let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
+    let who = if (n.text == "named" || n.text == "getByName") && n.args.len() == 1 && n.args[0].op == Op.Text { n.args[0].text.clone() } else if (on == "tasks" || (on == "" && inside == "tasks")) && n.args.len() == 0 { n.text.clone() } else if on == "" && n.args.len() == 0 && may_wait(n.text) { n.text.clone() } else { "" }
+    if who == "" || !n.has_block || !may_wait(who) { return false }
+    let block = live(n.block, mut vars.clone(), file)?
+    if block.len() == 0 { return false }
+    for b in block { if b.op != Op.Call || b.text != "dependsOn" || b.recv.len() > 0 || !all_execs(m, b) { return false } }
+    for b in block { let _ = waits(mut m, who, b, file)? }
+    true
+}
+
+fn all_execs(m: Module, n: Node) -> bool {
+    if n.args.len() == 0 { return false }
+    for a in n.args { if exec_at(m, one_name(a)) == m.execs.len() { return false } }
+    true
+}
+
+fn waits(mut m: Module, who: str, n: Node, file: str) -> bool fails { Unsupported } {
+    if !may_wait(who) || !all_execs(m, n) { return false }
+    for a in n.args { m.wired.push((who.clone(), one_name(a))) }
+    true
+}
+
+fn exec_task(mut m: Module, name: str, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if exec_at(m, name) < m.execs.len() { fail Unsupported { what: "$file: task $name declared twice" } }
+    let e = ExecTask { name: name.clone(), dir: m.dir.clone() }
+    let program = ""
+    let more: Vec<str> = []
+    for b in live(block, mut vars.clone(), file)? {
+        let plain = b.op == Op.Call && b.recv.len() == 0 && !b.has_block
+        let key = if b.op == Op.Assign && b.text == "=" { dotted(b.args[0]) } else { "" }
+        if key == "description" || key == "group" { continue }
+        if key == "commandLine" { e.command = texts_of(b.args[1], vars, file)? } else if plain && b.text == "commandLine" {
+            e.command = []
+            for a in b.args { for x in texts_of(a, vars, file)? { e.command.push(x.clone()) } }
+        } else if key == "executable" { program = text_of(b.args[1], vars, file)? } else if plain && b.text == "executable" && b.args.len() == 1 {
+            program = text_of(b.args[0], vars, file)?
+        } else if plain && b.text == "args" {
+            for a in b.args { for x in texts_of(a, vars, file)? { more.push(x.clone()) } }
+        } else if key == "workingDir" { e.dir = folder(m, b.args[1], vars, file)? } else if plain && b.text == "workingDir" && b.args.len() == 1 {
+            e.dir = folder(m, b.args[0], vars, file)?
+        } else if plain && b.text == "environment" && b.args.len() == 2 {
+            e.env.push("${text_of(b.args[0], vars, file)?}=${text_of(b.args[1], vars, file)?}")
+        } else if plain && b.text == "dependsOn" {
+            // An earlier one of these, or a standard task.
+            for a in b.args {
+                let other = one_name(a)
+                if exec_at(m, other) == m.execs.len() && job_named(other).is_none() { fail no(b, file) }
+                e.after.push(other)
+            }
+        } else { fail no(b, file) }
+    }
+    if program != "" { e.command = [program.clone()] }
+    if e.command.len() == 0 { fail Unsupported { what: "$file: task $name without a command" } }
+    for x in more { e.command.push(x.clone()) }
+    m.execs.push(move e)
+}
+
+/// `"web"`, `file("web")` or `projectDir`, under the module's folder.
+fn folder(m: Module, n: Node, vars: Map<str, str>, file: str) -> str fails { Unsupported } {
+    if n.op == Op.Prop && n.recv.len() == 0 && n.text == "projectDir" { return m.dir.clone() }
+    let value: view Node = if n.op == Op.Call && n.recv.len() == 0 && n.text == "file" && n.args.len() == 1 { n.args[0] } else { n }
+    let path = text_of(value, vars, file)?
+    if path.starts_with("/") { path } else { "${m.dir}/$path" }
+}

@@ -17,6 +17,8 @@ pub enum Job {
     Scripts,
     SourcesJar,
     PublishLocal,
+    /// A script's own `Exec` task.
+    Exec,
     DistZip,
     DistTar,
     Install,
@@ -289,6 +291,10 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
         .Coverage => if p.module.jacoco_needs_test { if add_job(mut tasks, plans, skip, module, Job.Test) is .Some(t) { add_unique(mut deps, t) } },
         _ => {},
     }
+    // `dependsOn` on a task of the script's own.
+    if p.set == "" {
+        for w in p.module.wired { if w.0 == job_name(job) { if add_exec(mut tasks, plans, skip, module, w.1) is .Some(t) { add_unique(mut deps, t) } } }
+    }
     let task = Task { id, module, job, needs_tasks: deps }
     if job == Job.Coverage {
         task.own = p.coverage.clone()
@@ -296,6 +302,40 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
     }
     tasks.push(move task)
     .Some(tasks.len() - 1)
+}
+
+/// One `Exec` task and what it waits for. An earlier one of the script's only, so there is no circle among them.
+fn add_exec(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, name: str) -> Option<u64> {
+    let m = plans[module].module.clone()
+    let at = exec_at(m, name)
+    if at == m.execs.len() { return .None }
+    let id = if m.path == ":" { ":$name" } else { "${m.path}:$name" }
+    for s in skip { if s == id || s == name { return .None } }
+    for i in 0..tasks.len() { if tasks[i].id == id { return .Some(i) } }
+    let e = m.execs[at].clone()
+    let deps: Vec<u64> = []
+    // One that waits for a standard task while a standard task waits for it could go round.
+    let wanted = false
+    for w in m.wired { if w.1 == name { wanted = true } }
+    for other in e.after {
+        if exec_at(m, other) < at { if add_exec(mut tasks, plans, skip, module, other.clone()) is .Some(t) { add_unique(mut deps, t) } } else if !wanted && job_named(other) is .Some(job) { if add_job(mut tasks, plans, skip, module, job) is .Some(t) { add_unique(mut deps, t) } }
+    }
+    let task = Task { id, module, job: .Exec, needs_tasks: deps }
+    task.own = OwnCall { sets: e.command.clone(), files: [e.dir.clone()], config: e.env.clone() }
+    tasks.push(move task)
+    .Some(tasks.len() - 1)
+}
+
+/// Whether every `Exec` task can be ordered as written.
+fn check_execs(m: Module) fails { Unsupported } {
+    for i in 0..m.execs.len() {
+        let wanted = false
+        for w in m.wired { if w.1 == m.execs[i].name { wanted = true } }
+        for other in m.execs[i].after {
+            let at = exec_at(m, other)
+            if (at < m.execs.len() && at >= i) || (wanted && at == m.execs.len()) { fail Unsupported { what: "${m.path}: what ${m.execs[i].name} depends on" } }
+        }
+    }
 }
 
 fn with_suffix(files: Vec<str>, suffix: str) -> Vec<str> {
@@ -525,6 +565,7 @@ pub fn plan_modules(b: Build, home: str, offline: bool) -> Vec<Plan> needs { std
     }
     for i in 0..b.modules.len() {
         check_sets(b.modules[i])?
+        check_execs(b.modules[i])?
         for s in b.modules[i].sets { plans.push(set_plan(b, plans, i, s, home, offline)?) }
     }
     // Now that the fixtures have plans of their own, those who see them read them.
