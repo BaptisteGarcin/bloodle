@@ -80,6 +80,7 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             "--continue" => c.options.keep_going = true,
             "--affected" => c.options.affected = true,
             "--hot" => c.options.hot = true,
+            "--aot-cache" => c.options.aot_cache = true,
             "--rerun-tasks" => c.options.rerun = true,
             "--offline" => c.offline = true,
             "--no-fallback" => c.fallback = false,
@@ -323,7 +324,7 @@ fn is_parallel(c: Cli, root: str, gradle_home: str) -> bool needs { std.sys.Fs }
     false
 }
 
-/// Gradle does not know `--affected`, `--hot` or `--test-forks`: it runs every test, as the build says.
+/// Gradle does not know `--affected`, `--hot`, `--aot-cache` or `--test-forks`: it runs every test, as the build says.
 fn to_gradle(given: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if !allowed {
         std.sys.Stdio.eprintln("bloodle: not supported: $why")
@@ -335,7 +336,7 @@ fn to_gradle(given: Vec<str>, root: str, why: str, allowed: bool) -> u8 needs { 
     for a in given {
         if a == "--test-forks" { forks = true; continue }
         if forks { forks = false; continue }
-        if a != "--affected" && a != "--hot" && !a.starts_with("--test-forks=") { args.push(a.clone()) }
+        if a != "--affected" && a != "--hot" && a != "--aot-cache" && !a.starts_with("--test-forks=") { args.push(a.clone()) }
     }
     wait_for_closing(bloodle_home())?
     foreground(gradle_command(root, args)?, [], "", "")?

@@ -81,12 +81,24 @@ final class Tests {
 
     /** A debugger or an agent, which must see a JVM started for it. */
     private static boolean spied(Plan plan) {
-        return plan.command.stream().anyMatch(a -> a.startsWith("-agent") || (a.startsWith("-javaagent") && !QUIET_AGENT.matcher(a).matches() && !COVER.matcher(a).matches()) || a.startsWith("-Xrun") || a.startsWith("-Xdebug") || a.startsWith("@"));
+        return plan.command.stream().anyMatch(Tests::spies);
+    }
+
+    private static boolean spies(String option) {
+        return option.startsWith("-agent") || (option.startsWith("-javaagent") && !QUIET_AGENT.matcher(option).matches() && !COVER.matcher(option).matches()) || option.startsWith("-Xrun") || option.startsWith("-Xdebug") || option.startsWith("@");
+    }
+
+    /** Whether options a JVM takes from the environment bring one. CI and proxies set these for other things. */
+    static boolean spies(Map<String, String> env) {
+        for (String name : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"))
+            for (String option : env.getOrDefault(name, "").split("\\s+"))
+                if (spies(option.replace("\"", "").replace("'", ""))) return true;
+        return false;
     }
 
     /** An agent may write its report on exit, for a later task to read. */
     private static boolean watched(Plan plan) {
-        return spied(plan) || plan.env.containsKey("JAVA_TOOL_OPTIONS") || plan.env.containsKey("JDK_JAVA_OPTIONS");
+        return spied(plan) || spies(plan.env);
     }
 
     /**
@@ -278,7 +290,17 @@ final class Tests {
         // With `--hot`, no coverage is taken: what one JVM gathers over several runs says nothing about the last one.
         boolean wantsHot = !req.all("hot").isEmpty() && !whole && set.retries == 0 && set.every == 0 && set.forks == 1
             && !req.all("option").contains("main\told") && !req.all("option").contains("main\tng");
-        Covered cover = wantsHot || reach == null || covering.isEmpty() ? null : new Covered(reach, record.resolveSibling(record.getFileName() + ".cover"));
+        Path possible = whole || set.retries != 0 || set.every != 0 || set.forks != 1 ? null : aotCache(req, plan(req, req.all("classpath"), notes(req), "full").command, environment(req), req.all("classpath"));
+        Path cache = possible;
+        if (!req.all("aot").isEmpty() && cache == null) log.accept("say: --aot-cache: not used, it takes a JDK 27 or later and a single ordinary test JVM");
+        String unfit = cache == null ? null : Files.exists(Path.of(cache + ".no")) ? "the JVM could not make one for these libraries"
+            : hidden(Files.exists(cache) ? Set.copyOf(Files.readAllLines(Path.of(cache + ".names"))) : Archives.names(req.all("classpath").stream().filter(c -> !own(c) && Files.exists(Path.of(c))).toList()),
+                req.all("classpath").stream().filter(Tests::own).toList()) ? "the project has classes or files in a package of a library, which have to come first" : null;
+        if (unfit != null) {
+            log.accept("say: --aot-cache: not used, " + unfit);
+            cache = null;
+        }
+        Covered cover = wantsHot || cache != null || reach == null || covering.isEmpty() ? null : new Covered(reach, record.resolveSibling(record.getFileName() + ".cover"));
         if (cover != null) {
             Set<String> kept = cover.kept(settled), others = new TreeSet<>(settled);
             others.removeAll(kept);
@@ -321,6 +343,15 @@ final class Tests {
                 if (contexts != null) Files.write(contexts, new byte[0]);
             }
         }
+        if (cache != null && !Files.exists(cache) && !watched(plan)) {
+            kept = record(req, plan, cache, html, contexts, skip, options, log);
+            if (kept == null) {
+                Affected.clear(reports, skip);
+                if (!html.isEmpty()) JavaCompiler.deleteTree(Path.of(html));
+                if (contexts != null) Files.write(contexts, new byte[0]);
+            }
+        }
+        if (cache != null && req.all("jvmarg").stream().anyMatch(a -> COVER.matcher(a).matches())) log.accept("say: --aot-cache: no coverage was taken");
         boolean stayed = kept != null;
         Spare first = stayed ? null : take(plan, classpath, known);
         if (!stayed && first == null) first = start(plan, true);
@@ -761,6 +792,13 @@ final class Tests {
         } else if (to != null && !Files.exists(Path.of(to + ".no"))) {
             archive = new Archive(to, jars);
         }
+        Path cache = aotCache(req, cmd, env, classpath);
+        if (cache != null && Files.exists(cache) && !hidden(Path.of(cache + ".names"), classpath.stream().filter(Tests::own).toList())) {
+            cmd = withCache(cmd, classpath, false, "-XX:AOTCache=" + cache);
+            cache.toFile().setLastModified(System.currentTimeMillis());
+            archive = null;
+            key.append('\n').append(cache);
+        }
         return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.equals("guess") || !Files.exists(notes)), archive);
     }
 
@@ -777,12 +815,79 @@ final class Tests {
         return home.resolve("archives").resolve(Hash.of(key.toString()) + ".jsa");
     }
 
+    /** What changes with the project, as opposed to a library. */
+    private static boolean own(String entry) {
+        return !entry.endsWith(".jar") || entry.replace('\\', '/').contains("/build/libs/");
+    }
+
+    /**
+     * With `--aot-cache`: where the AOT cache of this run's libraries is, or null if it can't have one. JDK 24 to 26 refused
+     * to make one for tests with Mockito.
+     */
+    private static Path aotCache(Request req, List<String> command, Map<String, String> env, List<String> classpath) throws IOException {
+        if (req.all("aot").isEmpty() || !req.all("hot").isEmpty() || Host.level(req.get("java")) < 27 || command.contains("--module-path")
+            || req.all("option").contains("main\told") || req.all("option").contains("main\tng")) return null;
+        List<String> flags = command.subList(1, command.indexOf("-cp")).stream()
+            .filter(a -> !COVER.matcher(a).matches() && !a.startsWith("-XX:SharedArchiveFile=") && !a.startsWith("-XX:AOT") && !a.startsWith("-Xlog:")).toList();
+        Path to = archivable(req, flags, env, classpath.stream().filter(c -> !own(c)).toList());
+        return to == null ? null : to.resolveSibling(Hash.of(to.getFileName() + "\n" + String.join("\n", flags)) + ".aot");
+    }
+
+    /** The libraries first, then the project's own unless it is to be loaded apart. No coverage: its agent rewrites classes. */
+    private static List<String> withCache(List<String> command, List<String> classpath, boolean apart, String... flags) {
+        List<String> cmd = new ArrayList<>(command);
+        cmd.removeIf(a -> COVER.matcher(a).matches() || a.startsWith("-XX:SharedArchiveFile=") || a.startsWith("-Xlog:cds") || a.startsWith("-XX:AOT"));
+        int at = cmd.indexOf("-cp") + 1;
+        List<String> entries = Arrays.asList(cmd.get(at).split(Pattern.quote(File.pathSeparator)));
+        List<String> order = new ArrayList<>(entries.stream().filter(c -> !classpath.contains(c) || !own(c)).toList());
+        if (!apart) order.addAll(entries.stream().filter(c -> classpath.contains(c) && own(c)).toList());
+        cmd.set(at, String.join(File.pathSeparator, order));
+        cmd.addAll(1, List.of(flags));
+        cmd.addAll(1, List.of("-Xlog:cds=off", "-Xlog:aot=off"));
+        return cmd;
+    }
+
+    /**
+     * The first run with `--aot-cache` for some libraries: the project is loaded apart while the JVM records, and the cache is
+     * made once that JVM is gone. Null if the run has to be done as usual, which a failure also asks for.
+     */
+    private static Integer record(Request req, Plan plan, Path cache, String html, Path contexts, Set<String> skip, List<String> options, Consumer<String> log)
+            throws IOException, InterruptedException {
+        List<String> classpath = req.all("classpath");
+        Files.createDirectories(cache.getParent());
+        Path config = Files.createTempFile(cache.getParent(), "", ".aotconf");
+        List<String> command = withCache(plan.command, classpath, true, "-XX:AOTMode=record", "-XX:AOTConfiguration=" + config);
+        String cp = command.get(command.indexOf("-cp") + 1);
+        Spare s = start(new Plan(plan.java, command, plan.cwd, plan.env, plan.notes, plan.key, false, null), false);
+        List<String> heard = new ArrayList<>();
+        int code = talk(req, s, req.get("build", ""), w -> {
+            if (!html.isEmpty()) w.write("html\t" + html + "\n");
+            if (contexts != null) w.write("contexts\t" + contexts + "\n");
+            for (String c : classpath) if (own(c) && Files.exists(Path.of(c))) w.write("own\t" + c + "\n");
+            for (String c : skip) w.write("skip\t" + c.replace('/', '.') + "\n");
+            for (String o : options) w.write(o + "\n");
+        }, line -> { synchronized (heard) { heard.add(line); } });
+        Archives.aotLater(s.process, config, cache, plan.java, List.of(cp.split(Pattern.quote(File.pathSeparator))));
+        if (code != 0) {
+            log.accept("say: --aot-cache: a test failed while the cache was recorded; running again as usual");
+            return null;
+        }
+        heard.forEach(log);
+        return code;
+    }
+
     /** Whether a folder has a file a jar also has, or a class in a package of a jar: then their order matters. */
     private static boolean hidden(Path names, List<String> folders) throws IOException {
-        if (!Files.exists(names)) return true;
-        Set<String> known = new HashSet<>(Files.readAllLines(names));
+        return !Files.exists(names) || hidden(new HashSet<>(Files.readAllLines(names)), folders);
+    }
+
+    private static boolean hidden(Set<String> known, List<String> folders) throws IOException {
         for (String folder : folders) {
             Path dir = Path.of(folder);
+            if (folder.endsWith(".jar") && Files.exists(dir)) {
+                for (String n : Archives.names(List.of(folder))) if (!n.endsWith("/") && !n.startsWith("META-INF/") && known.contains(n)) return true;
+                continue;
+            }
             if (!Files.isDirectory(dir)) continue;
             try (var walk = Files.walk(dir)) {
                 for (Path f : (Iterable<Path>) walk.filter(Files::isRegularFile)::iterator) {
