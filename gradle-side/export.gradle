@@ -627,7 +627,8 @@ class Export {
         def stubs = t.stubsDir.get().asFile, main = p.tasks.getByName(p.sourceSets[set].getCompileTaskName('kotlin'))
         need(stubs == built(p, "tmp/kapt3/stubs/$set"), 'stubs folder')
         // Kapt's settings as Gradle hands them over, in one piece.
-        def mine = t.serializedCompilerArguments.findAll { it.startsWith(whole) }
+        // Kotlin may join the options of several plugins into one argument; the settings themselves have no comma.
+        def mine = t.serializedCompilerArguments.collectMany { it.split(',') as List }.findAll { it.startsWith(whole) }
         need(mine.size() == 1, 'kapt settings')
         e.options = e.options.findAll { !it.startsWith('plugin:org.jetbrains.kotlin.kapt3:') } + mine
         need(split(main.libraries.files, home(p, set), set) == [modules: e.modules, jars: e.jars], 'a classpath of its own')
@@ -1052,6 +1053,20 @@ class Export {
         ask { !t.reasonNotToTrackState.present } && ask { t.outputs.upToDateSpec.isSatisfiedBy(t) }
     }
 
+    /** `mustRunAfter` and `shouldRunAfter`. Gradle may refuse to look up another module's task by its path this late. */
+    static Collection ordered(Task t, def after, Set<Task> inside) {
+        try { after.getDependencies(t) }
+        catch (org.gradle.api.internal.tasks.TaskDependencyResolveException refused) {
+            after.mutableValues.collectMany { v ->
+                if (v instanceof Task) return [v]
+                if (!(v instanceof CharSequence)) throw refused
+                def name = v.toString()
+                def path = name.startsWith(':') ? name : (t.project.path == ':' ? ':' : t.project.path + ':') + name
+                inside.findAll { it.path == path } as List
+            }
+        }
+    }
+
     static Set<File> feeds(Collection<Task> from, Set<Task> inside, Gradle gradle) {
         def out = new LinkedHashSet<File>(), todo = from as List, seen = [] as Set
         while (todo) {
@@ -1191,7 +1206,7 @@ class Export {
             need(left > 0, 'source sets')
         }
         def tasks = [graph, told].transpose().collect { t, e ->
-            def after = (gradle.taskGraph.getDependencies(t) + t.mustRunAfter.getDependencies(t) + t.shouldRunAfter.getDependencies(t) + (closes[t] ?: [])).findAll { it in inside && it != t }
+            def after = (gradle.taskGraph.getDependencies(t) + ordered(t, t.mustRunAfter, inside) + ordered(t, t.shouldRunAfter, inside) + (closes[t] ?: [])).findAll { it in inside && it != t }
             e.after = after.collect { it.path }.unique()
             // These run even if what they follow failed.
             e.closes = ((closes[t] ?: []) - gradle.taskGraph.getDependencies(t)).collect { it.path }.unique()
