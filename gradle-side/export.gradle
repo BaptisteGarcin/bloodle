@@ -489,6 +489,17 @@ class Export {
         [args: args.collect { it.toString() }, ea: t.enableAssertions, env: env.collect { k, v -> "$k=$v".toString() }, jdk: launched(t)]
     }
 
+    /** Whether every class a coverage report or limit reads is one the build made: bloodle then has JaCoCo instrument only those. */
+    static boolean builtClasses(Project p) {
+        try {
+            def builds = p.rootProject.allprojects.collect { it.layout.buildDirectory.get().asFile.path + File.separator }
+            p.rootProject.allprojects.every { q -> q.tasks.withType(org.gradle.testing.jacoco.tasks.JacocoReportBase).every { t ->
+                t.allClassDirs.files.every { f -> builds.any { f.path.startsWith(it) } && !f.path.contains("${File.separator}expandedArchives${File.separator}") } } }
+        } catch (Exception e) {
+            false
+        }
+    }
+
     /** The argument JaCoCo's plugin would add, with a copy of its agent that no `clean` deletes. */
     static String agent(Project p, Object cover) {
         need(p.jacoco.toolVersion ==~ /0\.(8|9)\..*|[1-9].*/, 'JaCoCo version')
@@ -742,7 +753,8 @@ class Export {
             path.jars += launcher.files.collect { it.path }
         }
         def set = jvm(t), cover = t.extensions.findByName('jacoco')
-        if (cover?.enabled) set.args = [agent(p, cover)] + set.args
+        // `includes=*` is JaCoCo's default, spelled out: bloodle then keeps its hands off.
+        if (cover?.enabled) set.args = [agent(p, cover) + (builtClasses(p) ? '' : ',includes=*')] + set.args
         // With test fixtures the module's own classes come as its jar: that one, if Gradle has to make it.
         set + [options: tags, roots: roots, jarred: tests(p, ss) && !t.classpath.files.any { outputs[it] == p.path }, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
     }

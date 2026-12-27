@@ -79,6 +79,64 @@ final class Tests {
     /** The JaCoCo agent the exporter keeps. It touches its file as soon as it starts, so each JVM gets one of its own. */
     private static final Pattern COVER = Pattern.compile("(-javaagent:.*/agents/[0-9a-f]{64}\\.jar=destfile=)([^,]*)(,.*\\boutput=file\\b.*)");
 
+    /** Once the build has chosen any of these, what JaCoCo writes is what it asked for. */
+    private static final Pattern CHOSEN = Pattern.compile("[=,](includes|excludes|classdumpdir)=");
+
+    /** Longer than this, and a command line may not take it. */
+    private static final int LONGEST = 6000;
+
+    /**
+     * JaCoCo's agent told to instrument the packages the build made and no library: a report only reads those, instrumenting
+     * the rest takes seconds, and with it the JVM can use the class archive.
+     */
+    private static List<String> narrowed(List<String> args, List<String> classpath) throws IOException {
+        List<String> narrow = new ArrayList<>(args);
+        for (int i = 0; i < narrow.size(); i++) {
+            String a = narrow.get(i);
+            if (!COVER.matcher(a).matches() || CHOSEN.matcher(a).find()) continue;
+            String in = packages(classpath);
+            if (in != null) narrow.set(i, a + ",includes=" + in);
+        }
+        return narrow;
+    }
+
+    /** JaCoCo's patterns for the classes of the build, sorted. Null if they can't be listed. */
+    private static String packages(List<String> classpath) throws IOException {
+        Set<String> found = new TreeSet<>();
+        for (String entry : classpath) {
+            if (!own(entry) || !Files.exists(Path.of(entry))) continue;
+            List<String> files = new ArrayList<>();
+            if (entry.endsWith(".jar")) {
+                try (var jar = new java.util.zip.ZipFile(entry)) { jar.stream().forEach(e -> files.add(e.getName())); }
+            } else if (Files.isDirectory(Path.of(entry))) {
+                Path dir = Path.of(entry);
+                try (var walk = Files.walk(dir)) { walk.forEach(f -> files.add(dir.relativize(f).toString().replace(File.separatorChar, '/'))); }
+            }
+            for (String f : files) {
+                if (!f.endsWith(".class")) continue;
+                String name = f.replaceFirst("^META-INF/versions/\\d+/", "");
+                if (name.startsWith("META-INF/")) continue;
+                name = name.substring(0, name.length() - 6);
+                if (name.matches(".*[:,*?].*")) return null;
+                // Spring's AOT processing writes classes into its libraries' own packages: taking those in would take in Spring.
+                if (name.contains("__")) { found.add("*__*"); continue; }
+                int at = name.lastIndexOf('/');
+                // A class of no package goes by its own name.
+                found.add(at < 0 ? name : name.substring(0, at).replace('/', '.') + ".*");
+            }
+        }
+        // `a.*` covers `a.b.*` too.
+        List<String> patterns = new ArrayList<>();
+        for (String p : found) {
+            boolean covered = false;
+            for (int at = p.lastIndexOf('.', p.length() - 3); at > 0 && p.endsWith(".*") && !covered; at = p.lastIndexOf('.', at - 1))
+                covered = found.contains(p.substring(0, at) + ".*");
+            if (!covered) patterns.add(p);
+        }
+        String all = String.join(":", patterns);
+        return all.isEmpty() || all.length() > LONGEST ? null : all;
+    }
+
     /** A debugger or an agent, which must see a JVM started for it. */
     private static boolean spied(Plan plan) {
         return plan.command.stream().anyMatch(Tests::spies);
@@ -875,7 +933,7 @@ final class Tests {
         cmd.add(WORKER + 1);
         // Each time class data outgrows a threshold that starts at 21 MB, the whole heap is marked: Spring passes it many times. A project's own value wins.
         cmd.add("-XX:MetaspaceSize=256m");
-        cmd.addAll(req.all("jvmarg"));
+        cmd.addAll(narrowed(req.all("jvmarg"), classpath));
         List<String> plain = classpath;
         if (req.all("option").contains("module\t+")) {
             // As Gradle does for tests that are a module.
@@ -919,6 +977,8 @@ final class Tests {
     private static Path archivable(Request req, List<String> command, Map<String, String> env, List<String> jars) throws IOException {
         if (jars.isEmpty() || Host.level(req.get("java")) < 17 || env.containsKey("JAVA_TOOL_OPTIONS") || env.containsKey("JDK_JAVA_OPTIONS")) return null;
         for (String a : command) {
+            // JaCoCo's, once `narrowed` has told it to leave the libraries alone.
+            if (COVER.matcher(a).matches() && !req.all("jvmarg").contains(a)) continue;
             if ((a.startsWith("-javaagent") && !QUIET_AGENT.matcher(a).matches()) || a.startsWith("-agent") || a.startsWith("-Xrun") || a.startsWith("-Xdebug") || a.startsWith("@")
                 || a.startsWith("-Xshare") || a.contains("SharedArchive") || a.startsWith("-Xbootclasspath") || a.startsWith("--patch-module") || a.startsWith("--module") || a.startsWith("--add-modules")) return null;
         }
