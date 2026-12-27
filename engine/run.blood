@@ -21,8 +21,12 @@ pub struct Options {
     affected: bool = false,
     /// `--hot`: test JVMs stay, and take changed classes.
     hot: bool = false,
+    /// `--hot=8h`: how long they stay without a build.
+    hold: str = "",
     /// `--aot-cache`: test JVMs take an AOT cache of the libraries.
     aot_cache: bool = false,
+    /// `--crac`: as `--hot`, with the test JVM on disk between two runs. Linux only.
+    crac: bool = false,
     /// Something in this build may read what the tests covered.
     whole_coverage: bool = false,
     run_args: Vec<str> = [],
@@ -711,7 +715,9 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     }
     if o.workers > 0 { r.add("workers", "${o.workers}") }
     if o.hot { r.add("hot", "yes") }
+    if o.hold != "" { r.add("hold", o.hold) }
     if o.aot_cache { r.add("aot", "yes") }
+    if o.crac { r.add("crac", "yes") }
     // Tests see the environment of this command, not the one the worker was started in.
     r.add_environment()
     // Later ones win.
@@ -844,9 +850,19 @@ fn make_sources_jar(p: Plan, o: Options) -> Outcome needs { std.sys.Fs, std.sys.
 }
 
 /// An `Exec` task runs every time it is asked for, as in Gradle.
-fn run_exec(t: Task, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let code: u8 = foreground(t.own.sets.clone(), t.own.config.clone(), t.own.files[0].clone(), "") catch {
-        _ => { std.sys.Stdio.write_out("could not start ${t.own.sets[0]}\n")?; 127 }
+fn run_exec(plans: Vec<Plan>, t: Task, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, zip.Error } {
+    let argv = t.own.sets.clone()
+    if argv.len() > 0 && argv[0] == COPY { return run_copy(argv)? }
+    if argv.contains(CLASSPATH_HERE) {
+        let p = plans[t.module]
+        let entries = runtime_entries(plans, t.module, false, p.runtime_modules, p.runtime_jars, false)?
+        argv = [jdk_program(p.jdk, "java")]
+        for a in t.own.sets {
+            if a == CLASSPATH_HERE { argv.push("-cp"); argv.push(std.text.join(entries, path_separator())) } else { argv.push(a.clone()) }
+        }
+    }
+    let code: u8 = foreground(argv, t.own.config.clone(), t.own.files[0].clone(), bloodle_home()) catch {
+        _ => { std.sys.Stdio.write_out("could not start ${argv[0]}\n")?; 127 }
     }
     if code == 0 { .Executed } else { .Failed }
 }
@@ -1665,7 +1681,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .KspMain | .KspTest => start_ksp(mut request, plans, i, t, o)?,
                 .KaptStubs | .KaptTestStubs => start_stubs(mut request, plans, i, t, tools.home, root, o)?,
                 .KaptMain | .KaptTest => start_kapt(mut request, plans, i, t, o)?,
-                .Coverage => start_coverage(mut request, plans, i, t, o)?,
+                .Coverage | .CoverageCheck => start_coverage(mut request, plans, i, t, o)?,
                 .Lint => if o.adopt != 0 { .Hand } else { start_lint(mut request, plans, i, t, o)? },
                 .Detekt => if o.adopt != 0 { .Hand } else { start_detekt(mut request, plans, i, t, o)? },
                 .LintReport => {
@@ -1694,7 +1710,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .SourcesJar => .Done(make_sources_jar(plans[t.module], o)?),
                 .PublishLocal => .Done(publish_local(plans[t.module], t)?),
                 .Exec => {
-                    let how = run_exec(t, o)?
+                    let how = run_exec(plans, t, o)?
                     // It may have written sources or resources.
                     if how == Outcome.Executed { for p in mut plans { list_sources(mut p)? } }
                     .Done(how)

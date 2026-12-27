@@ -175,7 +175,7 @@ abstract class Runner {
 
     void serve(String[] args) throws Exception {
         String token = "";
-        boolean hot = false;
+        boolean hot = false, snapshot = false;
         List<String> changed = new ArrayList<>(), own = new ArrayList<>();
         if (orders == null) {
             prepare(Paths.get(args[0]));
@@ -189,6 +189,7 @@ abstract class Runner {
             String value = line.substring(line.indexOf('\t') + 1);
             switch (line.substring(0, line.indexOf('\t'))) {
                 case "hot": hot = true; break;
+                case "snapshot": snapshot = true; break;
                 case "evict": evict.add(value); break;
                 case "redefine": changed.add(value); break;
                 case "own": own.add(value); break;
@@ -247,7 +248,25 @@ abstract class Runner {
         // The result is final here. Exit hooks can take long: Spring Boot stops each test's web server in turn, 2 s each.
         System.out.flush();
         if (!token.isEmpty()) { out.println(token + code); out.flush(); }
-        if (!hot) System.exit(code);
+        if (!hot || snapshot && code != 0) System.exit(code);
+        if (snapshot) snapshot();
+    }
+
+    /**
+     * With `--crac`: the JVM is written to disk here, and ends. One restored from there goes on from this line, and reads the
+     * orders of its own run.
+     */
+    private void snapshot() {
+        try {
+            System.gc();
+            Class.forName("jdk.crac.Core").getMethod("checkpointRestore").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            Throwable t = e.getCause() != null ? e.getCause() : e;
+            Throwable why = t.getSuppressed().length > 0 ? t.getSuppressed()[0] : t;
+            out.println("say: --crac: no snapshot, " + why);
+            out.flush();
+            System.exit(0);
+        }
     }
 
     /** Whether what the tests covered shows that others have to run too, which the worker knows. If so, only these are left to run. */

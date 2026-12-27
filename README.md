@@ -131,6 +131,9 @@ and 0.3 s instead of 2.3 s with `--affected`. It is not what Gradle does, so it 
   closed after every run, which also clears an embedded database. If it still fails in the kept JVM, its class gets a new one
   every time.
 - No coverage is taken.
+- The JVM goes after 10 minutes without a build, like the others. `--hot=8h`, or `90m`, keeps it for that long after the last
+  run, and the worker with it: its Spring contexts stay warm through the day, also over the laptop's sleep, at the cost of
+  their memory. `bloodle --stop` ends it.
 
 ## What runs natively, and what goes to Gradle
 
@@ -157,13 +160,17 @@ Native:
   DSL still needs Gradle
 - `java { withSourcesJar() }` and `publishToMavenLocal` for one publication of `components["java"]`. The POM is written, Gradle's
   `.module` file is not. A `pom { }` block, signing and `publish` to a remote repository still need Gradle
+- JaCoCo's `jacocoTestCoverageVerification` thresholds
+- `Copy` tasks with `from`, `into`, `include` and `exclude`, and `Zip` tasks with `from`, `include`, `exclude`,
+  `archiveFileName` and `destinationDirectory`
+- `JavaExec` tasks on `main`'s runtime classpath (`mainClass`, `args`, `jvmArgs`, `systemProperty`, `maxHeapSize`)
 - the script's own `Exec` tasks (`commandLine`, `args`, `workingDir`, `environment`, `dependsOn`), which `check`, `build`,
   `processResources` and the like may depend on. Other tasks a script only `register`s are ignored until one is asked for, which
   Gradle then runs. `doFirst`, `doLast` and listeners need Gradle
 - `java-test-fixtures`: `src/testFixtures` and `testImplementation(testFixtures(project(..)))`. No fixtures JAR is made
 - the `jacoco` plugin on `test`: `jacocoTestReport` with `dependsOn(test)`, `finalizedBy` and the HTML, XML and CSV reports.
   Without `toolVersion`, JaCoCo 0.8.13 is used, which may not be the version your Gradle brought. Coverage limits
-  (`jacocoTestCoverageVerification`) still need Gradle
+  (`jacocoTestCoverageVerification`) are checked when written with `violationRules`
 - tests on the JUnit Platform, JUnit 4 (`useJUnit`, also Gradle's default) or TestNG (`useTestNG`), with their groups and
   categories, and `--tests`, `-x`, `-p`, `-q`, `--offline`, `--rerun-tasks`, `--continue`, `--args`
 - `--rerun` for one task, `--dry-run`, `--info`, `--max-workers`, `-Dname=value`, and the options that only say how Gradle itself is to run
@@ -340,6 +347,19 @@ project's code keeps the cache; a change of a library, the JDK or a JVM setting 
 - No coverage is taken: the JaCoCo agent rewrites classes.
 - On spring-petclinic without its ahead-of-time tests, on JDK 27 (Apple M1 Pro): one line, then `test`, 16.7 s instead of 19.5 s
   from a new JVM, and 15.3 s instead of 16.1 s with a JVM ready. Not tried on Windows or Linux.
+
+`bloodle test --crac` (Linux, experimental) is `--hot` with the test JVM on disk between two runs rather than in memory: after a
+run that passes, it is written there with CRaC, and the next run restores it and puts the changed method bodies into it, after a
+reboot too. Any other change takes a new snapshot. A failure in a restored JVM is run again in a new one. Limits:
+
+- Only Azul Zulu's JDK with CRaC (its `crac` build) is used. A company's own JDK, with its certificates or changes, is not one:
+  its certificates can be given to Zulu (`-Djavax.net.ssl.trustStore=...`), other changes cannot, and tests may then differ.
+- **A snapshot is the memory of the test JVM in a file**, under `~/.bloodle/crac`: passwords and tokens that tests used can be
+  read from it. It takes a few hundred megabytes, and those of the last three modules are kept.
+- No snapshot is taken while tests leave a connection to another program open, such as a container's database.
+- As with `--hot`, the clock, random seeds and caches are those the JVM had, and no coverage is taken.
+- Not on macOS or Windows.
+- On GitHub's Linux (4 cores), spring-petclinic, one method body changed: 19 s restored, 26 to 28 s without the option.
 
 ### A native Kotlin compiler (experimental)
 

@@ -126,3 +126,28 @@ test "a module's gradle.properties and settings of how Gradle runs" {
     extra.insert("/p/gradle.properties", "systemProp.sun.net.client.defaultReadTimeout=1\nkotlin.compiler.execution.strategy=in-process\nflavour=1")
     assert load("/p", extra)?.modules[1].version == "9.1"
 }
+
+test "JavaExec tasks are read" {
+    let script = "plugins { java }\ntasks.register<JavaExec>(\"gen\") { classpath = sourceSets[\"main\"].runtimeClasspath\n mainClass.set(\"a.Gen\")\n args(\"x\")\n systemProperty(\"k\", \"v\") }\ntasks.check { dependsOn(\"gen\") }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.execs.len() == 1 && m.execs[0].java && m.execs[0].command.len() == 2 && m.execs[0].jvm.len() == 1 && m.wired.len() == 1
+}
+
+test "Copy tasks and their patterns" {
+    let script = "plugins { java }\ntasks.register<Copy>(\"docs\") { from(\"d\")\n into(layout.buildDirectory.dir(\"out\"))\n include(\"**/*.md\") }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.execs.len() == 1 && m.execs[0].command.contains("t/p/core/build/out")
+    assert ant_match("**/*.md", "a.md") && ant_match("**/*.md", "x/y/a.md") && !ant_match("*.md", "x/a.md") && ant_match("a/", "a/b/c") && ant_match("?.txt", "a.txt")
+}
+
+test "coverage thresholds are read" {
+    let script = "plugins { java\n jacoco }\ntasks.jacocoTestCoverageVerification { violationRules { rule { limit { minimum = \"0.8\".toBigDecimal() } }\n rule { element = \"CLASS\"\n excludes = listOf(\"a.B\")\n limit { counter = \"LINE\"\n minimum = 0.5.toBigDecimal() } } } }\ntasks.check { dependsOn(tasks.jacocoTestCoverageVerification) }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.jacoco_in_check && m.jacoco_rules.len() == 4
+}
+
+test "a Zip task is read" {
+    let script = "plugins { java }\ntasks.register<Zip>(\"pack\") { from(\"d\")\n archiveFileName.set(\"p.zip\")\n destinationDirectory = layout.buildDirectory.dir(\"out\") }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.execs[0].command.contains("zp.zip") && m.execs[0].command.contains("t/p/core/build/out")
+}

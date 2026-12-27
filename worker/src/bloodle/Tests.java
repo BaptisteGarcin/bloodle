@@ -120,7 +120,31 @@ final class Tests {
     /** Nobody has built for a while. */
     static void rest() {
         synchronized (SPARES) { SPARES.values().forEach(Tests::drop); SPARES.clear(); }
-        synchronized (KEPT) { KEPT.values().forEach(k -> k.spare.process.destroyForcibly()); KEPT.clear(); }
+        expire();
+    }
+
+    /** Ends the `--hot` JVMs that were not asked to stay longer. */
+    static void expire() {
+        synchronized (KEPT) {
+            KEPT.values().removeIf(k -> {
+                if (k.until > System.currentTimeMillis()) return false;
+                k.spare.process.destroyForcibly();
+                return true;
+            });
+        }
+    }
+
+    /** Whether a JVM still has to be held, which the worker stays for. */
+    static boolean holding() {
+        synchronized (KEPT) { return KEPT.values().stream().anyMatch(k -> k.until > System.currentTimeMillis() && k.spare.process.isAlive()); }
+    }
+
+    private static final Pattern HOLD = Pattern.compile("([1-9][0-9]{0,3})([mh])");
+
+    /** `8h` or `90m`, a day at most; 0 if it is neither. */
+    private static long hold(String said) {
+        Matcher m = HOLD.matcher(said);
+        return !m.matches() ? 0 : Math.min(Long.parseLong(m.group(1)) * (m.group(2).equals("h") ? 3_600_000 : 60_000), 86_400_000);
     }
 
     /** With `--hot`: a JVM that has run tests and waits for the next run, with what its classes were. By module. */
@@ -131,8 +155,39 @@ final class Tests {
         String key;
         Map<String, byte[]> files;
         boolean used;
+        /** Until when it stays, if asked to beyond the usual rest. */
+        long until;
     }
     private static final Map<String, Kept> KEPT = new LinkedHashMap<>();
+
+    /** Whether this JDK can write a JVM to disk without privileges: CRaC with its warp engine, which is for Linux. */
+    private static boolean crac(Request req) throws IOException {
+        if (!System.getProperty("os.name").startsWith("Linux")) return false;
+        Path release = Path.of(req.get("java"), "release");
+        // The warp engine is Azul's: others need privileges.
+        if (!Files.exists(release)) return false;
+        String said = Files.readString(release);
+        return said.contains("jdk.crac") && said.contains("Azul");
+    }
+
+    /** What the classes of a snapshot were, or null if there is none. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, byte[]> snapshot(Path image, String key) {
+        if (!Files.exists(image.resolve("img").resolve("core.img"))) return null;
+        try (var in = new ObjectInputStream(new BufferedInputStream(Files.newInputStream(image.resolve("state"))))) {
+            return in.readUTF().equals(key) ? (Map<String, byte[]>) in.readObject() : null;
+        } catch (IOException | ClassNotFoundException e) {
+            return null;
+        }
+    }
+
+    /** Only the last few are kept: each is a few hundred megabytes. */
+    private static void prune(Path snapshots) throws IOException {
+        File[] all = snapshots.toFile().listFiles(File::isDirectory);
+        if (all == null || all.length <= 3) return;
+        Arrays.sort(all, Comparator.comparingLong(File::lastModified).reversed());
+        for (int i = 3; i < all.length; i++) JavaCompiler.deleteTree(all[i].toPath());
+    }
 
     /** Null if the run has to be done the usual way. `suspects` gets the classes that only may have failed for running twice. */
     private static Integer hot(Request req, Plan plan, String html, Path contexts, Set<String> skip, List<String> options, Consumer<String> log, Set<String> suspects) throws Exception {
@@ -145,11 +200,39 @@ final class Tests {
         for (String d : dirty) if (d.startsWith("!")) alone.add(d.substring(1));
         for (String s : skip) alone.remove(s.replace('/', '.'));
         List<String> classpath = req.all("classpath");
+        // With `--crac`, the JVM does not stay: it is on disk between two runs.
+        boolean crac = !req.all("crac").isEmpty() && crac(req);
+        Path image = home.resolve("crac").resolve(Hash.of(module));
+        boolean restored = false;
         Kept kept;
         synchronized (KEPT) { kept = KEPT.remove(module); }
         List<String> changed = List.of();
         Map<String, byte[]> files = HotTests.files(classpath);
-        if (kept != null) {
+        if (crac) {
+            if (kept != null) kept.spare.process.destroyForcibly();
+            kept = null;
+            Map<String, byte[]> before = snapshot(image, plan.key);
+            if (before != null) {
+                List<String> why = new ArrayList<>();
+                changed = HotTests.changes(before, files, why);
+                if (changed == null) {
+                    log.accept("say: --crac: a new snapshot, as " + why.get(why.size() - 1));
+                    changed = List.of();
+                } else {
+                    restored = true;
+                    image.toFile().setLastModified(System.currentTimeMillis());
+                    ProcessBuilder b = new ProcessBuilder(plan.java + "/bin/java", "-XX:CRaCEngine=warp", "-XX:CRaCRestoreFrom=" + image.resolve("img")).directory(plan.cwd).redirectErrorStream(true);
+                    b.environment().clear();
+                    b.environment().putAll(plan.env);
+                    kept = new Kept();
+                    kept.spare = new Spare(plan, b.start(), null, null, null);
+                    kept.orders = new OutputStreamWriter(kept.spare.process.getOutputStream(), StandardCharsets.UTF_8);
+                    kept.said = kept.spare.process.inputReader(Host.printed(req.get("java"), plan.command));
+                    kept.key = plan.key;
+                }
+            }
+        }
+        if (kept != null && !restored) {
             List<String> why = new ArrayList<>(List.of(kept.spare.process.isAlive() ? "the settings changed" : "the JVM is gone"));
             changed = kept.spare.process.isAlive() && kept.key.equals(plan.key) ? HotTests.changes(kept.files, files, why) : null;
             if (changed == null) {
@@ -165,6 +248,14 @@ final class Tests {
             List<String> command = new ArrayList<>(plan.command);
             command.removeIf(a -> COVER.matcher(a).matches());
             command.add(1, "-javaagent:" + agent);
+            if (crac) {
+                JavaCompiler.deleteTree(image);
+                Files.createDirectories(image);
+                // Web servers of test contexts listen: their ports are closed for the snapshot, and opened again.
+                Path sockets = Files.writeString(image.resolve("sockets.yaml"), "type: socket\nfamily: ip\nlistening: true\naction: reopen\n");
+                command.removeIf(a -> a.startsWith("-XX:SharedArchiveFile=") || a.startsWith("-Xlog:cds"));
+                command.addAll(1, List.of("-XX:CRaCEngine=warp", "-XX:CRaCCheckpointTo=" + image.resolve("img"), "-Djdk.crac.resource-policies=" + sockets));
+            }
             kept = new Kept();
             kept.spare = start(new Plan(plan.java, command, plan.cwd, plan.env, plan.notes, plan.key, false, plan.archive), false);
             kept.orders = new OutputStreamWriter(kept.spare.process.getOutputStream(), StandardCharsets.UTF_8);
@@ -206,6 +297,7 @@ final class Tests {
                 for (String c : dirty) w.write(c.startsWith("!") ? "skip\t" + c.substring(1) + "\n" : "evict\t" + c + "\n");
                 for (String o : options) w.write(o + "\n");
                 for (String c : changed) w.write("redefine\t" + c + "\n");
+                if (crac && !restored) w.write("snapshot\tyes\n");
                 w.write("go\n");
                 w.flush();
                 for (String line; code == null && (line = kept.said.readLine()) != null; ) {
@@ -217,23 +309,43 @@ final class Tests {
             } catch (IOException gone) {
                 // It died.
             }
-            boolean reused = kept.used;
+            boolean reused = kept.used || restored;
+            if (crac && !restored && code != null && code == 0) {
+                // It writes itself to disk now, and ends. What it says is why it could not.
+                for (String line; (line = kept.said.readLine()) != null; ) if (line.startsWith("say: --crac:")) heard.add(line);
+                kept.spare.process.waitFor();
+                if (Files.exists(image.resolve("img").resolve("core.img"))) {
+                    try (var out = new ObjectOutputStream(new BufferedOutputStream(Files.newOutputStream(image.resolve("state"))))) {
+                        out.writeUTF(plan.key);
+                        out.writeObject(new LinkedHashMap<>(files));
+                    }
+                    heard.add("say: --crac: snapshot taken");
+                    prune(image.getParent());
+                }
+            }
             // Only a JVM that ran nothing before has the last word on a failure.
             if (code == null || code == 2000 || (reused && code == 1)) {
                 kept.spare.process.destroyForcibly();
                 if (code != null && code == 1) suspects.addAll(failed(Path.of(req.get("reports"))));
+                // What the tests found there is in the snapshot: the next one starts over.
+                if (crac) JavaCompiler.deleteTree(image);
                 log.accept("say: --hot: " + (code == null ? "the JVM died" : code == 2000 ? "the JVM refused the change" : "failed in the kept JVM, " + String.join(", ", suspects)) + "; running again in a new one");
                 return null;
             }
             kept.used = true;
-            if (code == 1) kept.spare.process.destroyForcibly();
+            // Killed rather than ended: exit hooks would delete files the snapshot needs.
+            if (code == 1 || crac) kept.spare.process.destroyForcibly();
             else synchronized (KEPT) {
+                long held = hold(req.get("hold", ""));
+                if (held == 0 && !req.get("hold", "").isEmpty()) heard.add("say: --hot: " + req.get("hold", "") + " is not a time such as 8h or 90m");
+                kept.until = held == 0 ? 0 : System.currentTimeMillis() + held;
                 KEPT.put(module, kept);
                 var it = KEPT.values().iterator();
                 for (int extra = KEPT.size() - 2; extra > 0; extra--) { it.next().spare.process.destroyForcibly(); it.remove(); }
             }
             if (plan.command.stream().anyMatch(a -> COVER.matcher(a).matches())) heard.add("say: --hot: no coverage was taken");
-            if (reused) heard.add("say: --hot: ran in the JVM of the last run, " + changed.size() + (changed.size() == 1 ? " class" : " classes") + " reloaded");
+            if (restored) heard.add("say: --crac: restored from the snapshot, " + changed.size() + (changed.size() == 1 ? " class" : " classes") + " reloaded");
+            else if (reused) heard.add("say: --hot: ran in the JVM of the last run, " + changed.size() + (changed.size() == 1 ? " class" : " classes") + " reloaded");
             if (other == null) {
                 heard.forEach(log);
                 return code;
@@ -288,7 +400,8 @@ final class Tests {
         Map<String, Double> times = clock(clock);
         times.putAll(times(reports));
         // With `--hot`, no coverage is taken: what one JVM gathers over several runs says nothing about the last one.
-        boolean wantsHot = !req.all("hot").isEmpty() && !whole && set.retries == 0 && set.every == 0 && set.forks == 1
+        if (!req.all("crac").isEmpty() && !crac(req)) log.accept("say: --crac: not used, it takes Linux and a JDK with CRaC, such as Azul Zulu's `crac` build");
+        boolean wantsHot = (!req.all("hot").isEmpty() || !req.all("crac").isEmpty() && crac(req)) && !whole && set.retries == 0 && set.every == 0 && set.forks == 1
             && !req.all("option").contains("main\told") && !req.all("option").contains("main\tng");
         Path possible = whole || set.retries != 0 || set.every != 0 || set.forks != 1 ? null : aotCache(req, plan(req, req.all("classpath"), notes(req), "full").command, environment(req), req.all("classpath"));
         Path cache = possible;
@@ -825,7 +938,7 @@ final class Tests {
      * to make one for tests with Mockito.
      */
     private static Path aotCache(Request req, List<String> command, Map<String, String> env, List<String> classpath) throws IOException {
-        if (req.all("aot").isEmpty() || !req.all("hot").isEmpty() || Host.level(req.get("java")) < 27 || command.contains("--module-path")
+        if (req.all("aot").isEmpty() || !req.all("hot").isEmpty() || !req.all("crac").isEmpty() || Host.level(req.get("java")) < 27 || command.contains("--module-path")
             || req.all("option").contains("main\told") || req.all("option").contains("main\tng")) return null;
         List<String> flags = command.subList(1, command.indexOf("-cp")).stream()
             .filter(a -> !COVER.matcher(a).matches() && !a.startsWith("-XX:SharedArchiveFile=") && !a.startsWith("-XX:AOT") && !a.startsWith("-Xlog:")).toList();
