@@ -985,6 +985,8 @@ class Export {
             else if (t.name == 'bootJar') { e.data = bootJar(p, t); e.kind = 'bootJar' }
             else if (t.name == 'bootRun') { e.data = bootRun(p, t); e.kind = 'bootRun' }
             else if (t.name == 'resolveMainClassName') { e.data = [main: t.configuredMainClassName.getOrElse('')]; e.kind = 'resolveMainClassName' }
+            // And KSP, when a build adds its processors only now and then.
+            else if (type.startsWith('com.google.devtools.ksp.gradle.KspAATask') && t.kspConfig.processorClasspath.files.empty) e.kind = 'group'
             else if (type.startsWith('com.google.devtools.ksp.gradle.KspAATask') && (compiles = setOf(p) { named(t, it, 'ksp') })) { e.data = ksp(p, t, compiles.name); e.kind = tests(p, compiles) ? 'kspTestKotlin' : 'kspKotlin' }
             // Without processors Gradle skips both.
             else if (t.name ==~ /kapt(GenerateStubs)?\w*Kotlin/ && type.startsWith('org.jetbrains.kotlin.gradle.internal.Kapt') && t.kaptClasspath.files.empty) e.kind = 'group'
