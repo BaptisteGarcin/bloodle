@@ -9,4 +9,4 @@ case $(uname -s) in MINGW*|MSYS*) exe=.exe ;; *) exe= ;; esac
 mkdir -p dist/bin dist/lib
 (cd worker && ./build.sh >/dev/null)
 cp worker/dist/*.jar gradle-side/*.gradle dist/lib/
-(cd engine && blood build --release ${BLOOD_TARGET:+--target "$BLOOD_TARGET"} -o "../dist/bin/bloodle$exe")
+(cd engine && blood build --release --lto thin ${BLOOD_TARGET:+--target "$BLOOD_TARGET"} -o "../dist/bin/bloodle$exe")
