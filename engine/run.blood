@@ -1675,7 +1675,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .KspMain | .KspTest => start_ksp(mut request, plans, i, t, o)?,
                 .KaptStubs | .KaptTestStubs => start_stubs(mut request, plans, i, t, tools.home, root, o)?,
                 .KaptMain | .KaptTest => start_kapt(mut request, plans, i, t, o)?,
-                .Coverage => start_coverage(mut request, plans, i, t, o)?,
+                .Coverage | .CoverageCheck => start_coverage(mut request, plans, i, t, o)?,
                 .Lint => if o.adopt != 0 { .Hand } else { start_lint(mut request, plans, i, t, o)? },
                 .Detekt => if o.adopt != 0 { .Hand } else { start_detekt(mut request, plans, i, t, o)? },
                 .LintReport => {

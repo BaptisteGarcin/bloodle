@@ -285,7 +285,7 @@ fn select(b: Build, plans: Vec<Plan>, c: Cli, dir: str) -> Vec<Task> fails { Uns
         if plans[module].module.jacoco_follows {
             if add_job(mut tasks, plans, c.skip, module, Job.Coverage) is .Some(r) { add_unique(mut tasks[r].closes, i) }
         }
-        for r in 0..tasks.len() { if tasks[r].job == Job.Coverage && tasks[r].module == module { add_unique(mut tasks[r].needs_tasks, i) } }
+        for r in 0..tasks.len() { if (tasks[r].job == Job.Coverage || tasks[r].job == Job.CoverageCheck) && tasks[r].module == module { add_unique(mut tasks[r].needs_tasks, i) } }
     }
     // `shouldRunAfter(test)`, when both run.
     for i in tested {

@@ -157,6 +157,7 @@ Native:
   DSL still needs Gradle
 - `java { withSourcesJar() }` and `publishToMavenLocal` for one publication of `components["java"]`. The POM is written, Gradle's
   `.module` file is not. A `pom { }` block, signing and `publish` to a remote repository still need Gradle
+- JaCoCo's `jacocoTestCoverageVerification` thresholds
 - `Copy` tasks with `from`, `into`, `include` and `exclude`
 - `JavaExec` tasks on `main`'s runtime classpath (`mainClass`, `args`, `jvmArgs`, `systemProperty`, `maxHeapSize`)
 - the script's own `Exec` tasks (`commandLine`, `args`, `workingDir`, `environment`, `dependsOn`), which `check`, `build`,
@@ -165,7 +166,7 @@ Native:
 - `java-test-fixtures`: `src/testFixtures` and `testImplementation(testFixtures(project(..)))`. No fixtures JAR is made
 - the `jacoco` plugin on `test`: `jacocoTestReport` with `dependsOn(test)`, `finalizedBy` and the HTML, XML and CSV reports.
   Without `toolVersion`, JaCoCo 0.8.13 is used, which may not be the version your Gradle brought. Coverage limits
-  (`jacocoTestCoverageVerification`) still need Gradle
+  (`jacocoTestCoverageVerification`) are checked when written with `violationRules`
 - tests on the JUnit Platform, JUnit 4 (`useJUnit`, also Gradle's default) or TestNG (`useTestNG`), with their groups and
   categories, and `--tests`, `-x`, `-p`, `-q`, `--offline`, `--rerun-tasks`, `--continue`, `--args`
 - `--rerun` for one task, `--dry-run`, `--info`, `--max-workers`, `-Dname=value`, and the options that only say how Gradle itself is to run

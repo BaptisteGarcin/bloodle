@@ -41,6 +41,7 @@ pub enum Job {
     KaptTest,
     /// Done here when nothing stands in the way, by Gradle otherwise.
     Coverage,
+    CoverageCheck,
     Lint,
     LintReport,
     Detekt,
@@ -182,6 +183,7 @@ pub struct Plan {
     coverage_agent: str = "",
     coverage_data: str = "",
     coverage: OwnCall = OwnCall {},
+    coverage_check: OwnCall = OwnCall {},
     coverage_writes: Vec<str> = [],
     /// For an extra source set: its test task, and how that one is ordered.
     set_task: bool = false,
@@ -191,7 +193,7 @@ pub struct Plan {
     after_test: bool = false,
 }
 
-const JOBS: [(str, Job); 31] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest), ("jacocoTestReport", Job.Coverage), ("sourcesJar", Job.SourcesJar), ("publishToMavenLocal", Job.PublishLocal)]
+const JOBS: [(str, Job); 32] = [("clean", Job.Clean), ("compileKotlin", Job.KotlinMain), ("compileJava", Job.JavaMain), ("processResources", Job.Resources), ("classes", Job.Classes), ("compileTestKotlin", Job.KotlinTest), ("compileTestJava", Job.JavaTest), ("processTestResources", Job.TestResources), ("testClasses", Job.TestClasses), ("test", Job.Test), ("jar", Job.Jar), ("startScripts", Job.Scripts), ("distZip", Job.DistZip), ("distTar", Job.DistTar), ("installDist", Job.Install), ("assemble", Job.Assemble), ("check", Job.Check), ("build", Job.Build), ("run", Job.Run), ("resolveMainClassName", Job.MainName), ("bootJar", Job.BootJar), ("bootRun", Job.BootRun), ("kspKotlin", Job.KspMain), ("kspTestKotlin", Job.KspTest), ("kaptGenerateStubsKotlin", Job.KaptStubs), ("kaptGenerateStubsTestKotlin", Job.KaptTestStubs), ("kaptKotlin", Job.KaptMain), ("kaptTestKotlin", Job.KaptTest), ("jacocoTestReport", Job.Coverage), ("jacocoTestCoverageVerification", Job.CoverageCheck), ("sourcesJar", Job.SourcesJar), ("publishToMavenLocal", Job.PublishLocal)]
 
 pub fn job_named(name: str) -> Option<Job> {
     for j in JOBS { if j.0 == name { return .Some(j.1) } }
@@ -236,6 +238,7 @@ fn has_job(p: Plan, job: Job) -> bool {
     match job {
         .KspMain | .KspTest | .KaptStubs | .KaptTestStubs | .KaptMain | .KaptTest | .Group | .Other | .Lint | .LintReport | .Detekt => false,
         .Coverage => p.module.java && p.module.jacoco != "",
+        .CoverageCheck => p.module.java && p.module.jacoco_rules.len() > 0,
         .SourcesJar => p.module.java && p.module.sources_jar,
         .PublishLocal => p.module.java && p.module.maven_publish,
         .KotlinMain | .KotlinTest => p.module.kotlin != "",
@@ -274,7 +277,7 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
         .Assemble => [Job.BootJar, Job.Jar, Job.SourcesJar, Job.Scripts, Job.DistZip, Job.DistTar],
         .Check => [Job.Test],
         .Build => [Job.Assemble, Job.Check],
-        .Run | .Coverage => [Job.Classes],
+        .Run | .Coverage | .CoverageCheck => [Job.Classes],
         _ => [],
     }
     for l in local { if add_job(mut tasks, plans, skip, module, l) is .Some(t) { add_unique(mut deps, t) } }
@@ -287,7 +290,11 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
         .Run | .BootRun => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Classes) is .Some(t) { add_unique(mut deps, t) } },
         .DistZip | .DistTar | .Install | .BootJar => for m in p.runtime_modules { if add_job(mut tasks, plans, skip, m, Job.Jar) is .Some(t) { add_unique(mut deps, t) } },
         // `check.dependsOn(integrationTest)`
-        .Check => for k in 0..plans.len() { if plans[k].in_check && plans[k].module.path == p.module.path { if add_job(mut tasks, plans, skip, k, Job.Test) is .Some(t) { add_unique(mut deps, t) } } },
+        .Check => {
+            for k in 0..plans.len() { if plans[k].in_check && plans[k].module.path == p.module.path { if add_job(mut tasks, plans, skip, k, Job.Test) is .Some(t) { add_unique(mut deps, t) } } }
+            if p.module.jacoco_in_check { if add_job(mut tasks, plans, skip, module, Job.CoverageCheck) is .Some(t) { add_unique(mut deps, t) } }
+        },
+        .CoverageCheck => if p.module.jacoco_verify_needs_test { if add_job(mut tasks, plans, skip, module, Job.Test) is .Some(t) { add_unique(mut deps, t) } },
         .Coverage => if p.module.jacoco_needs_test { if add_job(mut tasks, plans, skip, module, Job.Test) is .Some(t) { add_unique(mut deps, t) } },
         _ => {},
     }
@@ -299,6 +306,10 @@ fn add_job(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64, 
     if job == Job.Coverage {
         task.own = p.coverage.clone()
         task.writes = p.coverage_writes.clone()
+    }
+    if job == Job.CoverageCheck {
+        task.own = p.coverage_check.clone()
+        task.writes = ["${p.build_dir}/bloodle/coverage-verified"]
     }
     tasks.push(move task)
     .Some(tasks.len() - 1)
@@ -748,6 +759,7 @@ fn coverage_setup(mut p: Plan, home: str, offline: bool) needs { std.sys.Fs, std
     p.coverage_data = "${p.build_dir}/jacoco/test.exec"
     let out = "${p.build_dir}/reports/jacoco/test"
     let sets: Vec<str> = ["name=${p.module.name}", "encoding=UTF-8", "exec=${p.coverage_data}"]
+    let checked: Vec<str> = []
     let folders: Vec<str> = []
     for lang in ["java", "kotlin"] {
         if lang == "kotlin" && p.module.kotlin == "" { continue }
@@ -759,7 +771,15 @@ fn coverage_setup(mut p: Plan, home: str, offline: bool) needs { std.sys.Fs, std
     if p.module.jacoco_html { sets.push("html=$out/html"); writes.push("$out/html") }
     if p.module.jacoco_xml { sets.push("xml=$out/jacocoTestReport.xml"); writes.push("$out/jacocoTestReport.xml") }
     if p.module.jacoco_csv { sets.push("csv=$out/jacocoTestReport.csv"); writes.push("$out/jacocoTestReport.csv") }
-    p.coverage = OwnCall { sets, tool: jars(mut central, [Root { group: "org.jacoco", name: "org.jacoco.ant", version, platform: false, exclude: [] }], true)?, files: [p.coverage_data.clone()], folders }
+    let tool = jars(mut central, [Root { group: "org.jacoco", name: "org.jacoco.ant", version, platform: false, exclude: [] }], true)?
+    if p.module.jacoco_rules.len() > 0 {
+        // The same classes and data as a report, with rules in place of report files.
+        for x in sets { if !x.starts_with("source=") { checked.push(x.clone()) } }
+        for x in p.module.jacoco_rules { checked.push(x.clone()) }
+        checked.push("done=${p.build_dir}/bloodle/coverage-verified")
+        p.coverage_check = OwnCall { sets: checked, tool: tool.clone(), files: [p.coverage_data.clone()], folders: folders.clone() }
+    }
+    p.coverage = OwnCall { sets, tool, files: [p.coverage_data.clone()], folders }
     p.coverage_writes = writes
 }
 

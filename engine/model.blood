@@ -53,6 +53,10 @@ pub struct Module {
     jacoco_follows: bool = false,
     /// `jacocoTestReport { dependsOn(test) }`
     jacoco_needs_test: bool = false,
+    /// `jacocoTestCoverageVerification`'s rules, as the worker takes them, and what waits for it.
+    jacoco_rules: Vec<str> = [],
+    jacoco_verify_needs_test: bool = false,
+    jacoco_in_check: bool = false,
     main_class: str = "",
     junit_platform: bool = false,
     /// `useTestNG()`. Neither this nor the platform means JUnit 4, as in Gradle.
@@ -337,6 +341,7 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
             }
         }
         if n.op != Op.Call { fail no(n, file) }
+        if waits_for_thresholds(mut m, n, "") { continue }
         if custom_tasks(mut m, n, "", vars, file)? { continue }
         if extra_sets(mut m, n, "", vars, file)? { continue }
         let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
@@ -413,7 +418,7 @@ fn evaluate(mut m: Module, nodes: Vec<Node>, versions: Map<str, str>, mut vars: 
             },
             "tasks" => {
                 let inner = vars.clone()
-                for t in live(n.block, mut inner, file)? { if !custom_tasks(mut m, t, "tasks", inner, file)? && !extra_sets(mut m, t, "tasks", inner, file)? { task(mut m, t, "tasks", inner, file)? } }
+                for t in live(n.block, mut inner, file)? { if !waits_for_thresholds(mut m, t, "tasks") && !custom_tasks(mut m, t, "tasks", inner, file)? && !extra_sets(mut m, t, "tasks", inner, file)? { task(mut m, t, "tasks", inner, file)? } }
             },
             _ => task(mut m, n, on, vars, file)?,
         }
@@ -475,6 +480,10 @@ fn task(mut m: Module, n: Node, on: str, vars: Map<str, str>, file: str) fails {
                     _ => fail no(b, file),
                 }
             }
+        },
+        "jacocoTestCoverageVerification" => {
+            if m.jacoco == "" { fail no(n, file) }
+            for b in block { verification(mut m, b, inner, file)? }
         },
         "jacocoTestReport" => {
             if m.jacoco == "" { fail no(n, file) }
@@ -615,6 +624,81 @@ fn task_name(n: Node) -> str {
     if n.op == Op.Call && (n.text == "named" || n.text == "getByName") && n.args.len() == 1 && n.args[0].op == Op.Text { return n.args[0].text.clone() }
     let name = dotted(n)
     if name.starts_with("tasks.") { name[6..].clone() } else { name }
+}
+
+/// `check.dependsOn(jacocoTestCoverageVerification)`, however it is put.
+fn waits_for_thresholds(mut m: Module, n: Node, inside: str) -> bool {
+    if m.jacoco == "" || n.op != Op.Call { return false }
+    let wanted = "jacocoTestCoverageVerification"
+    if n.text == "dependsOn" && n.recv.len() == 1 && !n.has_block && n.args.len() == 1 && task_name(n.recv[0]) == "check" && task_name(n.args[0]) == wanted {
+        m.jacoco_in_check = true
+        return true
+    }
+    let on = if n.recv.len() > 0 { dotted(n.recv[0]) } else { "" }
+    let who = if (n.text == "named" || n.text == "getByName") && n.args.len() == 1 && n.args[0].op == Op.Text { n.args[0].text.clone() } else if (on == "tasks" || (on == "" && inside == "tasks")) && n.args.len() == 0 { n.text.clone() } else if on == "" && n.args.len() == 0 && n.text == "check" { n.text.clone() } else { "" }
+    if who != "check" || !n.has_block || n.block.len() != 1 { return false }
+    let b = n.block[0]
+    if b.op != Op.Call || b.text != "dependsOn" || b.recv.len() > 0 || b.args.len() != 1 || task_name(b.args[0]) != wanted { return false }
+    m.jacoco_in_check = true
+    true
+}
+
+fn verification(mut m: Module, b: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
+    if b.op == Op.Call && b.text == "dependsOn" && b.recv.len() == 0 && !b.has_block && b.args.len() == 1 && task_name(b.args[0]) == "test" {
+        m.jacoco_verify_needs_test = true
+        return
+    }
+    if b.op != Op.Call || b.text != "violationRules" || b.args.len() > 0 || !b.has_block { fail no(b, file) }
+    for r in live(b.block, mut vars.clone(), file)? {
+        if r.op != Op.Call || r.text != "rule" || r.recv.len() > 0 || r.args.len() > 0 || !r.has_block { fail no(r, file) }
+        coverage_rule(mut m, r.block, vars, file)?
+    }
+}
+
+fn coverage_rule(mut m: Module, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+    let element = "BUNDLE"
+    let includes = "*"
+    let excludes = ""
+    let limits: Vec<str> = []
+    for b in live(block, mut vars.clone(), file)? {
+        if b.op == Op.Call && b.text == "limit" && b.recv.len() == 0 && b.args.len() == 0 && b.has_block {
+            let counter = "INSTRUCTION"
+            let value = "COVEREDRATIO"
+            let minimum = ""
+            let maximum = ""
+            for x in live(b.block, mut vars.clone(), file)? {
+                let .Some(kv) = setting(x) else { fail no(x, file) }
+                match kv.0 {
+                    "counter" => counter = text_of(kv.1, vars, file)?,
+                    "value" => value = text_of(kv.1, vars, file)?,
+                    "minimum" => minimum = decimal_of(kv.1, vars, file)?,
+                    "maximum" => maximum = decimal_of(kv.1, vars, file)?,
+                    _ => fail no(x, file),
+                }
+            }
+            if minimum == "" && maximum == "" { fail no(b, file) }
+            limits.push("limit=$counter\t$value\t$minimum\t$maximum")
+        } else {
+            let .Some(kv) = setting(b) else { fail no(b, file) }
+            match kv.0 {
+                "element" => element = text_of(kv.1, vars, file)?,
+                "includes" => includes = std.text.join(texts_of(kv.1, vars, file)?, ":"),
+                "excludes" => excludes = std.text.join(texts_of(kv.1, vars, file)?, ":"),
+                _ => fail no(b, file),
+            }
+        }
+    }
+    if limits.len() == 0 { fail Unsupported { what: "$file: a coverage rule without a limit" } }
+    m.jacoco_rules.push("rule=$element\t$includes\t$excludes")
+    for l in limits { m.jacoco_rules.push(l.clone()) }
+}
+
+/// `0.8`, `"0.80".toBigDecimal()`, `BigDecimal("0.8")`.
+fn decimal_of(n: Node, vars: Map<str, str>, file: str) -> str fails { Unsupported } {
+    if n.op == Op.Call && n.text == "toBigDecimal" && n.recv.len() == 1 && n.args.len() == 0 { return decimal_of(n.recv[0], vars, file)? }
+    if n.op == Op.Call && n.text == "BigDecimal" && n.recv.len() == 0 && n.args.len() == 1 { return decimal_of(n.args[0], vars, file)? }
+    if n.op == Op.Number { return n.text.clone() }
+    text_of(n, vars, file)?
 }
 
 fn jacoco_report(mut m: Module, b: Node, vars: Map<str, str>, file: str) fails { Unsupported } {
