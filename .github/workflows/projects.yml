@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [petclinic, petclinic-kotlin, resilience4j]
+        project: [petclinic, petclinic-kotlin, resilience4j, moshi, caffeine, micrometer]
     name: ${{ matrix.project }}
     env:
       BLOOD_TARGET: x86_64-unknown-linux-musl
