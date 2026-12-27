@@ -9,6 +9,9 @@ pub struct ExecTask {
     dir: str,
     env: Vec<str> = [],
     after: Vec<str> = [],
+    /// A `JavaExec`: `command` is the main class and its arguments, run with these options on `main`'s classpath.
+    java: bool = false,
+    jvm: Vec<str> = [],
 }
 
 /// Tasks that may be told to depend on one of them.
@@ -46,9 +49,9 @@ fn declared_task(n: Node, inside: str, vars: Map<str, str>, file: str) -> Option
 fn custom_tasks(mut m: Module, n: Node, inside: str, vars: Map<str, str>, file: str) -> bool fails { Unsupported } {
     if declared_task(n, inside, vars, file)? is .Some(d) {
         if has_set(m, d.0) || job_named(d.0).is_some() { return false }
-        if d.1 == "Exec" {
+        if d.1 == "Exec" || d.1 == "JavaExec" {
             // In `tasks { }` and at the top, the block is not yet run through its conditions.
-            exec_task(mut m, d.0.clone(), n.block, vars, file)?
+            exec_task(mut m, d.0.clone(), d.1 == "JavaExec", n.block, vars, file)?
             return true
         }
         // Gradle does not even configure a registered task nothing asks for. Whatever refers to it is refused.
@@ -76,19 +79,42 @@ fn all_execs(m: Module, n: Node) -> bool {
 
 fn waits(mut m: Module, who: str, n: Node, file: str) -> bool fails { Unsupported } {
     if !may_wait(who) || !all_execs(m, n) { return false }
+    // A `JavaExec` needs the compiled classes, so those cannot wait for it.
+    if who == "classes" || who == "processResources" || who == "compileKotlin" || who == "compileJava" {
+        for a in n.args { if m.execs[exec_at(m, one_name(a))].java { fail Unsupported { what: "$file: $who waits for a JavaExec" } } }
+    }
     for a in n.args { m.wired.push((who.clone(), one_name(a))) }
     true
 }
 
-fn exec_task(mut m: Module, name: str, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
+fn exec_task(mut m: Module, name: str, java: bool, block: Vec<Node>, vars: Map<str, str>, file: str) fails { Unsupported } {
     if exec_at(m, name) < m.execs.len() { fail Unsupported { what: "$file: task $name declared twice" } }
-    let e = ExecTask { name: name.clone(), dir: m.dir.clone() }
+    let e = ExecTask { name: name.clone(), dir: m.dir.clone(), java }
     let program = ""
+    let classpath = false
     let more: Vec<str> = []
     for b in live(block, mut vars.clone(), file)? {
         let plain = b.op == Op.Call && b.recv.len() == 0 && !b.has_block
         let key = if b.op == Op.Assign && b.text == "=" { dotted(b.args[0]) } else { "" }
         if key == "description" || key == "group" { continue }
+        if java {
+            let given = if key != "" { b.args[1].clone() } else if plain && b.args.len() == 1 { b.args[0].clone() } else { b.clone() }
+            // `mainClass.set("x")`
+            let set = if b.op == Op.Call && b.text == "set" && b.recv.len() == 1 && b.args.len() == 1 { dotted(b.recv[0]) } else { "" }
+            if set == "mainClass" { program = text_of(b.args[0], vars, file)?; continue }
+            if key == "mainClass" || key == "main" { program = text_of(given, vars, file)?; continue }
+            if key == "classpath" || (plain && b.text == "classpath" && b.args.len() == 1) {
+                let c = short(given, "sourceSets")
+                if !(c.len() == 2 && c[0] == "main" && c[1] == "runtimeClasspath") { fail no(b, file) }
+                classpath = true
+                continue
+            }
+            if key == "jvmArgs" { for x in texts_of(given, vars, file)? { e.jvm.push(x.clone()) }; continue }
+            if plain && b.text == "jvmArgs" { for a in b.args { for x in texts_of(a, vars, file)? { e.jvm.push(x.clone()) } }; continue }
+            if plain && b.text == "systemProperty" && b.args.len() == 2 { e.jvm.push("-D${text_of(b.args[0], vars, file)?}=${text_of(b.args[1], vars, file)?}"); continue }
+            if key == "maxHeapSize" { e.jvm.push("-Xmx${text_of(given, vars, file)?}"); continue }
+            if key == "commandLine" || key == "executable" || b.text == "commandLine" || b.text == "executable" { fail no(b, file) }
+        }
         if key == "commandLine" { e.command = texts_of(b.args[1], vars, file)? } else if plain && b.text == "commandLine" {
             e.command = []
             for a in b.args { for x in texts_of(a, vars, file)? { e.command.push(x.clone()) } }
@@ -109,6 +135,7 @@ fn exec_task(mut m: Module, name: str, block: Vec<Node>, vars: Map<str, str>, fi
             }
         } else { fail no(b, file) }
     }
+    if java && (program == "" || !classpath) { fail Unsupported { what: "$file: task $name without a main class on main's classpath" } }
     if program != "" { e.command = [program.clone()] }
     if e.command.len() == 0 { fail Unsupported { what: "$file: task $name without a command" } }
     for x in more { e.command.push(x.clone()) }

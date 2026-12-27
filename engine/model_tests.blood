@@ -119,3 +119,9 @@ test "exec tasks are read, and unused registered tasks are ignored" {
     let used = try load("/p", files("include(\"core\")", "", "plugins { java }\ntasks.register(\"hello\") { }\ntasks.check { dependsOn(\"hello\") }"))
     assert used.is_err()
 }
+
+test "JavaExec tasks are read" {
+    let script = "plugins { java }\ntasks.register<JavaExec>(\"gen\") { classpath = sourceSets[\"main\"].runtimeClasspath\n mainClass.set(\"a.Gen\")\n args(\"x\")\n systemProperty(\"k\", \"v\") }\ntasks.check { dependsOn(\"gen\") }"
+    let m = load("/p", files("include(\"core\")", "", script))?.modules[1]
+    assert m.execs.len() == 1 && m.execs[0].java && m.execs[0].command.len() == 2 && m.execs[0].jvm.len() == 1 && m.wired.len() == 1
+}

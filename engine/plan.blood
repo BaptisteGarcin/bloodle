@@ -320,11 +320,24 @@ fn add_exec(mut tasks: Vec<Task>, plans: Vec<Plan>, skip: Vec<str>, module: u64,
     for other in e.after {
         if exec_at(m, other) < at { if add_exec(mut tasks, plans, skip, module, other.clone()) is .Some(t) { add_unique(mut deps, t) } } else if !wanted && job_named(other) is .Some(job) { if add_job(mut tasks, plans, skip, module, job) is .Some(t) { add_unique(mut deps, t) } }
     }
+    if e.java {
+        if add_job(mut tasks, plans, skip, module, Job.Classes) is .Some(t) { add_unique(mut deps, t) }
+        for other in plans[module].runtime_modules { if add_job(mut tasks, plans, skip, other, Job.Classes) is .Some(t) { add_unique(mut deps, t) } }
+    }
+    // For a `JavaExec`, what comes before the classpath, a mark, then what comes after it.
+    let argv = if e.java { e.jvm.clone() } else { e.command.clone() }
+    if e.java {
+        argv.push(CLASSPATH_HERE.clone())
+        for a in e.command { argv.push(a.clone()) }
+    }
     let task = Task { id, module, job: .Exec, needs_tasks: deps }
-    task.own = OwnCall { sets: e.command.clone(), files: [e.dir.clone()], config: e.env.clone() }
+    task.own = OwnCall { sets: argv, files: [e.dir.clone()], config: e.env.clone() }
     tasks.push(move task)
     .Some(tasks.len() - 1)
 }
+
+/// Stands for a `JavaExec`'s classpath, which is known only once its modules are built.
+const CLASSPATH_HERE: str = "--bloodle-classpath--"
 
 /// Whether every `Exec` task can be ordered as written.
 fn check_execs(m: Module) fails { Unsupported } {

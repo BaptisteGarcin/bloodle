@@ -157,6 +157,7 @@ Native:
   DSL still needs Gradle
 - `java { withSourcesJar() }` and `publishToMavenLocal` for one publication of `components["java"]`. The POM is written, Gradle's
   `.module` file is not. A `pom { }` block, signing and `publish` to a remote repository still need Gradle
+- `JavaExec` tasks on `main`'s runtime classpath (`mainClass`, `args`, `jvmArgs`, `systemProperty`, `maxHeapSize`)
 - the script's own `Exec` tasks (`commandLine`, `args`, `workingDir`, `environment`, `dependsOn`), which `check`, `build`,
   `processResources` and the like may depend on. Other tasks a script only `register`s are ignored until one is asked for, which
   Gradle then runs. `doFirst`, `doLast` and listeners need Gradle
