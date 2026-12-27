@@ -187,7 +187,11 @@ public final class Worker {
                 yield compiled.run() && Weave.run(req, log) ? snapshot(req, log, compiled) : "failed";
             }
             case "kotlinc" -> kotlinc(req, log);
-            case "snapshot" -> snapshot(req, log);
+            case "snapshot" -> {
+                // A Java compile Gradle did: its classes say what the next one here needs.
+                if (!req.all("state").isEmpty()) new JavaCompiler(req, log).adopt();
+                yield snapshot(req, log);
+            }
             case "test" -> Tests.run(req, log);
             case "expect" -> Tests.expect(req);
             case "early" -> Tests.early(req);
