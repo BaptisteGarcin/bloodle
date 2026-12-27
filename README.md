@@ -251,10 +251,11 @@ Java modules still benefit when built by themselves (`:domain:test`).
 
 Most of the time of a small Spring edit is a new JVM loading Spring, whatever the build tool. So after a build, bloodle
 starts the next test JVM ahead of time and loads the library classes the last run used. No project class is loaded and no
-static initializer runs. It is thrown away if the classpath, arguments or environment differ. It holds 60 to 190 MB. Only
-one is kept, for the module tested last, and not beyond 10 idle minutes. A build that finds none that fits starts one before
-it compiles, on a machine with at least 4 cores and 2 GB of free memory. `bootRun` uses a JVM
-class archive written in the background after the first start.
+static initializer runs. It is thrown away if the classpath, arguments or environment differ. It holds 60 to 190 MB. A
+build that used several test JVMs, for its modules or forks, gets as many ready again, at most one for each core and one for
+each 512 MB free above 2 GB, but at least one. None stays beyond 10 idle minutes. A build that finds none that fits starts
+one before it compiles, on a machine with at least 4 cores and 2 GB of free memory. `bootRun` uses a JVM class archive
+written in the background after the first start.
 
 bloodle also returns as soon as the last test is done. The test JVM then runs its exit hooks on its own: since Spring
 Boot 3.4 (4 included) each web server started by a test takes about 2 s to stop, one after the other. The next tests,
