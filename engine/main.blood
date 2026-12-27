@@ -17,6 +17,8 @@ struct Cli {
     offline: bool = false,
     fallback: bool = true,
     stop: bool = false,
+    /// `--help` or `--version`: what to say instead of building.
+    about: str = "",
     /// Prints each module's resolved jars instead of building.
     classpaths: bool = false,
     options: Options,
@@ -85,6 +87,8 @@ fn parse_cli(args: Vec<str>) -> Cli fails { Unsupported } {
             "--offline" => c.offline = true,
             "--no-fallback" => c.fallback = false,
             "--stop" => c.stop = true,
+            "-h" | "--help" | "-?" => c.about = HELP,
+            "-v" | "--version" => c.about = "bloodle $VERSION\n",
             "--classpaths" => c.classpaths = true,
             _ => {
                 if a.starts_with("-") { fail Unsupported { what: "option $a" } }
@@ -116,6 +120,29 @@ fn rerun_ids(tasks: Vec<Task>, named: Vec<str>) -> Vec<str> fails { Unsupported 
     }
     out
 }
+
+const VERSION: str = "0.2.0"
+
+/// Short on purpose: people and programs read it to find what Gradle does not have.
+const HELP: str = "bloodle [task...] [option...], with Gradle's tasks and build files
+
+Common tasks: classes, test, build, check, clean, run, bootRun
+
+  -q, --quiet         print only warnings, errors and failed tests
+  --tests <pattern>   run some tests
+  --continue          go on past a failed task
+  -p <dir>            build another folder
+  --offline           download nothing
+  --no-fallback       fail instead of running Gradle
+  --affected          run only the tests an edit can reach (not guaranteed)
+  --hot               keep the test JVM and its Spring contexts between runs
+  --test-forks=<n>    share test classes between n JVMs
+  --stop              stop the background processes
+  --classpaths        print each module's resolved jars
+  --version
+
+Exit code 0 when the build succeeds. What bloodle does not understand runs in Gradle, and says so on stderr.
+"
 
 /// Splits `--args` like Gradle: spaces separate, quotes group.
 fn words(s: str) -> Vec<str> {
@@ -484,6 +511,11 @@ fn drive(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     let start = native(std.sys.Fs.resolve(".")?)
     let root = find_root(start)?
     let c = try { parse_cli(args)? } catch { Unsupported { what } => return to_gradle(args, root, what, allowed)? }
+    // Answered here, without reading the build or asking Gradle.
+    if c.about != "" {
+        std.sys.Stdio.write_out(c.about)?
+        return 0
+    }
     if c.stop { return stop_workers(home)? }
     if c.dir != "" {
         start = native(std.sys.Fs.resolve(c.dir)?)

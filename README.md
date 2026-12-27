@@ -354,6 +354,20 @@ but a one-line edit 0.5 s instead of 0.3 s. The highest memory was about 520 MB 
 scratch, small modules and small machines. With bloodle, it was only checked on macOS; kc itself passes its Spring and JPA test on
 Linux and Windows.
 
+## For AI coding agents
+
+An agent can use bloodle where it would use `./gradlew`. To have it do so, put this in the project's `AGENTS.md` (or `CLAUDE.md`):
+
+```
+Build and test with `bloodle` instead of `./gradlew`; same tasks and most options.
+- After an edit: `bloodle classes -q` to see compile errors, `bloodle test -q` to run the tests, `--tests 'Name*'` for some.
+- `-q` prints only warnings, errors and failed tests. The exit code is 0 when the build succeeds.
+- While iterating, `bloodle test -q --affected` runs only the tests the edit can reach. Run the whole `bloodle test` before finishing.
+- A line `bloodle: using Gradle (...)` on stderr means this step ran in Gradle: slower, same result.
+```
+
+`bloodle --help` lists the options that are its own.
+
 ## Checks
 
 Each script compares with a real Gradle, unless noted, and takes a scratch directory.
