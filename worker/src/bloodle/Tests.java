@@ -21,7 +21,8 @@ final class Tests {
 
     private record Plan(String java, List<String> command, File cwd, Map<String, String> env, Path notes, String key, boolean learn, Archive archive) {
         /** For the second JVM of a task and on. Tests tell them apart by this property. */
-        Plan another(int number) { return new Plan(java, command.stream().map(a -> a.equals(WORKER + 1) ? WORKER + number : a).toList(), cwd, env, notes, key, false, archive); }
+        Plan another(int number) { return new Plan(java, command.stream().map(a -> a.equals(WORKER + 1) ? WORKER + number : a).toList(), cwd, env, notes, key + "#" + number, false, archive); }
+        boolean first() { return key.indexOf('#') < 0; }
         boolean shared() { return command.stream().anyMatch(a -> a.startsWith("-XX:SharedArchiveFile=")); }
     }
     private static final String WORKER = "-Dorg.gradle.test.worker=";
@@ -172,8 +173,21 @@ final class Tests {
         }
     }
 
-    /** One waiting JVM is worth its memory, more are not. */
-    private static final int LIMIT = Integer.getInteger("bloodle.spares", 1);
+    /** Set, at most this many JVMs wait, whatever the machine. */
+    private static final Integer LIMIT = Integer.getInteger("bloodle.spares");
+
+    /** How many may wait: as many as the last build used. */
+    private static int most = 1;
+
+    /**
+     * As many as this machine can spare: one for each core, and 512 MB of what is left above 2 GB for each, on top of those
+     * waiting already. One is always worth its memory.
+     */
+    private static int fitting(int waiting) {
+        if (LIMIT != null) return LIMIT;
+        long free = (Memory.available() - (2L << 30)) / (512L << 20);
+        return (int) Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), free + waiting));
+    }
 
     /** Nobody has built for a while. */
     static void rest() {
@@ -525,6 +539,8 @@ final class Tests {
         if (cache != null && req.all("jvmarg").stream().anyMatch(a -> COVER.matcher(a).matches())) log.accept("say: --aot-cache: no coverage was taken");
         boolean stayed = kept != null;
         Spare first = stayed ? null : take(plan, classpath, known);
+        // A JVM that was ready: what it takes says how long the tests are, and not how long a JVM takes to get going.
+        boolean warm = first != null;
         if (!stayed && first == null) first = start(plan, true);
         Path list = stayed ? null : first.list;
         Path loaded = stayed ? null : first.loaded;
@@ -560,6 +576,7 @@ final class Tests {
             Set<Process> all = java.util.concurrent.ConcurrentHashMap.newKeySet();
             all.add(p);
             Spare ready = first;
+            List<String> last = known;
             try {
                 for (int lane = 0; lane < Math.min(set.forks, shares.size()); lane++) {
                     // Each takes the next share once it is done with one. There is only more than one for each with `forkEvery`.
@@ -567,7 +584,13 @@ final class Tests {
                         int worst = 0, none = 0, had = 0;
                         for (int i; (i = next.getAndIncrement()) < shares.size(); had++) {
                             int n = i;
-                            Spare s = i == 0 ? ready : start(plan.another(i + 1), false);
+                            Spare s = i == 0 ? ready : null;
+                            if (s == null) {
+                                Plan more = plan.another(i + 1);
+                                // With `forkEvery`, later JVMs have numbers that none waits under.
+                                s = take(more, classpath, last);
+                                if (s == null) s = start(more, false);
+                            }
                             all.add(s.process);
                             int c = Math.abs(talk(req, s, build, w -> {
                                 w.write("part\t" + pages.get(n) + "\n");
@@ -635,7 +658,7 @@ final class Tests {
         }
         if (list != null) {
             // The plan of the JVM that wrote the list: a spare's is the one it was started with.
-            if (code == 0) Archives.later(list, first.plan.archive.to, plan.java, first.plan.archive.jars);
+            if (code == 0) Archives.later(list, first.plan.archive.to, plan.java, first.plan.archive.jars, p);
             else Host.delete(list, p);
         }
         if (!suspects.isEmpty() && code == 0) {
@@ -668,8 +691,10 @@ final class Tests {
             if (!good) { if (loaded != null) Host.delete(loaded, p); return run(req, log); }
         }
         if (!skip.isEmpty()) log.accept("--affected: " + skip.size() + (skip.size() == 1 ? " test class" : " test classes") + " not run again, as nothing they use has changed");
-        // A suite that got long without the optimizing compiler keeps it from then on.
-        String next = pace.equals("slow") || (pace.equals("quick") && seconds > LONG) ? "slow" : seconds > LONG ? "full" : "quick";
+        // A suite that got long without the optimizing compiler keeps it from then on. A cold start, or an archive being made
+        // beside the run, says nothing of that.
+        boolean quick = pace.equals("quick") || pace.equals("guess-quick"), fair = !quick || warm && !Archives.busy();
+        String next = pace.equals("slow") ? "slow" : seconds <= LONG || !fair ? "quick" : pace.equals("quick") ? "slow" : "full";
         if (loaded != null) {
             Set<String> names = new LinkedHashSet<>();
             try (BufferedReader r = Files.newBufferedReader(loaded)) {
@@ -688,7 +713,12 @@ final class Tests {
             known.set(0, next);
             write(notes, known);
         }
-        if ((!stayed || Files.exists(home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + req.get("reports")) + ".dirty"))) && Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) { Plan again = plan(req, classpath, notes, next); WANTED.put(again.key, again); }
+        if ((!stayed || Files.exists(home.resolve("tests").resolve(Hash.of(req.get("cwd") + "\n" + req.get("reports")) + ".dirty"))) && Files.exists(notes) && !Host.locks(classpath)) synchronized (SPARES) {
+            Plan again = plan(req, classpath, notes, next);
+            WANTED.put(again.key, again);
+            // The JVMs beside the first one, told apart by their number.
+            for (int i = 2; i <= Math.min(set.forks, shares.size()); i++) { Plan more = again.another(i); WANTED.put(more.key, more); }
+        }
         if (code == 1 && set.ignore && counted[0]) {
             for (String l : List.of("", "There were failing tests. See the reports at: " + (html.isEmpty() ? reports : Path.of(html, "index.html")).toUri())) log.accept("say: " + l);
             return "ok";
@@ -723,31 +753,19 @@ final class Tests {
 
     /**
      * Gradle has just run these tests, so an edit may be next: gets a JVM ready. If they never ran here, it loads what the
-     * tests with the most similar classpath needed. Names that don't exist here do no harm.
+     * tests with the most similar classpath needed, if any did. Names that don't exist here do no harm. Gradle's reports tell
+     * whether the tests are short enough to do without the optimizing compiler from the first run on.
      */
     static String expect(Request req) throws IOException {
         List<String> classpath = req.all("classpath");
         if (Host.locks(classpath)) return "ok";
         Path notes = notes(req);
         if (!Files.exists(notes)) {
-            Set<String> mine = new HashSet<>(parts(classpath));
-            Path best = null;
-            double most = .5;
-            if (!Files.isDirectory(notes.getParent())) return "ok";
-            try (var all = Files.newDirectoryStream(notes.getParent(), "*.jars")) {
-                for (Path f : all) {
-                    List<String> other = Files.readAllLines(f);
-                    long both = other.stream().filter(mine::contains).count();
-                    double like = (double) both / (mine.size() + other.size() - both);
-                    if (like > most) { most = like; best = f; }
-                }
-            }
-            if (best == null) return "ok";
-            String name = best.getFileName().toString();
-            Path from = best.resolveSibling(name.substring(0, name.length() - 5));
-            if (!Files.exists(from)) return "ok";
-            List<String> known = new ArrayList<>(Files.readAllLines(from));
-            known.set(0, "guess");
+            List<String> known = similar(notes.getParent(), classpath);
+            double tests = methods(Path.of(req.get("reports")));
+            String guess = tests > 0 && tests < LONG ? "guess-quick" : "guess";
+            if (known.isEmpty()) known.add(guess);
+            else known.set(0, guess);
             write(notes, known);
         }
         String pace;
@@ -755,6 +773,83 @@ final class Tests {
         Plan plan = plan(req, classpath, notes, pace);
         synchronized (SPARES) { WANTED.put(plan.key, plan); }
         return "ok";
+    }
+
+    private static final Pattern CASE = Pattern.compile("<testcase [^>]*\\btime=\"([0-9.]+)\"");
+
+    /** The seconds the test methods took, which leaves out what Spring's contexts take to start. */
+    private static double methods(Path reports) throws IOException {
+        double total = 0;
+        if (!Files.isDirectory(reports)) return total;
+        try (var all = Files.newDirectoryStream(reports, "TEST-*.xml")) {
+            for (Path f : all) {
+                try (BufferedReader r = Files.newBufferedReader(f)) {
+                    for (String line; (line = r.readLine()) != null; ) {
+                        Matcher m = CASE.matcher(line);
+                        if (m.find()) total += Double.parseDouble(m.group(1));
+                    }
+                } catch (java.nio.charset.CharacterCodingException e) { /* another tool's */ }
+            }
+        }
+        return total;
+    }
+
+    /** The notes of the tests with the classpath most like this one, or nothing. */
+    private static List<String> similar(Path dir, List<String> classpath) throws IOException {
+        Set<String> mine = new HashSet<>(parts(classpath));
+        Path best = null;
+        double most = .5;
+        if (!Files.isDirectory(dir)) return new ArrayList<>();
+        try (var all = Files.newDirectoryStream(dir, "*.jars")) {
+            for (Path f : all) {
+                List<String> other = Files.readAllLines(f);
+                long both = other.stream().filter(mine::contains).count();
+                double like = (double) both / (mine.size() + other.size() - both);
+                if (like > most) { most = like; best = f; }
+            }
+        }
+        if (best == null) return new ArrayList<>();
+        String name = best.getFileName().toString();
+        Path from = best.resolveSibling(name.substring(0, name.length() - 5));
+        return Files.exists(from) ? new ArrayList<>(Files.readAllLines(from)) : new ArrayList<>();
+    }
+
+    /**
+     * A build that will run these tests has begun: if no JVM that is ready fits them, one starts now, beside the compilers,
+     * instead of once all is compiled. Only for tests that ran here before, and never at the risk of the build.
+     */
+    static String early(Request req) {
+        List<String> classpath = req.all("classpath");
+        Path notes = notes(req);
+        // A jar of the build may be written again before the tests run, under the JVM.
+        if (!Files.exists(notes) || Host.locks(classpath) || classpath.stream().anyMatch(c -> c.endsWith(".jar") && own(c)) || !room()) return "ok";
+        try {
+            String pace;
+            try (BufferedReader r = Files.newBufferedReader(notes)) { pace = r.readLine(); }
+            Plan plan = plan(req, classpath, notes, pace);
+            if (spied(plan)) return "ok";
+            synchronized (SPARES) {
+                Spare old = SPARES.get(plan.key);
+                if (old != null && old.process.isAlive()) return "ok";
+                SPARES.values().removeIf(s -> { if (!s.plan.cwd.equals(plan.cwd)) return false; drop(s); return true; });
+                SPARES.put(plan.key, start(plan, true));
+                trim();
+            }
+        } catch (IOException | UncheckedIOException e) {
+            // The compilers are at work in these folders. The tests start their JVM themselves then.
+            System.err.println("spare: " + e);
+        }
+        return "ok";
+    }
+
+    /** Whether a JVM started beside the compilers takes nothing from them. */
+    private static boolean room() {
+        return Runtime.getRuntime().availableProcessors() >= 4 && Memory.available() >= 2L << 30;
+    }
+
+    private static void trim() {
+        var it = SPARES.values().iterator();
+        for (int extra = SPARES.size() - most; extra > 0; extra--) { drop(it.next()); it.remove(); }
     }
 
     private interface Talk { void to(Writer w) throws IOException; }
@@ -929,7 +1024,7 @@ final class Tests {
     private static Plan plan(Request req, List<String> classpath, Path notes, String pace) throws IOException {
         List<String> cmd = new ArrayList<>();
         cmd.add(Path.of(req.get("java"), "bin", "java").toString());
-        if (pace.equals("quick")) cmd.add("-XX:TieredStopAtLevel=1");
+        if (pace.equals("quick") || pace.equals("guess-quick")) cmd.add("-XX:TieredStopAtLevel=1");
         cmd.add(WORKER + 1);
         // Each time class data outgrows a threshold that starts at 21 MB, the whole heap is marked: Spring passes it many times. A project's own value wins.
         cmd.add("-XX:MetaspaceSize=256m");
@@ -970,7 +1065,7 @@ final class Tests {
             archive = null;
             key.append('\n').append(cache);
         }
-        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.equals("guess") || !Files.exists(notes)), archive);
+        return new Plan(req.get("java"), cmd, new File(req.get("cwd")), env, notes, Hash.of(key.toString()), Host.level(req.get("java")) >= 9 && (pace.startsWith("guess") || !Files.exists(notes)), archive);
     }
 
     /** Where the class archive for a test JVM is, or null if it is better without one. */
@@ -1088,7 +1183,8 @@ final class Tests {
     private static Spare start(Plan plan, boolean record) throws IOException {
         Path cover = null, loaded = null, list = null;
         List<String> cmd = new ArrayList<>(plan.command);
-        if (record && plan.archive != null) {
+        // Not one list more while an archive is being made of another.
+        if (record && plan.archive != null && !Archives.making(plan.archive.to)) {
             Files.createDirectories(plan.archive.to.getParent());
             list = Files.createTempFile(plan.archive.to.getParent(), "", ".list");
             cmd.add(1, "-XX:DumpLoadedClassList=" + list);
@@ -1169,18 +1265,23 @@ final class Tests {
     /** Called when no build is running, so that spares never slow one down. */
     static void refill() {
         synchronized (SPARES) {
-            // Only the last ones asked for: starting others just to stop them helps nobody.
+            // Only the last ones asked for: starting others just to stop them helps nobody. A build with no tests leaves them.
             var plans = WANTED.values().stream().filter(p -> !spied(p)).toList();
-            for (Plan plan : plans.subList(Math.max(0, plans.size() - LIMIT), plans.size())) {
+            WANTED.clear();
+            if (plans.isEmpty()) return;
+            most = Math.min(plans.size(), fitting(SPARES.size()));
+            plans = plans.subList(plans.size() - most, plans.size());
+            // Another classpath or setting for the same module: the older spare is no use any more.
+            Set<String> keys = new HashSet<>();
+            Set<File> modules = new HashSet<>();
+            for (Plan plan : plans) { keys.add(plan.key); modules.add(plan.cwd); }
+            SPARES.values().removeIf(s -> { if (keys.contains(s.plan.key) || !modules.contains(s.plan.cwd)) return false; drop(s); return true; });
+            for (Plan plan : plans) {
                 Spare old = SPARES.remove(plan.key);
                 if (old != null && old.process.isAlive()) { SPARES.put(plan.key, old); continue; }
-                // Another classpath or setting for the same module: the older spare is no use any more.
-                SPARES.values().removeIf(s -> { if (!s.plan.cwd.equals(plan.cwd)) return false; drop(s); return true; });
-                try { SPARES.put(plan.key, start(plan, true)); } catch (IOException e) { System.err.println("spare: " + e); }
+                try { SPARES.put(plan.key, start(plan, plan.first())); } catch (IOException e) { System.err.println("spare: " + e); }
             }
-            WANTED.clear();
-            var it = SPARES.values().iterator();
-            for (int extra = SPARES.size() - LIMIT; extra > 0; extra--) { drop(it.next()); it.remove(); }
+            trim();
         }
     }
 
