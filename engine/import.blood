@@ -239,11 +239,13 @@ fn kind_job(kind: str) -> Job {
     if kind == "lintReport" { return .LintReport }
     if kind == "detekt" { return .Detekt }
     if kind == "aot" { return .Aot }
+    if kind == "compileGroovy" { return .GroovyMain }
+    if kind == "compileTestGroovy" { return .GroovyTest }
     job_named(kind) ?? Job.Other
 }
 
 /// What bloodle may do itself but Gradle can take over.
-fn apart(job: Job) -> bool { job == Job.Coverage || job == Job.Lint || job == Job.LintReport || job == Job.Detekt || job == Job.Aot }
+fn apart(job: Job) -> bool { job == Job.Coverage || job == Job.Lint || job == Job.LintReport || job == Job.Detekt || job == Job.Aot || job == Job.GroovyMain || job == Job.GroovyTest }
 
 fn test_call(d: ModelData, used: Vec<u64>) -> TestCall {
     TestCall { name: d.file.clone(), jdk: d.jdk.clone(), args: d.args.clone(), assertions: d.ea, env: d.env.clone(), options: d.options.clone(), modules: used.clone(), jars: d.jars.clone(), extra: d.outputs.clone(), html: d.main_class.clone(), roots: d.roots.clone(), jarred: d.jarred }
@@ -292,6 +294,8 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         let used = module_indexes(m, d.modules)
         match job {
             .JavaMain => { raise_level(mut plans[at], d.level); plans[at].java_level = d.level; plans[at].jdk = d.jdk.clone(); plans[at].java_dirs = d.java_dirs.clone(); plans[at].java_args = d.args.clone(); plans[at].released = d.released; plans[at].boot = d.boot.clone(); plans[at].processors = d.processors.clone(); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
+            .GroovyMain => { plans[at].groovy_dirs = d.dirs.clone(); if plans[at].jdk == "" { plans[at].jdk = d.jdk.clone() } },
+            .GroovyTest => plans[at].groovy_test_dirs = d.dirs.clone(),
             .JavaTest => { raise_level(mut plans[at], d.level); plans[at].java_test_level = d.level; plans[at].java_test_jdk = d.jdk.clone(); if plans[at].jdk == "" { plans[at].jdk = d.jdk.clone() }; plans[at].java_test_dirs = d.java_dirs.clone(); plans[at].java_test_args = d.args.clone(); plans[at].test_released = d.released; plans[at].test_boot = d.boot.clone(); plans[at].test_processors = d.processors.clone(); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },
             .KotlinMain => { raise_level(mut plans[at], d.level); plans[at].kotlin_level = d.level; plans[at].fragments = d.call.clone(); if d.jdk != "" { plans[at].jdk = d.jdk.clone() }; plans[at].kotlin_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_args = kotlin_task_args(d); plans[at].kotlin_name = d.module_name.clone(); plans[at].friends = module_indexes(m, d.friends); plans[at].compile_modules = used; plans[at].compile_jars = d.jars.clone() },
             .KotlinTest => { raise_level(mut plans[at], d.level); plans[at].kotlin_test_level = d.level; plans[at].kotlin_test_dirs = d.kotlin_dirs.clone(); plans[at].kotlin_test_args = kotlin_task_args(d); plans[at].kotlin_test_name = d.module_name.clone(); plans[at].test_friends = module_indexes(m, d.friends); plans[at].test_compile_modules = used; plans[at].test_compile_jars = d.jars.clone() },

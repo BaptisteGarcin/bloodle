@@ -219,7 +219,11 @@ What runs from the description:
   `failOnPassedAfterRetry`, the first failure settles it.
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
   like `main` and `test`, with kapt and KSP 2 if they use them. One with unusual compiler options stays with Gradle.
-- Groovy: Gradle compiles it, and bloodle runs the tests, Spock's included. A Kotlin or Java module may build on it.
+- Groovy: in a build Gradle described, bloodle compiles `compileGroovy` and `compileTestGroovy` itself, with the project's
+  own Groovy and the Java sources next to it, each time from scratch, and runs the tests, Spock's included. A Kotlin or Java
+  module may build on it. Gradle compiles instead with a configuration script, a transform other than Groovy's and Spock's,
+  annotation processors, Groovy before 3, a JDK other than bloodle's own, another source set, or an unusual setting; and when
+  the compile fails, so that the messages are Gradle's.
 - Spring's ahead-of-time processing (`processAot`, `processTestAot`) runs in bloodle: the same program on the same classpath,
   with a class archive of the libraries once a first run has recorded them. A task with an action, a main class, outputs
   or a setting of its own, or with a Java agent, runs in Gradle, as does one that fails.
@@ -420,7 +424,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/house_rules.py DIR` * | all at once: in-build KSP processor, `doFirst`, tags, Mockito, JaCoCo, ktlint; `JAVA_LEVEL=25` for Gradle 9.1 |
 | `checks/lint.py DIR` * | detekt, coverage limits, what tests print; after `spring.py DIR java3` |
 | `checks/jdks.py DIR` * | a JDK above 21, given in `JDK_NEW` |
-| `checks/gradles.py DIR` | Gradle 7.5 on JDK 17: no toolchain, an older Lombok, test listeners; JUnit 4 on Gradle 9; jars another task makes; Groovy and Spock; a Java version for tests alone; `jdks.py` runs it too |
+| `checks/gradles.py DIR` | Gradle 7.5 on JDK 17: no toolchain, an older Lombok, test listeners; JUnit 4 on Gradle 9; jars another task makes; Groovy and Spock, with the classes compared; a Java version for tests alone; `jdks.py` runs it too |
 | `checks/first.py DIR` | `doFirst` actions, kept or run each time, and custom tasks around them |
 | `checks/sets.py DIR` * | other source sets, JVM test suites, test fixtures, `doLast` on tests |
 | `checks/options.py DIR` * | how a build sets up its tests (`forkEvery`, filters, listeners, JUnit 4, retries), and command line options; `first.py` runs it too |

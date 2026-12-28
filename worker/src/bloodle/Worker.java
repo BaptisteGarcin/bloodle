@@ -192,6 +192,7 @@ public final class Worker {
                 if (!req.all("state").isEmpty()) new JavaCompiler(req, log).adopt();
                 yield snapshot(req, log);
             }
+            case "groovy" -> Groovy.run(req, log) ? snapshot(req, log) : "failed";
             case "test" -> Tests.run(req, log);
             case "expect" -> Tests.expect(req);
             case "early" -> Tests.early(req);

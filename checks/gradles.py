@@ -34,14 +34,16 @@ JARS={'settings.gradle':"rootProject.name = 'jars'\ninclude 'fat', 'none', 'extr
 'app/build.gradle':"test.testLogging.showStandardStreams = true\ntest.doFirst { systemProperty 'told', 'late' }\ncompileTestJava.options.release = 17\ndependencies { implementation project(':fat'); implementation project(':none'); implementation project(':extra'); testImplementation 'junit:junit:4.13.2' }\n",
 'app/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return A.n(); } static B b; }\n',
 'app/src/test/java/p/EncTest.java':'package p;\nimport org.junit.*;\n@org.junit.runner.RunWith(org.junit.experimental.runners.Enclosed.class)\npublic class EncTest { public static class In { @Test public void in() { Assert.assertEquals("Test worker", Thread.currentThread().getName()); } } }\n','app/src/test/java/p/ALeft.java':LEFT,'app/src/test/java/p/LeftTest.java':'package p;\n@org.junit.runner.RunWith(ALeft.class)\npublic class LeftTest { @org.junit.Test public void left() { } }\n','app/src/test/java/p/ZTest.java':'package p;\npublic class ZTest { @org.junit.Test public void after() { } }\n','app/src/test/java/p/CTest.java':'package p;\nimport org.junit.*;\npublic class CTest { @Test public void whole() throws Exception { System.out.println("one " + new java.util.Scanner(getClass().getResourceAsStream("/more.txt")).nextLine() + C.n() + new java.util.Scanner(getClass().getResourceAsStream("/v.txt")).nextLine() + E.e() + System.getProperty("told") + level("C") + level("CTest")); }\n  static int level(String c) throws Exception { return CTest.class.getResourceAsStream(c + ".class").readNBytes(8)[7]; }\n  @Test(expected = ClassNotFoundException.class) public void none() throws Exception { Class.forName("p.B"); } }\n'}
-# Groovy next to Java and Kotlin: only Gradle compiles it, whoever uses it.
+# Groovy next to Java and Kotlin, whoever uses it, and Java compiled together with it.
 GROOVY={'settings.gradle':"rootProject.name = 'groovy'\ninclude 'lib', 'app', 'kt'\n",'data.db':'','build.gradle':"""plugins { id 'org.jetbrains.kotlin.jvm' version '2.1.20' apply false }
 subprojects { apply plugin: 'java-library'; apply plugin: 'groovy'; repositories { mavenCentral() }
   java { sourceCompatibility = 11; targetCompatibility = 11 }
   dependencies { implementation 'org.apache.groovy:groovy:4.0.26'; testImplementation 'org.spockframework:spock-core:2.3-groovy-4.0'; testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testImplementation 'junit:junit:4.13.2'; testRuntimeOnly 'org.junit.vintage:junit-vintage-engine:5.10.2' }
   test { useJUnitPlatform(); testLogging.showStandardStreams = true } }
 """,
-'lib/build.gradle':'','lib/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','lib/src/main/groovy/p/G.groovy':'package p\nclass G { static int g() { A.n() + 10 } }\n',
+'lib/build.gradle':'','lib/src/main/groovy/p/J.java':'package p;\npublic class J { public static String j() { return new T().twice("j") + J.class.getSimpleName(); } public static Runnable r() { return new Runnable() { public void run() {} }; } }\n',
+'lib/src/main/groovy/p/S.groovy':"package p\nimport groovy.transform.*\ntrait Twice { String twice(String s) { s * 2 } }\n@CompileStatic class T implements Twice { int sum(List<Integer> l) { int t = 0; l.each { t += it }; t } }\n@ToString class V { String a; def twice() { [1, 2].collect { it * 2 } } }\n",
+'lib/src/main/java/p/A.java':'package p;\npublic class A { public static int n() { return 0; } }\n','lib/src/main/groovy/p/G.groovy':'package p\nclass G { static int g() { A.n() + 10 } }\n',
 'lib/src/test/groovy/p/GSpec.groovy':"package p\nclass GSpec extends spock.lang.Specification { def 'adds #x \\uffff\\u0001'() { expect: println('one ' + G.g()); x > 0\n where: x << [1, 2] } }\n",
 'app/build.gradle':"dependencies { implementation project(':lib') }\n",'app/src/main/java/p/C.java':'package p;\npublic class C { static int n() { return G.g(); } }\n',
 'app/src/test/java/p/CTest.java':'package p;\npublic class CTest { @org.junit.jupiter.api.Test void c() { System.out.println("one c" + C.n()); } }\n',
@@ -178,7 +180,16 @@ def jars():
     return end()
 def groovy():
     step,end=project('8.14.3',GROOVY,os.environ['JAVA_HOME'],'r')
+    def same(label):
+        a,b=({os.path.relpath(f,d):open(f,'rb').read() for f in glob.glob(d+'/*/build/classes/**/*.class',recursive=True)} for d in (f'{S}/gr-g',f'{S}/gr-b'))
+        # bloodle's own record says that it compiled, and did not leave that to Gradle.
+        ours=os.path.exists(f'{S}/gr-b/lib/build/bloodle/groovy-main.state')
+        bad=sorted(k for k in set(a)|set(b) if a.get(k)!=b.get(k))
+        print('OK  ' if not bad and ours and a else 'DIFF',f'Gradle 8.14.3: {label:44}',f'{len(a)} classes',*bad,'' if ours else 'Gradle compiled Groovy',flush=True)
+        return not bad and ours and bool(a)
     step('Groovy and Spock',native=False); step('the Java below',('lib/'+A,'return 0;','return 1;')); step('the Groovy',('lib/src/main/groovy/p/G.groovy','10','20')); step('what Kotlin sees',('kt/src/main/groovy/p/H.groovy','int h() { 100','long h() { 200'))
     step('a Groovy class renamed',('kt/src/main/groovy/p/H.groovy','class H {','class H0 {'),('kt/src/test/kotlin/p/KTest.kt','H.h()','H0.h()')); step('only a Spock test',('lib/src/test/groovy/p/GSpec.groovy','[1, 2]','[1, 2, 3]')); step('a class more',('lib/src/main/groovy/p/G.groovy','class G {','class I { }\nclass G { static final int Z = 1;'),('app/src/main/java/p/C.java','G.g()','G.g() + new I().hashCode() * 0'))
-    return end()
+    step('Java compiled with the Groovy',('lib/src/main/groovy/p/J.java','twice("j")','twice("k")'),('lib/src/main/groovy/p/G.groovy','A.n() + 20','A.n() + 20 + J.j().length() * 0'))
+    classes=same('the same classes')
+    return end() and classes
 if __name__=='__main__': sys.exit(0 if main() else 1)
