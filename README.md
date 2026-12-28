@@ -409,7 +409,7 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/kapt.py DIR` * | kapt with Kotlin 2.1 and 2.4: MapStruct, Dagger, Spring Boot |
 | `checks/android.py DIR` * | an Android app beside a plain module; needs `ANDROID_HOME` |
 | `checks/adoption.py DIR` * | sources edited while Gradle is running |
-| `checks/incremental.py DIR` * | Java classes after incremental compiles, against Gradle's; `adoption.py` runs it too |
+| `checks/incremental.py DIR` * | Java classes after incremental compiles, hand-made and random edits, against Gradle's; `adoption.py` runs it too |
 | `checks/whole.py DIR` * | builds Gradle runs whole, when nothing changed: KSP 1, Kotlin 1.9; `adoption.py` runs it too |
 | `checks/multi.py DIR` * | the JVM side of Kotlin Multiplatform modules; `CHECK_KOTLIN` picks the version; `adoption.py` runs it too |
 | `checks/clean.py DIR` * | `clean` in every order |
