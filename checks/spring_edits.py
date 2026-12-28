@@ -76,3 +76,26 @@ aot('AOT, a generated file deleted',did=1)
 aot('AOT, no AOT for this bean',edit=('src/main/java/com/ex/Extra.java','','package com.ex;\n@org.springframework.stereotype.Component public class Extra implements org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor {\n  public void postProcessBeanDefinitionRegistry(org.springframework.beans.factory.support.BeanDefinitionRegistry r) { r.registerBeanDefinition("made", new org.springframework.beans.factory.support.RootBeanDefinition(String.class, () -> "x")); }\n}\n'),code=1)
 for d in g,b: os.remove(d+'/src/main/java/com/ex/Extra.java')
 aot('AOT, an action of its own',did=1,edit=('build.gradle',"tasks.named('test') {","tasks.named('processTestAot') { doFirst { println 'first' } }\n\ntasks.named('test') {"))
+# JaCoCo on JDK 21: the tests still get a class archive, with the results and the coverage Gradle has.
+files,_=X.CASES['java3']; files=dict(files); g,b=S+'/se-cds-g',S+'/se-cds-b'
+files['build.gradle']=files['build.gradle'].replace("id 'java'\n","id 'java'\n\tid 'jacoco'\n")+"\ntasks.named('jacocoTestReport') { reports { xml.required = true } }\n"
+# Says whether its JVM was given a class archive.
+files['src/test/java/com/ex/JvmTest.java']='package com.ex;\nimport org.junit.jupiter.api.Test;\nclass JvmTest {\n  @Test void says() throws Exception { java.nio.file.Files.writeString(java.nio.file.Path.of("build/jvm.txt"), java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments().toString()); }\n}\n'
+X.put(g,files); X.put(b,files)
+for d in g,b: shutil.copytree(S+'/sp-multi-w',d,dirs_exist_ok=True)
+W=host.gradlew(S+'/sp-multi-w'); args=['--console=plain','test','jacocoTestReport']
+def covered(d): return re.sub(r'<sessioninfo[^>]*/>','',open(d+'/build/reports/jacoco/test/jacocoTestReport.xml').read())
+def edited(o,n):
+    for d in g,b: p=d+'/src/test/java/com/ex/JvmTest.java'; t=open(p).read(); assert o in t; open(p,'w').write(t.replace(o,n))
+    return subprocess.run([B,*args],cwd=b,env=E,capture_output=True,text=True)
+# Gradle's first; then a JVM started without an archive notes its classes, and the archive is made a few seconds later.
+subprocess.run([B,*args],cwd=b,env=E,capture_output=True)
+subprocess.run([B,'--stop'],env=E,capture_output=True); edited('void says()','void said()'); time.sleep(20); subprocess.run([B,'--stop'],env=E,capture_output=True)
+L=edited('void said()','void tells()'); G=subprocess.run([W,*args],cwd=g,capture_output=True,text=True)
+bad=[]
+if G.returncode or L.returncode: bad.append((G.stdout+G.stderr)[-700:]+(L.stdout+L.stderr)[-700:])
+else:
+    if X.tests(g)!=X.tests(b) or not X.tests(g): bad.append((X.tests(g),X.tests(b)))
+    if covered(g)!=covered(b): bad.append('coverage differs')
+    if 'SharedArchiveFile' not in open(b+'/build/jvm.txt').read(): bad.append('no class archive: '+open(b+'/build/jvm.txt').read()[:600])
+print('DIFF' if bad else 'OK  ',f'{"JaCoCo, tests with a class archive":34}',*bad,flush=True)
