@@ -1,7 +1,7 @@
 # A random Java project of two modules, and random edits of it, for checks/incremental.py.
 # A file that uses another one names it and nothing of its signature (`var`, "" + x), so that a change over there
 # changes what javac writes for a file whose source stays the same.
-import random
+import glob,os,random,re,shutil,subprocess
 
 PACKAGES={'lib':['p','p.sub','q'],'app':['q','r']}
 # Few names, so that new files take over names that others use, those of the JDK among them.
@@ -368,3 +368,24 @@ class Project:
                 if how=='lambda': return s.functional(o)
                 return True
             t.uses=[u for u in t.uses if there(u)]
+
+def repair(P,d,javac,lombok):
+    """Makes a project with Lombok build to start with, using `d` for scratch: a file with an error loses some of
+    what it uses, then what Lombok was told."""
+    for k in range(8):
+        P.forget(); shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/o')
+        for f,t in P.files().items(): os.makedirs(os.path.dirname(f'{d}/{f}'),exist_ok=True); open(f'{d}/{f}','w').write(t)
+        errors=''
+        for mod,cp in ('lib',''),('app',d+'/o/lib'):
+            r=subprocess.run([javac,'-d',f'{d}/o/{mod}','-cp',lombok+os.pathsep+cp,'-processorpath',lombok,*glob.glob(f'{d}/{mod}/**/*.java',recursive=True)],capture_output=True,text=True)
+            if r.returncode: errors=r.stderr; break
+        if not errors: break
+        bad={m.replace(os.sep,'/') for m in re.findall(re.escape(d)+r'.(\S+\.java):\d+: error',errors)}
+        for t in P.types.values():
+            if P.path(t) in bad:
+                if k<4: t.uses=t.uses[:-1] if k<2 else []
+                else:
+                    t.notes=set()
+                    if t.sup in P.types and k>4: t.sup=None
+                    if k>5: t.ifs=[]
+    shutil.rmtree(d,ignore_errors=True)

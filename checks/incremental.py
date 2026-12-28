@@ -80,11 +80,17 @@ edit(LIB+'Named.java','default CharSequence name()','default String name()'); ch
 gone(LIB+'Impl.java'); check('a removed file that others use')
 put(LIB+'Impl.java',F[LIB+'Impl.java']); check('and back')
 # Series of edits drawn at random, over two modules.
-G_FILES={k:F[k] for k in ('settings.gradle','build.gradle','app/build.gradle','lib/build.gradle')}
-for seed in SEEDS:
-    g,b=f'{S}/inc-r{seed}-g',f'{S}/inc-r{seed}-b'
-    for d in g,b: shutil.rmtree(d,ignore_errors=True); X.put(d,G_FILES); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
-    P=random_java.Project(seed); P.forget(); files={}; was=GOOD; GOOD=True
+def series(seed,build,steps,lombok=None):
+    global g,b,files,GOOD
+    name=f'seed {seed}'+(' with Lombok' if lombok else '')
+    g,b=f'{S}/inc-r{seed}{"l" if lombok else ""}-g',f'{S}/inc-r{seed}{"l" if lombok else ""}-b'
+    P=random_java.Project(seed,bool(lombok))
+    if lombok: random_java.repair(P,S+'/inc-try',os.path.join(os.environ['JAVA_HOME'],'bin','javac'),lombok)
+    else: P.forget()
+    for d in g,b:
+        shutil.rmtree(d,ignore_errors=True); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
+        X.put(d,{'settings.gradle':F['settings.gradle'],'build.gradle':build,'app/build.gradle':F['app/build.gradle'],'lib/build.gradle':''})
+    files={}; was=GOOD; GOOD=True
     def write(new):
         global files
         for f in set(files)-set(new):
@@ -92,7 +98,7 @@ for seed in SEEDS:
         for f,t in new.items():
             if files.get(f)!=t: put(f,t)
         files=new
-    for step in range(STEPS+1):
+    for step in range(steps+1):
         kept=copy.deepcopy((P.types,P.next))
         if step:
             P.log=[]
@@ -102,6 +108,34 @@ for seed in SEEDS:
         if not GOOD: break
         # What does not build is undone.
         if not built: P.types,P.next=kept; write(P.files())
-    print('OK  ' if GOOD else 'DIFF',f'seed {seed}: {step} random edits',flush=True); GOOD=was and GOOD
+    print('OK  ' if GOOD else 'DIFF',f'{name}: {step} random edits',flush=True); GOOD=was and GOOD
+for seed in SEEDS: series(seed,F['build.gradle'],STEPS)
+
+# Lombok changes the classes it is given and writes no file, so those modules compile incrementally too.
+LOMBOK='org.projectlombok:lombok:1.18.36'
+F={'settings.gradle':F['settings.gradle'],'app/build.gradle':F['app/build.gradle'],'lib/build.gradle':'',
+'build.gradle':F['build.gradle'].replace('  java {','  repositories { mavenCentral() }\n  dependencies { compileOnly "'+LOMBOK+'"; annotationProcessor "'+LOMBOK+'" }\n  java {'),
+LIB+'Person.java':'package p;\n@lombok.Data\npublic class Person {\n    private String name;\n    private int age;\n}\n',
+LIB+'Root.java':'package p;\n@lombok.experimental.SuperBuilder\npublic class Root { private int id; }\n',
+LIB+'Leaf.java':'package p;\n@lombok.experimental.SuperBuilder\npublic class Leaf extends Root { private String tag; }\n',
+LIB+'Plain.java':'package p;\npublic class Plain { public int one() { return 1; } }\n',
+APP+'Use.java':'package q;\nimport p.*;\nimport lombok.val;\npublic class Use {\n    public String use(Person p) { val leaf = Leaf.builder().id(1).tag("t").build(); return p.getName() + p.getAge() + leaf; }\n}\n',
+APP+'Other.java':'package q;\n@lombok.Getter\npublic class Other { private int two = 2; }\n'}
+g,b=S+'/inc-l-g',S+'/inc-l-b'; start(); check('Lombok: first build',clean=True)
+edit(APP+'Other.java','= 2','= 3'); check('Lombok: one body after Gradle','Other',clean=True)
+edit(LIB+'Plain.java','return 1','return 10'); check('Lombok: a library body','Plain',clean=True)
+edit(LIB+'Person.java','private int age','private long age'); check('Lombok: a field other modules read','Person Use',clean=True)
+edit(LIB+'Root.java','private int id','private long id'); check('Lombok: a field of a parent builder',clean=True)
+put(LIB+'Fresh.java','package p;\n@lombok.Value\npublic class Fresh { int f; }\n'); check('Lombok: a new file','Fresh',clean=True)
+gone(LIB+'Fresh.java'); check('Lombok: a removed file','',clean=True)
+edit(LIB+'Person.java','@lombok.Data','@lombok.Setter'); check('Lombok: getters others call go',clean=True)
+edit(LIB+'Person.java','@lombok.Setter','@lombok.Data'); check('Lombok: and come back',clean=True)
+# No input of the task, yet it changes what every class gets.
+put('lombok.config','lombok.accessors.chain = true\n'); edit(LIB+'Plain.java','return 10','return 12'); check('Lombok: a new lombok.config','all',clean=True)
+put(LIB+'Holder.java','package p;\nimport java.util.function.Supplier;\npublic class Holder { @lombok.experimental.Delegate private final Supplier<Person> from = Person::new; }\n'); check('Lombok: a delegate',clean=True)
+edit(LIB+'Plain.java','return 12','return 11'); check('Lombok: with a delegate, the whole module','Holder Leaf Leaf$LeafBuilder Leaf$LeafBuilderImpl Person Plain Root Root$RootBuilder Root$RootBuilderImpl',clean=True)
+jar=glob.glob(os.path.join(os.environ.get('GRADLE_USER_HOME') or os.path.expanduser('~/.gradle'),'caches/modules-2/files-2.1/org.projectlombok/lombok/1.18.36/*/lombok-1.18.36.jar'))[0]
+build=F['build.gradle']
+for seed in SEEDS: series(seed,build,STEPS//2,jar)
 subprocess.run([X.B,'--stop'],env=E,capture_output=True)
 sys.exit(0 if GOOD else 1)

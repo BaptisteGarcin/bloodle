@@ -17,8 +17,8 @@ import javax.tools.*;
  * Incremental javac. Compiles the changed and new files, compares the ABI of what they produced with the last
  * build, and widens to whoever refers to a class that moved, appeared or is gone: by its class file, or by
  * naming it in its source, which catches what leaves no trace in a class file. Module directories on the
- * classpath are compared class by class. Anything it cannot prove safe (constants, annotation processors,
- * package and module descriptors, a changed jar) is a full compile.
+ * classpath are compared class by class. Lombok is the one annotation processor it goes on with. Anything it cannot
+ * prove safe (constants, other processors, package and module descriptors, a changed jar) is a full compile.
  */
 final class JavaCompiler {
     private final Path out;
@@ -40,6 +40,14 @@ final class JavaCompiler {
     private final Map<String, Set<String>> depRefs = new HashMap<>();
 
     private static final String NO_CONSTANTS = Hash.of("");
+
+    /**
+     * Whether Lombok runs. It changes the classes it is given and writes no file of its own, so a class still comes
+     * from the source that declares it. That is not so for processors that generate sources.
+     */
+    private boolean lombok;
+    /** What Lombok is told by the `lombok.config` files, at the last build. */
+    private String configWas;
 
     /** What was read of a file, for as long as it looks the same. */
     private record Read<T>(long size, FileTime time, T value) {}
@@ -69,7 +77,12 @@ final class JavaCompiler {
         Set<String> changed = new TreeSet<>(req.all("changed"));
         List<String> removed = req.all("removed");
         modular = sources.stream().anyMatch(s -> new File(s).getName().equals("module-info.java"));
-        boolean full = modular || req.get("full").equals("true") || processes() || !loadState();
+        // Looked at first: it says whether Lombok runs.
+        boolean processed = processes();
+        boolean full = modular || req.get("full").equals("true") || processed || !loadState();
+        String config = lombokConfig(sources);
+        // These write what they find in other types into a class, parameter names and all, which a class file tells otherwise.
+        full |= lombok && (config == null || !config.equals(configWas) || mentions(sources, Set.of("Delegate", "ExtensionMethod")));
         readDeps();
         if (!full) {
             // package-info and module-info affect more than the classes that name them.
@@ -79,8 +92,37 @@ final class JavaCompiler {
         // Until this run succeeds there is no state to build on.
         Files.deleteIfExists(stateFile);
         boolean ok = full ? compileAll(sources) : compileChanged(sources, changed, removed);
-        if (ok) saveState();
+        if (ok) saveState(config);
         return ok;
+    }
+
+    /**
+     * A hash of the `lombok.config` files that apply to these sources, which are no input of the task. Null if one
+     * of them brings in another file, which is not followed; empty without Lombok.
+     */
+    private String lombokConfig(List<String> sources) throws IOException {
+        if (!lombok) return "";
+        Set<Path> folders = new TreeSet<>();
+        for (String s : sources) for (Path d = Path.of(s).toAbsolutePath().getParent(); d != null && folders.add(d); d = d.getParent());
+        StringBuilder all = new StringBuilder();
+        for (Path d : folders) {
+            Path file = d.resolve("lombok.config");
+            if (!Files.isRegularFile(file)) continue;
+            String text = Files.readString(file, StandardCharsets.ISO_8859_1);
+            if (text.lines().anyMatch(l -> l.strip().startsWith("import "))) return null;
+            all.append(file).append('\n').append(text).append('\n');
+        }
+        return Hash.of(all.toString());
+    }
+
+    private boolean mentions(List<String> sources, Set<String> names) throws IOException {
+        for (String s : sources) if (!Collections.disjoint(words(Path.of(s)), names)) return true;
+        return false;
+    }
+
+    private Set<String> words(Path source) throws IOException {
+        Charset encoding = encoding();
+        return once(WORDS, source, f -> words(new String(Files.readAllBytes(f), encoding)));
     }
 
     /** The classes of the module directories on the classpath, this build's Kotlin among them. */
@@ -129,7 +171,7 @@ final class JavaCompiler {
             }
             for (String s : sources) if (!s.endsWith("-info.java") && !produced.containsKey(s)) return;
             readDeps();
-            saveState();
+            saveState(lombokConfig(sources));
         } catch (IOException | RuntimeException e) {
             // Only a head start.
         }
@@ -190,8 +232,9 @@ final class JavaCompiler {
             log.accept("java: incremental, " + todo.size() + " of " + sources.size() + " files");
             List<String> said = new ArrayList<>();
             if (!compile(new ArrayList<>(todo), said::add)) {
-                // Whether it is the sources or what was left out, a full compile says.
-                if (wider) return compileAll(sources);
+                // Whether it is the sources or what was left out, a full compile says. So it does for Lombok, which
+                // may trip over a class file where a full compile gives it the source.
+                if (wider || lombok) return compileAll(sources);
                 said.forEach(log);
                 return false;
             }
@@ -267,9 +310,8 @@ final class JavaCompiler {
         }
         Set<String> result = new TreeSet<>();
         for (var e : produced.entrySet()) if (!Collections.disjoint(e.getValue(), reached)) result.add(e.getKey());
-        Charset encoding = encoding();
         for (String s : sources) {
-            if (!result.contains(s) && !Collections.disjoint(once(WORDS, Path.of(s), f -> words(new String(Files.readAllBytes(f), encoding))), words)) result.add(s);
+            if (!result.contains(s) && !Collections.disjoint(words(Path.of(s)), words)) result.add(s);
         }
         return result;
     }
@@ -366,15 +408,32 @@ final class JavaCompiler {
         }
     }
 
-    /** Whether there are annotation processors, which may look at every file. Checks such as error-prone's come the same way, and look at one at a time. */
+    /**
+     * Whether there are annotation processors that may look at every file, or write new ones: any but Lombok. Checks
+     * such as error-prone's come the same way, and look at one at a time.
+     */
     private boolean processes() throws IOException {
         for (String p : req.all("processor")) {
             if (Files.isDirectory(Path.of(p))) return true;
             try (var jar = new java.util.zip.ZipFile(p)) {
-                if (jar.getEntry("META-INF/services/javax.annotation.processing.Processor") != null) return true;
+                List<String> named = lines(jar, "META-INF/services/javax.annotation.processing.Processor");
+                if (named.isEmpty()) continue;
+                // As Gradle does: only those that say they read the file they are on.
+                List<String> said = lines(jar, "META-INF/gradle/incremental.annotation.processors");
+                for (String n : named) if (!n.startsWith("lombok.") || !said.contains(n + ",isolating")) return true;
+                lombok = true;
             }
         }
         return false;
+    }
+
+    private static List<String> lines(java.util.zip.ZipFile jar, String name) throws IOException {
+        var entry = jar.getEntry(name);
+        if (entry == null) return List.of();
+        try (var in = jar.getInputStream(entry)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8).lines()
+                .map(l -> l.replaceAll("#.*", "").strip()).filter(l -> !l.isEmpty()).toList();
+        }
     }
 
     /**
@@ -393,7 +452,8 @@ final class JavaCompiler {
 
     private boolean loadState() {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(stateFile)))) {
-            if (in.readInt() != 3) return false;
+            if (in.readInt() != 4) return false;
+            configWas = in.readUTF();
             for (int i = in.readInt(); i > 0; i--) {
                 Set<String> names = new TreeSet<>();
                 String source = in.readUTF();
@@ -417,11 +477,12 @@ final class JavaCompiler {
         }
     }
 
-    private void saveState() throws IOException {
+    private void saveState(String config) throws IOException {
         Files.createDirectories(stateFile.getParent());
         Path tmp = stateFile.resolveSibling(stateFile.getFileName() + ".tmp");
         try (DataOutputStream o = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
-            o.writeInt(3);
+            o.writeInt(4);
+            o.writeUTF(config == null ? "" : config);
             o.writeInt(produced.size());
             for (var e : produced.entrySet()) {
                 o.writeUTF(e.getKey());
