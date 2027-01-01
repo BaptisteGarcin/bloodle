@@ -111,8 +111,9 @@ With nothing changed, `classes` takes 0.8 to 3.1 s in Gradle and 0.02 s or less 
 - bloodle gains little where the time is in the tests themselves (resilience4j) or in tasks of the project's own that both
   run (caffeine).
 - Times of the first build are not given: the second tool to build finds the downloads of the first.
-- The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's,
-  as bloodle then compiles Kotlin modules, and Java modules with annotation processors, in full.
+- The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's
+  in Java modules with annotation processors, which bloodle then compiles in full, and in Kotlin modules when the edit
+  comes before bloodle has compiled them again.
 - spring-petclinic's SBOM and checked resources are made by its own Gradle tasks, and only when what they declare changed.
 - Nearly all of resilience4j-core's time is the tests themselves, most of it one class. With `--affected`, the same edit took 1.3 s
   on the Mac.
@@ -247,9 +248,14 @@ What runs from the description:
   declared inputs or outputs changed. It goes straight to the project's Gradle daemon, over a connection kept open, while
   bloodle carries on with the rest. What it prints appears when it ends.
 - What Gradle compiled in that first build is taken over, unless a source changed while Gradle was running. The first edit
-  of a Java module afterwards compiles what changed, worked out from the classes Gradle wrote; a Kotlin module, or one with
-  annotation processors or weaving, is still compiled in full that once. Meanwhile bloodle warms up its compilers and gets a JVM
+  of a Java module afterwards compiles what changed, worked out from the classes Gradle wrote; one with annotation
+  processors or weaving is still compiled in full that once. Meanwhile bloodle warms up its compilers and gets a JVM
   ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
+- Gradle's Kotlin compiler leaves no caches bloodle can read, so, when no build is running, bloodle compiles each Kotlin
+  module again in a folder of its own, inside the module's build folder. The caches are kept only if the classes are byte
+  for byte Gradle's, no source changed and no build compiled the module meanwhile: the first edit then compiles what
+  changed. On [moshi](https://github.com/square/moshi) that edit takes 0.8 s instead of 5.7 s. An edit made sooner
+  compiles the module in full, and so does one in a Multiplatform or woven module, with a `module-info.java`, or with kc.
 
 In a Kotlin Multiplatform module, bloodle compiles and tests the JVM side (`jvmTest`, `jvmJar`; Kotlin 2.0 to 2.3 tried). KSP 2 on that side is run too. Other targets, and
 modules with Java or KSP 1, stay in Gradle.

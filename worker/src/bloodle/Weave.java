@@ -11,6 +11,8 @@ import java.util.function.Consumer;
 
 /** AspectJ over classes just compiled, as the Freefair plugin has Gradle's compile tasks do. */
 final class Weave {
+    static boolean wanted(Request req) { return !req.all("weave").isEmpty(); }
+
     static boolean run(Request req, Consumer<String> log) throws IOException {
         List<String> weave = req.all("weave");
         if (weave.isEmpty()) return true;

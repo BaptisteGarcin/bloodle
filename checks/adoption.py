@@ -40,5 +40,24 @@ def drop():
     for d in g,b: os.remove(f'{d}/core/src/main/kotlin/Old.kt')
 during(drop); compare('file deleted during a Gradle build')
 both(CONV,'\n// more\n'); compare('nothing changes during a Gradle build',True); compare('and the next one')
+# After a Gradle build, Kotlin modules are compiled again aside, for their caches. The build's own folders stay as they are.
+SETS=[f'{m}/build/bloodle/kotlin-{s}-cache' for m in ('core','web') for s in ('main','test')]
+def classes(): return {f:os.stat(f).st_mtime_ns for f in glob.glob(b+'/*/build/classes/**/*.class',recursive=True)}
+for d in g,b: open(f'{d}/core/src/main/kotlin/Extra.kt','w').write('package com.shop\nclass Extra\n')
+both(CONV,'\n// primed\n'); compare('another Gradle build',True); before=classes(); end=time.time()+90
+while time.time()<end and not all(os.path.exists(f'{b}/{c}/shrunk-classpath-snapshot.bin') for c in SETS): time.sleep(.2)
+missing=[c for c in SETS if not os.path.exists(f'{b}/{c}')]; left=glob.glob(b+'/*/build/bloodle/prime-*'); touched=classes()!=before
+print('DIFF' if missing or left or touched else 'OK  ','caches made aside after it',*missing,*left,*(['classes written again'] if touched else []),flush=True)
+def write(f,text):
+    for d in g,b: open(f'{d}/{f}','w').write(text)
+def change(f,old,new):
+    for d in g,b: t=open(f'{d}/{f}').read(); assert old in t,old; open(f'{d}/{f}','w').write(t.replace(old,new))
+for d in g,b: os.remove(f'{d}/core/src/main/kotlin/Extra.kt')
+compare('a file that was there, deleted on those caches')
+change(ITEM,'class Early(val a: Int)','class Renamed(val a: Int)'); compare('a class renamed on those caches')
+change(ITEM,'class Late(val a: Long)','class Late(val a: Int)'); change(ITEM,'Late(1)','Late(2)'); compare('a signature another module uses, on those caches')
+write('core/src/main/kotlin/Added.kt','package com.shop\nclass Added\n'); compare('a file added on those caches')
+for d in g,b: os.remove(f'{d}/core/src/main/kotlin/Added.kt')
+compare('and deleted')
 # Builds that Gradle runs whole, and that bloodle must recognise when nothing changed.
 sys.exit(max([subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),c+'.py'),S]).returncode for c in ('whole','multi','incremental')]))
