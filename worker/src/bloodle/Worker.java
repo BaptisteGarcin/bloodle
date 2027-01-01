@@ -75,6 +75,7 @@ public final class Worker {
                 }
                 if (busy.get() == 0 && !resting && System.currentTimeMillis() - used > REST) { resting = true; Tests.rest(); Detekt.rest(); Kc.rest(); }
                 if (System.currentTimeMillis() - used < REST) resting = false;
+                if (busy.get() == 0) Kept.expire();
                 // Those held longer end when their time is up.
                 if (busy.get() == 0 && resting) Tests.expire();
                 if (busy.get() == 0 && System.currentTimeMillis() - lastUse.get() > idleMillis && !Tests.holding()) {

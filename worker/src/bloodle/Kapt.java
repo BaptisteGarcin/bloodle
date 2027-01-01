@@ -20,7 +20,7 @@ final class Kapt {
         // Only code inside the modules this one uses changed: processors can't see that.
         if (req.get("same").equals("true") && Files.exists(mark) && Files.readString(mark).equals(seen)) return "ok";
         Files.deleteIfExists(mark);
-        for (String d : req.all("clean")) { JavaCompiler.deleteTree(Path.of(d)); Files.createDirectories(Path.of(d)); }
+        clean(req);
         ByteArrayOutputStream text = new ByteArrayOutputStream();
         boolean good = here(req.get("java")) ? inside(req, text) : outside(req, text);
         for (String l : text.toString(StandardCharsets.UTF_8).lines().toList())
@@ -60,28 +60,34 @@ final class Kapt {
         try { return process(req); } finally { mine.flush(); OUT.remove(); }
     }
 
+    /** In a JVM of that JDK, kept for the next time: see Kept. */
     private static boolean outside(Request req, OutputStream text) throws Exception {
         Path file = Files.createTempFile("bloodle-kapt", ".txt");
         try {
             StringBuilder b = new StringBuilder();
             for (String k : List.of("tool", "processor", "library", "set", "source", "base", "sources", "classes", "stubs")) for (String v : req.all(k)) b.append(k).append('\t').append(v).append('\n');
-            Files.writeString(file, b);
-            List<String> cmd = new ArrayList<>(List.of(req.get("java") + "/bin/java", "-Xmx1g", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Dfile.encoding=UTF-8"));
-            for (String p : List.of("api", "code", "comp", "file", "jvm", "main", "model", "parser", "processing", "tree", "util")) cmd.add("--add-opens=jdk.compiler/com.sun.tools.javac." + p + "=ALL-UNNAMED");
-            cmd.addAll(List.of("-cp", Path.of(Kapt.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(), "bloodle.Kapt", file.toString()));
-            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.from(Host.NOTHING)).start();
-            try { p.getInputStream().transferTo(text); return p.waitFor() == 0; } finally { p.destroy(); }
+            Files.writeString(file, b.append('\n'));
+            List<String> jvm = new ArrayList<>(List.of(req.get("java") + "/bin/java", "-Xmx1g", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=30", "-Dfile.encoding=UTF-8"));
+            for (String p : List.of("api", "code", "comp", "file", "jvm", "main", "model", "parser", "processing", "tree", "util")) jvm.add("--add-opens=jdk.compiler/com.sun.tools.javac." + p + "=ALL-UNNAMED");
+            List<String> tools = new ArrayList<>(req.all("tool"));
+            tools.addAll(req.all("processor"));
+            return Kept.run(jvm, tools, req.all("library"), List.of("kapt", file.toString()), text, () -> clean(req)) == 0;
         } finally {
             Files.deleteIfExists(file);
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    private static void clean(Request req) throws IOException {
+        for (String d : req.all("clean")) { JavaCompiler.deleteTree(Path.of(d)); Files.createDirectories(Path.of(d)); }
+    }
+
+    /** The other side of `outside`. */
+    static int apart(String file) throws Exception {
         Request req;
-        try (BufferedReader in = Files.newBufferedReader(Path.of(args[0]))) { req = Request.read(in); }
+        try (BufferedReader in = Files.newBufferedReader(Path.of(file))) { req = Request.read(in); }
         boolean good = process(req);
         System.out.flush();
-        System.exit(good ? 0 : 1);
+        return good ? 0 : 1;
     }
 
     private static boolean process(Request req) throws Exception {

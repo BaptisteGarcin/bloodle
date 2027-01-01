@@ -54,7 +54,8 @@ Physical memory after a full rebuild and five edits, 14 s after the last one. Sa
 | the same, highest | 1550 MB | 891 MB |
 
 - Idle, bloodle is its worker plus one JVM kept ready for the next tests (77 MB, 185 MB with Spring). That JVM goes after 10
-  idle minutes, the worker after 3 hours, like Gradle's daemon.
+  idle minutes, the worker after 3 hours, like Gradle's daemon. A module whose processors run on another JDK keeps one
+  more, for as long (180 MB with MapStruct).
 - Gradle's figures include its Kotlin daemon: 1030 MB of the 1875. An earlier version of this table had missed it for the
   300 files.
 - The worker's heap stops at 384 MB for a project with less than 500 kB of source, at 768 MB for a larger one, and at 2 GB
@@ -200,6 +201,8 @@ What runs from the description:
 - kapt (Kotlin 2.x, JDK 17 or later) runs in bloodle too, with the project's own Kotlin and processors: stubs, processors, then the
   compiles. The processors run again only if stubs, Java sources, options or what the classpath shows changed, always over the
   whole module; a failure there goes to Gradle. Processor statistics and kapt in a JVM with its own arguments leave the build to Gradle.
+  A module on a JDK other than the worker's has its processors run in a JVM of that JDK, kept for the next build for up to
+  10 idle minutes. Another set of processors, or a new jar of one of them, gets a new JVM.
 - `test`, other `Test` tasks on the same classes, and `bootRun` may have JVM arguments, environment variables, JUnit tags and
   `doFirst` actions. When they only set properties, variables or arguments, bloodle keeps the outcome until the
   build files change, or the files they name (`file(".env").readLines()`). Anything else (writing a file, printing, a value

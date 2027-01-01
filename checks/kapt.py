@@ -1,6 +1,7 @@
 # Kapt against Gradle: MapStruct with Kotlin 2.1 and 2.4 in two modules, Dagger, and Spring Boot with MapStruct and its
 # configuration processor. Compares stubs, generated sources, classes, resources and jars after each edit.
-# One case has a module on another JDK, JDK_OTHER (22).
+# One case has a module on another JDK, JDK_OTHER (22); one a module on JDK 17, whose processors run in a JVM kept from
+# one build to the next, and a processor that counts in a static field: every run has to start from nothing.
 # Usage: python3 checks/kapt.py WORKDIR [CASE...], after checks/spring.py WORKDIR java3
 import glob,os,re,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,33 @@ def two(kotlin,jdk='21'):
      'lib/src/test/kotlin/a/T.kt':'package a\nimport org.junit.jupiter.api.*\nimport org.mapstruct.*\n@Mapper interface Back { fun back(t: To): From }\nclass T { @Test fun t() { Assertions.assertEquals(3, map(From(3)).x); Assertions.assertEquals(4, BackImpl().back(J.of(4)).x) } }\n',
      'app/src/main/kotlin/b/B.kt':'package b\nimport a.*\nimport org.mapstruct.*\ndata class Seen(var x: Int = 0)\n@Mapper interface Sees { fun see(t: To): Seen }\nfun see(x: Int) = SeesImpl().see(map(From(x))).x\n',
      'app/src/test/kotlin/b/U.kt':'package b\nimport org.junit.jupiter.api.*\nclass U { @Test fun u() = Assertions.assertEquals(5, see(5)) }\n'}
+def older(kotlin):
+    F=two(kotlin)
+    F['settings.gradle.kts']=F['settings.gradle.kts'].replace('"app"','"app", "count"')
+    for m,jdk in ('lib','17'),('app','21'): F[m+'/build.gradle.kts']=build(kotlin,MAP+'  kapt(project(":count"))\n'+('  implementation(project(":lib"))\n' if m=='app' else ''),jdk=jdk)
+    F['count/build.gradle.kts']='plugins { java }\ntasks.compileJava { options.release.set(17) }\n'
+    F['count/src/main/resources/META-INF/services/javax.annotation.processing.Processor']='c.Count\n'
+    F['count/src/main/java/c/Count.java']='''package c;
+import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.*;
+@SupportedAnnotationTypes("org.mapstruct.Mapper")
+public class Count extends AbstractProcessor {
+    private static int count;
+    @Override public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+    @Override public boolean process(Set<? extends TypeElement> wanted, RoundEnvironment round) {
+        for (TypeElement a : wanted) for (Element e : round.getElementsAnnotatedWith(a)) {
+            String name = e.getSimpleName() + "Count";
+            try (var out = processingEnv.getFiler().createSourceFile("made." + name, e).openWriter()) {
+                out.write("package made; public class " + name + " { public static final int N = " + ++count + "; }");
+            } catch (java.io.IOException x) { throw new java.io.UncheckedIOException(x); }
+        }
+        return false;
+    }
+}
+'''
+    return F
 def dagger(kotlin):
     return {'settings.gradle.kts':'rootProject.name = "d"\n','build.gradle.kts':build(kotlin,'  implementation("com.google.dagger:dagger:2.57.2")\n  kapt("com.google.dagger:dagger-compiler:2.57.2")\n',options='arg("dagger.formatGeneratedSource", "disabled")'),
      'src/main/kotlin/a/A.kt':'package a\nimport dagger.*\nimport javax.inject.*\nclass Pump @Inject constructor() { fun go(): Int {\n    return 7\n} }\nclass Maker @Inject constructor(val pump: Pump)\n@Module class Mod { @Provides fun name(): String = "x" }\n@Component(modules = [Mod::class]) interface Shop { fun maker(): Maker; fun name(): String }\nfun run() = DaggerShop.create().let { it.name() + it.maker().pump.go() }\n',
@@ -25,7 +53,7 @@ def spring(kotlin,boot,web):
      'src/main/resources/application.properties':'shop.name=corner\n',
      'src/main/kotlin/a/A.kt':'package a\nimport org.mapstruct.*\nimport org.springframework.boot.autoconfigure.SpringBootApplication\nimport org.springframework.boot.context.properties.*\nimport org.springframework.boot.runApplication\nimport org.springframework.stereotype.Service\n/** Settings.\n * @property name of the shop */\n@ConfigurationProperties("shop") data class Shop(val name: String = "none", val size: Int = 3)\ndata class From(var x: Int = 0, var name: String = "")\ndata class To(var x: Int = 0, var name: String? = null)\n@Mapper interface Maps { fun to(a: From): To }\n@Service class Uses(val maps: Maps, val shop: Shop) { fun map(a: From): To {\n    val by = maps\n    return by.to(a)\n} }\n@SpringBootApplication @EnableConfigurationProperties(Shop::class) class App\nfun main(args: Array<String>) { runApplication<App>(*args) }\n',
      'src/test/kotlin/a/T.kt':'package a\nimport org.junit.jupiter.api.*\nimport org.springframework.beans.factory.annotation.Autowired\nimport org.springframework.boot.test.context.SpringBootTest\n@SpringBootTest class T(@Autowired val uses: Uses) { @Test fun t() { Assertions.assertEquals(3, uses.map(From(3)).x); Assertions.assertEquals("corner", uses.shop.name) } }\n'}
-C={'2.1':two('2.1.0'),'2.4':two('2.4.21'),'2.4 jdks':two('2.4.21',os.environ.get('JDK_OTHER','22')),'dagger':dagger('2.1.0'),'spring3':spring('2.1.0','3.4.1','spring-boot-starter-web'),'spring4':spring('2.4.21','4.2.1','spring-boot-starter-webmvc')}
+C={'2.1':two('2.1.0'),'2.4':two('2.4.21'),'2.4 jdks':two('2.4.21',os.environ.get('JDK_OTHER','22')),'2.4 older':older('2.4.21'),'dagger':dagger('2.1.0'),'spring3':spring('2.1.0','3.4.1','spring-boot-starter-web'),'spring4':spring('2.4.21','4.2.1','spring-boot-starter-webmvc')}
 def made(d):
     o={}
     for p in 'generated/source/kapt','generated/source/kaptKotlin','tmp/kapt3/classes','tmp/kapt3/stubs':
