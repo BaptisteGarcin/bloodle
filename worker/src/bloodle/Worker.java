@@ -207,6 +207,7 @@ public final class Worker {
             case "adopt" -> { warm(req); yield snapshot(req, log); }
             case "gradle" -> { try { yield GradleTasks.run(req, log); } finally { ENDED.add(req.get("run", "")); } }
             case "await" -> await(req);
+            case "wake" -> { aside(() -> GradleTasks.wake(req)); yield "ok"; }
             case "archive" -> Archives.later(req);
             case "mainclass" -> mainClass(req, log);
             default -> throw new IllegalArgumentException("unknown command " + req.get("cmd"));

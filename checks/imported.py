@@ -40,7 +40,7 @@ tasks.processResources { from(note.flatMap { it.into }.map { it.asFile }); from(
 """
 F['web/src/main/resources/application.properties']='shop.release=${release}\n'
 def main():
-    import re,shutil,subprocess,time,zipfile
+    import glob,re,shutil,subprocess,time,zipfile
     S=X.S; g,b=S+'/im-g',S+'/im-b'; W=S+'/sp-java3-w'
     for d in g,b: X.put(d,F); shutil.copytree(W,d,dirs_exist_ok=True)
     E=dict(os.environ,BLOODLE_HOME=S+'/home')
@@ -62,6 +62,11 @@ def main():
     step('first build',alone=None); step('no change'); step('no change again')
     step('one line in the web module',('web/src/main/kotlin/Web.kt','"/item"','"/items"'))
     step('one line in the library',('core/src/main/kotlin/Item.kt','joinToString(","' if False else 'Joiner.on(",")','Joiner.on(","  ).skipNulls()'))
+    # A build that needed Gradle long ago starts its daemon again as it begins, beside the tasks Gradle then runs.
+    marks=glob.glob(S+'/home/models/*/*.gradle')
+    for m in marks: os.utime(m,(time.time()-3600,)*2)
+    step('Gradle started as it begins',('web/src/main/kotlin/Web.kt','"/items"','"/items" '))
+    if not marks or not any(time.time()-os.stat(m).st_mtime<600 for m in marks): print('DIFF no note that the build needs Gradle',flush=True)
     step('input of the generator',('web/data/names.txt','y\n','y\n\n')); step('new input file',('web/data/more.txt','','hello'))
     step('expanded resource',('web/src/main/resources/application.properties','shop','shop.x=1\nshop'))
     step('generated code breaks a test',('web/data/names.txt','y\n','z\n')); step('repaired',('web/data/names.txt','z\n','y\n'))
