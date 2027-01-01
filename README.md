@@ -55,7 +55,7 @@ Physical memory after a full rebuild and five edits, 14 s after the last one. Sa
 
 - Idle, bloodle is its worker plus one JVM kept ready for the next tests (77 MB, 185 MB with Spring). That JVM goes after 10
   idle minutes, the worker after 3 hours, like Gradle's daemon. A module whose processors run on another JDK keeps one
-  more, for as long (180 MB with MapStruct).
+  more, for as long (180 MB with MapStruct), and so does one woven by AspectJ (280 MB).
 - Gradle's figures include its Kotlin daemon: 1030 MB of the 1875. An earlier version of this table had missed it for the
   300 files.
 - The worker's heap stops at 384 MB for a project with less than 500 kB of source, at 768 MB for a larger one, and at 2 GB
@@ -215,7 +215,7 @@ What runs from the description:
   `--tests`, `--affected` with coverage, and a coverage agent bloodle does not know keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
   Develocity's test distribution and test selection stay with Gradle.
 - Tests that are a Java module (`module-info.java` among them) run as one. AspectJ's post-compile weaving, as the Freefair plugin sets it up, is
-  done after each compile; with aspects from another module (`aspect`, `inpath`) the build stays in Gradle.
+  done after each compile, in a JVM kept as the one for kapt is; with aspects from another module (`aspect`, `inpath`) the build stays in Gradle.
 - JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit and its categories.
 - TestNG 6.9 to 7.x runs in bloodle, with groups, listeners and what to do when a set-up fails. Its suite files, threads and own reports stay with Gradle.
 - With the test-retry plugin, or Develocity's, bloodle tries JUnit Jupiter tests that failed again, in a new JVM, and every try is in the reports.

@@ -8,7 +8,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * JVMs other than the worker's own, kept from one build to the next: kapt on the JDK Gradle would give it. One takes a
+ * JVMs other than the worker's own, kept from one build to the next: kapt and AspectJ on the JDK Gradle would give them. One takes a
  * job at a time and prints what a JVM of its own would, then a line that says how it went.
  */
 final class Kept {
@@ -201,6 +201,7 @@ final class Kept {
             try {
                 code = switch (job[1]) {
                     case "kapt" -> Kapt.apart(job[2]);
+                    case "ajc" -> Weave.apart(job[2], job[3]);
                     default -> throw new IllegalArgumentException(job[1]);
                 };
             } catch (Throwable t) {
