@@ -499,6 +499,8 @@ fn adopt(home: str, lib: str, root: str, start: str, c: Cli, since: i64) needs {
         for d in p.resource_dirs { dirs.push(d.clone()) }
         for d in p.kotlin_test_dirs { dirs.push(d.clone()) }
         for d in p.java_test_dirs { dirs.push(d.clone()) }
+        for d in p.groovy_dirs { dirs.push(d.clone()) }
+        for d in p.groovy_test_dirs { dirs.push(d.clone()) }
         for d in p.resource_test_dirs { dirs.push(d.clone()) }
     }
     if touched(dirs, since, build_dirs(all))? { return }

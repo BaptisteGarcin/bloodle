@@ -19,7 +19,7 @@ class Export {
     /** Kotlin's, which look at how a build is set up and have nothing to do when they run. */
     static final Set<String> IDLE = ['checkKotlinGradlePluginConfigurationErrors', 'kmpPartiallyResolvedDependenciesChecker'] as Set
     /** bloodle may do these, or leave them to Gradle after all. */
-    static final Set<String> APART = ['coverage', 'lint', 'lintReport', 'detekt', 'aot'] as Set
+    static final Set<String> APART = ['coverage', 'lint', 'lintReport', 'detekt', 'aot', 'compileGroovy', 'compileTestGroovy'] as Set
     Map<File, String> outputs = [:]   // class folders and jars of this build, to their module's path
     /** Projects whose `test` classes something besides their own tests needs. They then are a module like any other set. */
     Set<String> shared = [] as Set
@@ -27,6 +27,8 @@ class Export {
     Set<String> foreign = [] as Set
     /** Folders of Java classes that Gradle compiles. Whoever uses them gets them as they are, like a folder from elsewhere. */
     Set<File> byGradle = [] as Set
+    /** Class folders of Groovy that bloodle compiles. */
+    Set<File> groovies = [] as Set
     Set<String> wanted = [] as Set
     /** Jars nothing makes, as their task is disabled. */
     Set<File> gone = [] as Set
@@ -74,7 +76,7 @@ class Export {
 
     /** Folders of classes in a language that stays in Gradle: Groovy, say. KSP has a folder elsewhere. */
     List<File> foreigners(Project p, Object ss) {
-        def compiled = new File(p.layout.buildDirectory.get().asFile, 'classes'), known = ss instanceof Side ? [new File(compiled, "kotlin/$ss.place")] : ['java', 'kotlin'].collect { new File(compiled, "$it/$ss.name") }
+        def compiled = new File(p.layout.buildDirectory.get().asFile, 'classes'), known = ss instanceof Side ? [new File(compiled, "kotlin/$ss.place")] : ['java', 'kotlin', 'groovy'].collect { new File(compiled, "$it/$ss.name") }.findAll { it.name != ss.name || it.parentFile.name != 'groovy' || it in groovies }
         ss.output.classesDirs.files.findAll { it.path.startsWith(compiled.path + File.separator) && (!(it in known) || it in byGradle) } as List
     }
 
@@ -610,6 +612,45 @@ class Export {
          processors: (o.annotationProcessorPath?.files ?: []).collect { it.path }] + split(t.classpath.files, home(p, set), set, true)
     }
 
+    /** Groovy, with Java next to it, the way `GroovyCompile` compiles it. Anything it doesn't usually have is Gradle's. */
+    Map groovyc(Project p, Task t) {
+        def set = t.name == 'compileGroovy' ? 'main' : 'test', ss = p.sourceSets[set], o = t.options, g = t.groovyOptions
+        def out = t.destinationDirectory.get().asFile, build = p.layout.buildDirectory.get().asFile
+        need(out == new File(build, "classes/groovy/$set") && out in groovies, 'output folder')
+        need((o.encoding ?: 'UTF-8').replace('-', '').equalsIgnoreCase('UTF8') && g.encoding.replace('-', '').equalsIgnoreCase('UTF8'), 'encoding')
+        need(o.debug && !o.listFiles && !o.verbose && o.failOnError && !o.release.present && o.sourcepath == null && !o.bootstrapClasspath, 'compiler options')
+        need(g.configurationScript == null && !g.javaAnnotationProcessing && !g.keepStubs && !g.listFiles && !g.verbose && g.failOnError && !g.forkOptions.jvmArgs && !(o.annotationProcessorPath?.files), 'Groovy options')
+        def from = ss.groovy.srcDirs as List, want = [] as Set
+        from.each { d -> if (d.exists()) d.eachFileRecurse { if (it.file && (it.name.endsWith('.groovy') || it.name.endsWith('.java'))) want << it } }
+        need(t.source.files == want, 'source patterns')
+        def jars = t.groovyClasspath.files as List
+        need(jars.any { it.name ==~ /groovy(-all)?-[3-5]\..*\.jar/ }, 'an old Groovy')
+        def classpath = t.classpath.files as List
+        // A transform of its own may do anything while it compiles. Groovy's and Spock's only read the sources.
+        classpath.each { f ->
+            def service = 'META-INF/services/org.codehaus.groovy.transform.ASTTransformation'
+            if (f.directory) need(!new File(f, service).exists() && !new File(build, "resources/$set/$service").exists(), "a transform in $f")
+            else if (f.file && !(f.name ==~ /(groovy|spock-core)[-.].*/)) new java.util.zip.ZipFile(f).withCloseable { z -> need(z.getEntry(service) == null, "a transform in $f.name") }
+        }
+        def roots = p.rootProject.allprojects.collectMany { q -> q.plugins.hasPlugin('java-base') ? q.sourceSets.collectMany { it.resources.srcDirs } : [] }
+        need(!roots.any { new File(it, 'META-INF/services/org.codehaus.groovy.transform.ASTTransformation').exists() }, 'a transform of the build')
+        def launcher = t.javaLauncher.orNull
+        need(launcher != null || !o.forkOptions.javaHome && !o.forkOptions.executable, 'a compiler of its own')
+        def jdk = launcher ? launcher.metadata.installationPath.asFile.path : System.getProperty('java.home')
+        // The worker does it, on that JDK: it needs 17.
+        need((launcher ? launcher.metadata.languageVersion.asInt() : JavaVersion.current().majorVersion as int) >= 17, 'an old JDK')
+        def args = ['-source', JavaVersion.toVersion(t.sourceCompatibility).majorVersion, '-target', JavaVersion.toVersion(t.targetCompatibility).majorVersion, '-g', '-encoding', 'UTF-8']
+        args += o.allCompilerArgs.collect { it.toString() }
+        if (o.deprecation && !args.contains('-deprecation')) args << '-deprecation'
+        if (!o.warnings) args << '-nowarn'
+        def call = ['java=' + jdk, 'out=' + out.path, 'stubs=' + new File(build, "tmp/$t.name/groovy-java-stubs").path, 'target=' + t.targetCompatibility, "parameters=${g.hasProperty('parameters') && g.parameters}".toString()]
+        call += (g.optimizationOptions ?: [:]).collect { k, v -> "optimize=$k=$v".toString() }
+        if (g.hasProperty('disabledGlobalASTTransformations')) call += g.disabledGlobalASTTransformations.get().collect { 'disabled=' + it }
+        call += args.collect { 'option=' + it } + classpath.collect { 'classpath=' + it.path }
+        need(!call.any { it.contains('\n') || it.contains('\r') }, 'line breaks in options')
+        [call: call, jdk: jdk, dirs: dirs(from), plugins: jars.collect { it.path }]
+    }
+
     /** Kapt's task for a source set, if it has processors to run. */
     static Task kapt(Project p, String set) {
         if (!p.plugins.hasPlugin('org.jetbrains.kotlin.kapt')) return null
@@ -1074,6 +1115,7 @@ class Export {
             else if (type.startsWith('io.gitlab.arturbosch.detekt.Detekt_')) { e.data = detekt(p, t); e.kind = 'detekt' }
             else if (type.startsWith('org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask')) { e.data = lint(p, t); e.kind = 'lint' }
             else if (t instanceof JavaExec && aotKind(t)) { e.data = aot(t); e.kind = 'aot' }
+            else if (t.name in ['compileGroovy', 'compileTestGroovy'] && type.startsWith('org.gradle.api.tasks.compile.GroovyCompile')) { e.data = groovyc(p, t); e.kind = t.name }
             else if (type.startsWith('org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask')) { e.data = lintReport(p, t); e.kind = 'lintReport' }
             else throw new Custom(type.replace('_Decorated', ''))
             if (compiles) e.project = home(p, compiles.name)
@@ -1096,6 +1138,15 @@ class Export {
             }
             else if (compiles) foreign << home(p, compiles.name)
             else throw new Custom("${t.path}: ${e.why}")
+        }
+        // Its classes are then Gradle's to make, and the jar that holds them.
+        if (t.class.name.startsWith('org.gradle.api.tasks.compile.GroovyCompile') && !apart && t.destinationDirectory.get().asFile in groovies) {
+            def dir = t.destinationDirectory.get().asFile, ss = p.sourceSets.find { it.getCompileTaskName('groovy') == t.name }
+            def j = ss.jarTaskName in p.tasks.names ? p.tasks.getByName(ss.jarTaskName) : null
+            byGradle << dir
+            groovies.remove(dir)
+            outputs.remove(dir)
+            if (j instanceof Jar) outputs.remove(j.archiveFile.get().asFile)
         }
         // Without a test there is nothing to run, whatever the framework.
         def tests = t instanceof Test ? tested(p, t) : null
@@ -1196,6 +1247,10 @@ class Export {
             p.sourceSets.each { ss ->
                 def at = ss.name == 'main' ? p.path : p.path + '#' + ss.name
                 ['classes/java/', 'classes/kotlin/', 'resources/'].each { outputs[new File(b, it + ss.name)] = at }
+                def groovy = new File(b, 'classes/groovy/' + ss.name)
+                // bloodle compiles `main` and `test`. A task that turns out to need Gradle takes its folder back.
+                def by = ss.name in ['main', 'test'] && ss.hasProperty('groovy') ? p.tasks.findByName(ss.getCompileTaskName('groovy')) : null
+                if (by && by in graph && by.enabled && !(groovy in byGradle)) { groovies << groovy; outputs[groovy] = at } else groovies.remove(groovy)
                 outputs[new File(b, 'tmp/kapt3/classes/' + ss.name)] = at
                 def j = ss.jarTaskName in p.tasks.names ? p.tasks.getByName(ss.jarTaskName) : null
                 if (!(j instanceof Jar)) return

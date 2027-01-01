@@ -73,7 +73,7 @@ fn has_kapt(p: Plan) -> bool { p.kapt && p.java_main.len() + p.kotlin_main.len()
 
 /// What goes into a module's jar, in order.
 fn output_dirs(p: Plan) -> Vec<str> {
-    let out: Vec<str> = [classes_dir(p, "java", own_set(p)), classes_dir(p, "kotlin", own_set(p))]
+    let out: Vec<str> = [classes_dir(p, "java", own_set(p)), classes_dir(p, "kotlin", own_set(p)), classes_dir(p, "groovy", own_set(p))]
     if p.kapt { out.push(kapt_dir(p, own_set(p))) }
     out.push(resources_dir(p, own_set(p)))
     out
@@ -88,6 +88,7 @@ fn main_dirs(p: Plan) -> Vec<str> {
     let out: Vec<str> = []
     if p.java_main.len() > 0 { out.push(classes_dir(p, "java", own_set(p))) }
     if p.kotlin_main.len() > 0 { out.push(classes_dir(p, "kotlin", own_set(p))) }
+    if p.groovy_main.len() > 0 { out.push(classes_dir(p, "groovy", own_set(p))) }
     if has_kapt(p) { out.push(kapt_dir(p, own_set(p))) }
     out
 }
@@ -96,6 +97,7 @@ fn main_abis(p: Plan) -> Vec<str> {
     let out: Vec<str> = []
     if p.java_main.len() > 0 { out.push(abi_file(p, "java")) }
     if p.kotlin_main.len() > 0 { out.push(abi_file(p, "kotlin")) }
+    if p.groovy_main.len() > 0 { out.push(abi_file(p, "groovy")) }
     if has_kapt(p) { out.push(abi_file(p, "kapt")) }
     out
 }
@@ -638,6 +640,51 @@ fn start_aot(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> St
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: t.writes.clone() })
 }
 
+/// `compileGroovy` with the build's own Groovy, on the classpath Gradle would give it. Gradle does it when anything
+/// is amiss.
+fn start_groovy(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let p = plans[t.module]
+    let for_test = t.job == Job.GroovyTest
+    let set = if for_test { "test".clone() } else { own_set(p) }
+    let sources = if for_test { p.groovy_test.clone() } else { p.groovy_main.clone() }
+    let dest = classes_dir(p, "groovy", set)
+    let file = "${p.build_dir}/bloodle/groovy-$set.state"
+    if sources.len() == 0 {
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)?; std.sys.Fs.remove_tree(dest)? }
+        return .Done(.NoSource)
+    }
+    let all = t.own.sets
+    let classpath = named_values(all, "classpath")
+    let inputs = sources.clone()
+    let marks: Vec<str> = []
+    for e in classpath {
+        if is_settled(e) || !std.sys.Fs.exists(e)? { marks.push(e.clone()); continue }
+        if std.sys.Fs.stat(e)?.kind is .Dir { for f in files_below(e)? { inputs.push(f.clone()) } } else { inputs.push(e.clone()) }
+    }
+    inputs.sort()
+    inputs.dedup()
+    let prep = prepare(p, "groovy-$set", "groovy ${std.text.join(all, "
+")} ${std.text.join(t.own.tool, "
+")}", std.text.join(marks, "
+"), inputs, o)?
+    if prep.fresh { return .Done(.UpToDate) }
+    let r = Request.new("groovy", id)
+    r.add_all("source", sources)
+    for k in ["java", "out", "stubs", "target", "parameters"] { for x in named_values(all, k) { r.add(k, x) } }
+    for k in ["optimize", "disabled", "option", "classpath"] { r.add_all(k, named_values(all, k)) }
+    r.add_all("tool", t.own.tool)
+    let outputs: Vec<str> = [dest.clone()]
+    if !for_test {
+        r.add_all("compiler", p.compiler)
+        r.add("input", dest)
+        r.add("to", abi_file(p, "groovy"))
+        outputs.push(abi_file(p, "groovy"))
+    }
+    if std.sys.Fs.exists(prep.file)? { std.sys.Fs.remove(prep.file)? }
+    out = r.text.clone()
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs })
+}
+
 fn is_kotlin(path: str) -> bool { path.ends_with(".kt") || path.ends_with(".kts") }
 
 /// Everything a ktlint check depends on: its settings, each .editorconfig ktlint could find, and Kotlin files.
@@ -738,7 +785,7 @@ fn runtime_entries(plans: Vec<Plan>, me: u64, for_test: bool, modules: Vec<u64>,
     let p = plans[me]
     let out: Vec<str> = []
     if for_test && p.set == "" {
-        for l in ["java", "kotlin"] { out.push(classes_dir(p, l, "test")) }
+        for l in ["java", "kotlin", "groovy"] { out.push(classes_dir(p, l, "test")) }
         if p.kapt_test { out.push(kapt_dir(p, "test")) }
         out.push("${p.build_dir}/resources/test")
     }
@@ -840,7 +887,7 @@ fn early(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, o: Opt
 /// `now`: the settings Gradle's `doFirst` actions left. What Gradle was told before them decides whether the task is stale.
 fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<TestCall>, lib: str, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let p = plans[t.module]
-    let sources = if p.set == "" { p.kotlin_test.len() + p.java_test.len() } else { p.kotlin_main.len() + p.java_main.len() }
+    let sources = if p.set == "" { p.kotlin_test.len() + p.java_test.len() + p.groovy_test.len() } else { p.kotlin_main.len() + p.java_main.len() }
     let c = call_of(p, t)
     for d in c.roots { if files_below(d)?.len() > 0 { sources += 1 } }
     if sources == 0 { return .Done(.NoSource) }
@@ -861,7 +908,7 @@ fn start_test(mut out: str, plans: Vec<Plan>, id: u64, t: Task, now: Option<Test
     r.add("reports", reports)
     let html = if c.html == "usual" { "${p.build_dir}/reports/tests/${c.name}" } else { c.html.clone() }
     if html != "" { r.add("html", html) }
-    for l in ["java", "kotlin"] { let d = classes_dir(p, l, if p.set == "" { "test" } else { p.set }); if !c.roots.contains(d) && std.sys.Fs.exists(d)? { r.add("root", d) } }
+    for l in ["java", "kotlin", "groovy"] { let d = classes_dir(p, l, if p.set == "" { "test" } else { p.set }); if !c.roots.contains(d) && std.sys.Fs.exists(d)? { r.add("root", d) } }
     for d in c.roots { if std.sys.Fs.exists(d)? { r.add("root", d) } }
     r.add_all("filter", o.filters)
     // Later ones win.
@@ -982,13 +1029,14 @@ fn sources_jar_path(p: Plan) -> str { "${p.build_dir}/libs/${archive_name(p)}-so
 /// Every main source and resource, named from the folder it is in.
 fn make_sources_jar(p: Plan, o: Options) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, zip.Error } {
     let inputs: Vec<str> = []
-    for list in [p.resources.clone(), p.kotlin_main.clone(), p.java_main.clone()] { for f in list { if !inputs.contains(f) { inputs.push(f.clone()) } } }
+    for list in [p.resources.clone(), p.kotlin_main.clone(), p.java_main.clone(), p.groovy_main.clone()] { for f in list { if !inputs.contains(f) { inputs.push(f.clone()) } } }
     let path = sources_jar_path(p)
     let prep = prepare(p, "sources-jar", "sources-jar $path", "", inputs, o)?
     if prep.fresh { return .UpToDate }
     let folders = p.resource_dirs.clone()
     for d in p.kotlin_dirs { folders.push(d.clone()) }
     for d in p.java_dirs { folders.push(d.clone()) }
+    for d in p.groovy_dirs { folders.push(d.clone()) }
     let a = zip.Archive.new()
     let seen: Set<str> = Set.new()
     let _ = seen.insert("META-INF/")
@@ -1739,10 +1787,10 @@ fn take_over(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, i: u64, request:
     if stale != "" && std.sys.Fs.exists(stale)? { if std.sys.Fs.stat(stale)?.kind is .Dir { std.sys.Fs.remove_tree(stale)? } else { std.sys.Fs.remove(stale)? } }
     let w = work.clone()
     w.state.whole = false
-    if t.job == Job.KotlinMain || t.job == Job.JavaMain || t.job == Job.JavaTest || t.job == Job.KaptMain || t.job == Job.KaptTest {
+    if t.job == Job.KotlinMain || t.job == Job.JavaMain || t.job == Job.JavaTest || t.job == Job.KaptMain || t.job == Job.KaptTest || t.job == Job.GroovyMain || t.job == Job.GroovyTest {
         // The compile request holds all a snapshot needs, and lets the worker warm its compiler up or read
         // what Gradle's left for the next Java compile.
-        e.outbox.push("${request.replace("cmd\tkotlinc\n", "cmd\tadopt\n").replace("cmd\tjavac\n", "cmd\tsnapshot\n").replace("cmd\tkapt\n", "cmd\tkaptdone\n")}\n")
+        e.outbox.push("${request.replace("cmd\tkotlinc\n", "cmd\tadopt\n").replace("cmd\tjavac\n", "cmd\tsnapshot\n").replace("cmd\tkapt\n", "cmd\tkaptdone\n").replace("cmd\tgroovy\n", "cmd\tsnapshot\n")}\n")
         w.task = i
         e.waiting.push(move w)
         return
@@ -1896,6 +1944,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .Lint => if o.adopt != 0 { .Hand } else { start_lint(mut request, plans, i, t, o)? },
                 .Detekt => if o.adopt != 0 { .Hand } else { start_detekt(mut request, plans, i, t, o)? },
                 .Aot => start_aot(mut request, plans, i, t, o)?,
+                .GroovyMain | .GroovyTest => start_groovy(mut request, plans, i, t, o)?,
                 .LintReport => {
                     // Gradle skips it when no check ran.
                     let found = false
