@@ -108,7 +108,8 @@ final class Archives {
         try {
             // The last line may be half written.
             String text = Files.readString(list);
-            Files.writeString(dir.resolve("list"), text.substring(0, text.lastIndexOf('\n') + 1));
+            // JaCoCo's agent is in no jar of the classpath, and on JDK 21 naming its classes fails the dump.
+            Files.writeString(dir.resolve("list"), text.substring(0, text.lastIndexOf('\n') + 1).replaceAll("(?m)^org/jacoco/agent/.*\n", ""));
             Process p = new ProcessBuilder(Host.fit(java, List.of(java + "/bin/java", "-Xshare:dump", "-XX:TieredStopAtLevel=1", "-XX:SharedClassListFile=" + dir.resolve("list"),
                 "-XX:SharedArchiveFile=" + dir.resolve("jsa"), "-cp", String.join(File.pathSeparator, jars)), dir))
                 .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();

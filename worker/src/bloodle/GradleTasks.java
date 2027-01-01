@@ -19,7 +19,34 @@ final class GradleTasks {
     private static final Map<String, Object> CONNECTIONS = new ConcurrentHashMap<>();
     private static final String API = "org.gradle.tooling.";
 
+    /** One run at a time for a project: a second would start its own daemon. */
+    private static final Map<String, Object> TURNS = new ConcurrentHashMap<>();
+
+    private static Object turn(Request req) {
+        return TURNS.computeIfAbsent(req.get("dir", ""), k -> new Object());
+    }
+
+    /** Starts the daemon, if it has left, ahead of the tasks that will want it. */
+    static void wake(Request req) {
+        String home = req.get("home", ""), java = req.get("java", "");
+        if (home.isEmpty() || !Files.isDirectory(Path.of(home, "lib")) || !Files.isDirectory(Path.of(java))) return;
+        synchronized (turn(req)) {
+            try {
+                connected(req, Tests.environment(req), home, java, OutputStream.nullOutputStream());
+            } catch (Exception e) {
+                // Only a head start.
+                if (System.getenv("BLOODLE_DEBUG") != null) e.printStackTrace();
+            }
+        }
+    }
+
     static String run(Request req, Consumer<String> log) throws Exception {
+        synchronized (turn(req)) {
+            return alone(req, log);
+        }
+    }
+
+    private static String alone(Request req, Consumer<String> log) throws Exception {
         Map<String, String> env = Tests.environment(req);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Boolean passed = null;
