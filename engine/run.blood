@@ -1343,6 +1343,44 @@ fn read_by(paths: Vec<str>, mut names: str) -> Vec<str> needs { std.sys.Fs } fai
 pub const DAEMON_REST: str = "-Dorg.gradle.daemon.idletimeout=600000"
 /// After a build that only had to be described, there may be no need for it at all.
 pub const DAEMON_LEAVES: str = "-Dorg.gradle.daemon.idletimeout=120000"
+/// A project that needs Gradle as its sources change: starting it again costs more than it holds.
+const DAEMON_KEPT: str = "-Dorg.gradle.daemon.idletimeout=1800000"
+
+/// Says that builds of this model need Gradle. It holds how long, in milliseconds, the daemon can be counted on.
+fn wanted_file(o: Options) -> str { "${o.gradle_home.model}.gradle" }
+
+/// A daemon that has left is started again as the build begins, while bloodle compiles: the tasks that want it wait less.
+/// Gradle's `help` configures the build. With the daemon still there, that is all it costs.
+fn wake(mut e: Engine, o: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let file = wanted_file(o)
+    if o.adopt != 0 || o.gradle_home.model == "" || gradle_busy(e) || !std.sys.Fs.exists(file)? { return }
+    let lasts = std.num.parse_u64(std.sys.Fs.read_text(file) catch { std.Malformed { .. } => "", _ => ? }) ?? 0
+    // A little early, rather than find it gone.
+    if std.sys.Clock.wall().ns - std.sys.Fs.stat(file)?.modified.ns < (lasts * 900_000).to_i64() { return }
+    let g = o.gradle_home
+    let r = Request.new("wake", EARLY_ID)
+    r.add("home", g.home)
+    r.add("java", g.java)
+    r.add("dir", g.dir)
+    r.add_all("arg", o.gradle)
+    r.add("arg", "help")
+    r.add("arg", DAEMON_KEPT)
+    r.add_environment()
+    e.outbox.push("${r.text}\n")
+}
+
+/// Remembers for the next build whether this one needed Gradle.
+fn note_wanted(e: Engine, tasks: Vec<Task>, o: Options) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if o.gradle_home.model == "" { return }
+    let file = wanted_file(o)
+    if o.adopt != 0 {
+        // The daemon that described the build is soon gone. Tasks of the project's own may well run at the next edit.
+        for t in tasks { if t.job == Job.Other && !follows(t) && t.reads.len() > 0 { std.sys.write_text(file, "120000")?; return } }
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+    } else if e.ran_gradle {
+        std.sys.write_text(file, "600000")?
+    } else if e.compiled && std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+}
 
 /// `chained`: started along with tasks it reads from, so its inputs are only known afterwards.
 struct GradleRun { ids: Vec<u64>, preps: Vec<Prep>, chained: Vec<bool>, gates: Vec<Gate> }
@@ -1446,7 +1484,9 @@ fn start_gradle(mut e: Engine, plans: Vec<Plan>, tasks: Vec<Task>, ids: Vec<u64>
         e.gradle.gates.push(Gate { task: i, to, open: false, taken: false })
     }
     if names.len() + wanted.len() == 0 { return }
-    args.push(DAEMON_REST.clone())
+    e.ran_gradle = true
+    let again = std.sys.Fs.exists(wanted_file(o))?
+    args.push(if again { DAEMON_KEPT.clone() } else { DAEMON_REST.clone() })
     if wanted.len() > 0 {
         std.sys.Fs.make_dir_all("${tools.home}/first")?
         for a in ["--no-configuration-cache", "-I", "${tools.lib}/export.gradle", "-Dbloodle.home=${tools.home}", "-Dbloodle.pid=${std.sys.Process.pid()}", "-Dbloodle.first=${std.text.join(wanted, ";")}", "-Dbloodle.jars=${std.text.join(made, path_separator())}"] { args.push(a.clone()) }
@@ -1681,6 +1721,9 @@ struct Engine {
     given: Vec<Given>,
     /// Tasks bloodle could do, but leaves to Gradle this time.
     handed: Vec<bool>,
+    ran_gradle: bool,
+    /// Sources were compiled, by bloodle.
+    compiled: bool,
     report: Report,
 }
 
@@ -1693,6 +1736,8 @@ const EARLY_ID: u64 = 1_000_003
 
 fn settle(mut e: Engine, tasks: Vec<Task>, i: u64, how: Outcome, log: Vec<str>, o: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let id = tasks[i].id.clone()
+    let job = tasks[i].job
+    if how == Outcome.Executed && !e.handed[i] && (job == Job.JavaMain || job == Job.JavaTest || job == Job.KotlinMain || job == Job.KotlinTest) { e.compiled = true }
     // Part of the task it follows, for whoever reads this.
     if follows(tasks[i]) && how != Outcome.Failed { e.done[i] = true; return }
     match how {
@@ -1874,11 +1919,12 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
 }
 
 pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, o: Options) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, zip.Error, tar.Error } {
-    let e = Engine { done: [], started: [], waiting: [], outbox: "", snapshots: [], gradle: GradleRun { ids: [], preps: [], chained: [], gates: [] }, given: [], handed: [], report: Report {} }
+    let e = Engine { done: [], started: [], waiting: [], outbox: "", snapshots: [], gradle: GradleRun { ids: [], preps: [], chained: [], gates: [] }, given: [], handed: [], ran_gradle: false, compiled: false, report: Report {} }
     for _t in tasks { e.done.push(false); e.started.push(false); e.handed.push(false) }
     start_ready(mut e, mut plans, tasks, tools, root, o)?
     // An up-to-date build never needs the JVM.
-    if e.outbox == "" { return std.mem.replace(mut e.report, Report {}) }
+    if e.outbox == "" { note_wanted(e, tasks, o)?; return std.mem.replace(mut e.report, Report {}) }
+    wake(mut e, o)?
     early(mut e, plans, tasks, tools, o)?
     let fd = connect(tools)?
     defer std.sys.Net.close_quiet(move fd)
@@ -1974,5 +2020,6 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             for i in left { let _ = open_gate(mut e, i, false)? }
         }
     }
+    note_wanted(e, tasks, o)?
     std.mem.replace(mut e.report, Report {})
 }

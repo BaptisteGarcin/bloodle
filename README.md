@@ -61,6 +61,7 @@ Physical memory after a full rebuild and five edits, 14 s after the last one. Sa
   if `gradle.properties` gives Gradle or its Kotlin daemon more than 768 MB. A project that runs out goes to Gradle once,
   and gets 2 GB from then on. Projects share a worker, unless a larger one than the one that runs is needed.
 - A build that needs Gradle, to be described or for a task of its own, also has Gradle's daemon until 2 to 10 minutes after.
+  Where edit after edit needs it, until 30 minutes after.
 
 ## Real projects
 
@@ -325,7 +326,8 @@ compiler has to warm up; the worker then stays for 3 hours.
 - Java for an older JDK is compiled by the worker's javac with that JDK's level, not by the older javac. The classes do the same,
   but their bytes can differ.
 - `--stop` stops bloodle's workers, not Gradle's daemons. A Gradle daemon that bloodle had to start leaves after 10 idle
-  minutes instead of 3 hours.
+  minutes instead of 3 hours, or 30 where the last build also needed Gradle. If it has left by then, the next build starts
+  it again as it begins, beside bloodle's own work.
 - Tested on macOS (Apple silicon), Linux (x86-64; ARM with fewer checks) and Windows Server 2025 (x86-64), on GitHub's
   machines at every push. On Windows: Java, Kotlin, Spring Boot, KSP, kapt, ktlint, detekt, JaCoCo, source sets and test
   suites; Java 25 and Android were not tried there, and the timings and memory above were not measured there. A test JVM kept ready may hold a module's folder open for up to 10 minutes on Windows. Blood itself is a pre-alpha language.
