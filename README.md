@@ -54,7 +54,8 @@ Physical memory after a full rebuild and five edits, 14 s after the last one. Sa
 | the same, highest | 1550 MB | 891 MB |
 
 - Idle, bloodle is its worker plus one JVM kept ready for the next tests (77 MB, 185 MB with Spring). That JVM goes after 10
-  idle minutes, the worker after 3 hours, like Gradle's daemon.
+  idle minutes, the worker after 3 hours, like Gradle's daemon. A module whose processors run on another JDK keeps one
+  more, for as long (180 MB with MapStruct), and so does one woven by AspectJ (280 MB).
 - Gradle's figures include its Kotlin daemon: 1030 MB of the 1875. An earlier version of this table had missed it for the
   300 files.
 - The worker's heap stops at 384 MB for a project with less than 500 kB of source, at 768 MB for a larger one, and at 2 GB
@@ -200,6 +201,8 @@ What runs from the description:
 - kapt (Kotlin 2.x, JDK 17 or later) runs in bloodle too, with the project's own Kotlin and processors: stubs, processors, then the
   compiles. The processors run again only if stubs, Java sources, options or what the classpath shows changed, always over the
   whole module; a failure there goes to Gradle. Processor statistics and kapt in a JVM with its own arguments leave the build to Gradle.
+  A module on a JDK other than the worker's has its processors run in a JVM of that JDK, kept for the next build for up to
+  10 idle minutes. Another set of processors, or a new jar of one of them, gets a new JVM.
 - `test`, other `Test` tasks on the same classes, and `bootRun` may have JVM arguments, environment variables, JUnit tags and
   `doFirst` actions. When they only set properties, variables or arguments, bloodle keeps the outcome until the
   build files change, or the files they name (`file(".env").readLines()`). Anything else (writing a file, printing, a value
@@ -214,7 +217,7 @@ What runs from the description:
 - A `Delete` task that names files and folders inside its module's build folder runs in bloodle. One that follows links,
   takes a `fileTree` or a `provider { }`, or has actions of its own stays with Gradle.
 - Tests that are a Java module (`module-info.java` among them) run as one. AspectJ's post-compile weaving, as the Freefair plugin sets it up, is
-  done after each compile; with aspects from another module (`aspect`, `inpath`) the build stays in Gradle.
+  done after each compile, in a JVM kept as the one for kapt is; with aspects from another module (`aspect`, `inpath`) the build stays in Gradle.
 - JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit and its categories.
 - TestNG 6.9 to 7.x runs in bloodle, with groups, listeners and what to do when a set-up fails. Its suite files, threads and own reports stay with Gradle.
 - With the test-retry plugin, or Develocity's, bloodle tries JUnit Jupiter tests that failed again, in a new JVM, and every try is in the reports.
@@ -233,9 +236,10 @@ What runs from the description:
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo. Unless the build sets `includes`,
   `excludes` or a `classDumpDir`, or reports on classes it did not make, bloodle has the agent instrument the build's packages
   only, so that the test JVM can use a class archive: reports are the same, and the `.exec` file holds fewer libraries' classes.
-- ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files. If it
-  finds nothing, the task is done. If it finds anything, the real task runs in Gradle and has the last word. Sonar stays
-  with Gradle.
+- ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files.
+  With version 14 of the plugin, bloodle also reports the faults itself: same messages, same reports, same failure. With
+  another version, SARIF reports or paths that are not ASCII, the real tasks run in Gradle when there are faults. Sonar
+  stays with Gradle.
 - detekt 1.23 (`io.gitlab.arturbosch.detekt`), with or without types, and `jacocoTestCoverageVerification`: the project's own detekt
   and JaCoCo run in bloodle with the task's settings. bloodle reports findings and missed limits itself; detekt's reports
   say the same as Gradle's, with the files in alphabetical order.
@@ -325,8 +329,8 @@ compiler has to warm up; the worker then stays for 3 hours.
 
 - Start scripts are shorter than Gradle's. The HTML test report is one plain page of bloodle's own; the XML files
   hold what tests print, by class.
-- Slower than Gradle: a build in which ktlint finds a fault, as Gradle then runs the task again. About as slow as Gradle:
-  the first edit after a build that ran in Gradle, if the tests have a `doFirst` that acts.
+- Slower than Gradle: a build in which ktlint finds a fault that bloodle leaves to Gradle, as Gradle then runs the task
+  again. About as slow as Gradle: the first edit after a build that ran in Gradle, if the tests have a `doFirst` that acts.
 - After a failed test, modules already running finish. Gradle would skip some of them.
 - Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between
   modules can change it.

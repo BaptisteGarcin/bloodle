@@ -713,8 +713,7 @@ fn prepare_lint(plans: Vec<Plan>, t: Task, o: Options) -> Prep needs { std.sys.F
     prepare(plans[t.module], "lint-${digest(t.id)}", "lint ${t.id} ${std.text.join(o.gradle, " ")} ${std.text.join(t.own.sets, "\n")} ${std.text.join(t.own.tool, " ")}$missing", "", inputs, o)?
 }
 
-/// Looks at edited files only, and only when everything else is as the last clean check left it.
-/// The task's outputs stay as they are: they name faults, of which there are none.
+/// Looks at edited files and those with faults, and only when everything else is as the last check left it.
 fn start_lint(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let prep = prepare_lint(plans, t, o)?
     if prep.fresh { return .Done(.UpToDate) }
@@ -732,6 +731,18 @@ fn start_lint(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> S
     r.add_all("set", t.own.sets)
     r.add_all("found", t.own.files)
     r.add_all("source", diff.changed)
+    out = r.text.clone()
+    .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: t.writes.clone() })
+}
+
+/// The reports and messages of a ktlint check, from what it found.
+fn start_lint_report(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options) -> Start needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let prep = prepare_other(plans, t, o)?
+    if prep.fresh && !o.again.contains(t.id) && t.writes.len() > 0 { return .Done(.UpToDate) }
+    let r = Request.new("ktlintreport", id)
+    r.add_all("tool", t.own.tool)
+    r.add_all("set", t.own.sets)
+    r.add_all("found", t.own.files)
     out = r.text.clone()
     .Sent(Pending { task: 0, state: prep.state, state_file: prep.file, outputs: t.writes.clone() })
 }
@@ -1984,7 +1995,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                     // Gradle skips it when no check ran.
                     let found = false
                     for f in t.own.files { if std.sys.Fs.exists(f)? { found = true } }
-                    if found { .Hand } else { .Done(.NoSource) }
+                    if !found { .Done(.NoSource) } else if o.adopt != 0 || t.own.sets.len() == 0 { .Hand } else { start_lint_report(mut request, plans, i, t, o)? }
                 },
                 .Test => {
                     let now: Option<TestCall> = .None

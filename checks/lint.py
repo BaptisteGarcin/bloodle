@@ -1,4 +1,4 @@
-# detekt, JaCoCo's limits and what tests print, against Gradle. Usage: python3 checks/lint.py WORKDIR, after checks/spring.py WORKDIR java3
+# detekt, ktlint's faults, JaCoCo's limits and what tests print, against Gradle. Usage: python3 checks/lint.py WORKDIR, after checks/spring.py WORKDIR java3
 import glob,os,re,shutil,subprocess,sys,time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -136,4 +136,51 @@ def coverage():
     step('an edit in the unnamed package',lambda:put('src/main/java/Bare.java','3 : 4','6 - 3 : 4'))
     step("a report on a library's classes",lambda:put('build.gradle','classes/java/main\'))',"classes/java/main')); classDirectories.from(zipTree(configurations.testRuntimeClasspath.filter { it.name.startsWith('opentest4j') }.singleFile))"))
     step('and an edit with it',lambda:put('lib/src/main/java/l/Lib.java','5 - 4 : 2','1 : 2'))
-if __name__=='__main__': main(); coverage(); sys.exit(0 if OK else 1)
+# ktlint: a check with faults has its reports, its messages and its failure, then again once they are corrected.
+def kt(name,body): return f'package a\n\nclass {name} {{\n    {body}\n}}\n'
+K={'settings.gradle.kts':'rootProject.name = "k"\n','.editorconfig':'root = true\n\n[*.kt]\nktlint_code_style = intellij_idea\n',
+'build.gradle.kts':'''import org.jlleitschuh.gradle.ktlint.reporter.ReporterType
+plugins { kotlin("jvm") version "2.0.21"; id("org.jlleitschuh.gradle.ktlint") version "14.2.0" }
+repositories { mavenCentral() }
+ktlint { reporters { reporter(ReporterType.PLAIN); reporter(ReporterType.CHECKSTYLE); reporter(ReporterType.JSON); reporter(ReporterType.HTML) } }
+''',
+'src/main/kotlin/a/A.kt':kt('A','fun one(): Int = 1'),'src/main/kotlin/a/B.kt':kt('B','fun two(): Int = 2'),'src/test/kotlin/a/ATest.kt':'package a\n\nclass ATest\n'}
+def ktlint():
+    d={w:f'{S}/lint-kt-{w}' for w in 'gb'}; E=dict(os.environ,BLOODLE_HOME=S+'/home')
+    for x in d.values(): X.put(x,K); shutil.copytree(S+'/sp-java3-w',x,dirs_exist_ok=True)
+    def put(p,t):
+        for x in d.values():
+            if t is None: os.remove(f'{x}/{p}')
+            else: os.makedirs(os.path.dirname(f'{x}/{p}'),exist_ok=True); open(f'{x}/{p}','w').write(t)
+    def reports(x): return {os.path.relpath(f,x):host.without(open(f).read(),x) for f in glob.glob(x+'/build/reports/ktlint/**/*',recursive=True) if os.path.isfile(f)}
+    def said(r,x): return sorted(set(m.strip() for m in re.findall(r'^(?:e: |\s*> )?(\S*src\S+:\d+:\d+ .*|KtLint found .*|\s*- \S+)$',host.without(r.stdout+r.stderr,x),re.M)))
+    def marked(): return max([os.stat(f).st_mtime_ns for f in glob.glob(d['b']+'/.gradle/**/*',recursive=True)]+[0])
+    # Not the scripts: what a machine adds to them is not ktlint clean.
+    TASKS=['ktlintMainSourceSetCheck','ktlintTestSourceSetCheck']
+    def step(label,change=None,code=0,alone=True):
+        global OK
+        if change: change()
+        time.sleep(1.1); before=marked()
+        got={w:subprocess.run([host.gradlew(d[w]),'--console=plain',*TASKS] if w=='g' else [X.B,*TASKS],cwd=d[w],env=E,capture_output=True,text=True,timeout=300) for w in d}
+        bad=[f'{w}: exit {r.returncode}: {(r.stdout+r.stderr)[-900:]}' for w,r in got.items() if r.returncode!=code]
+        if alone and marked()>before: bad.append('Gradle ran: '+got['b'].stderr[:300])
+        a,b=(said(got[w],d[w]) for w in 'gb')
+        if a!=b: bad.append(f'messages: {a} / {b}')
+        p,q=(reports(d[w]) for w in 'gb'); bad+=[f'{k}: {p.get(k,"")[-300:]} / {q.get(k,"")[-300:]}' for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]
+        OK=OK and not bad; print('DIFF' if bad else 'OK  ',f'ktlint: {label}',*bad,flush=True)
+    A,B,T='src/main/kotlin/a/A.kt','src/main/kotlin/a/B.kt','src/test/kotlin/a/ATest.kt'
+    step('first build',alone=False); step('one line',lambda:put(A,kt('A','fun one(): Int = 10')))
+    step('a fault',lambda:put(A,kt('A','fun one( ): Int = 1')),code=1); step('nothing after it',code=1)
+    step('several faults',lambda:put(A,kt('A','fun one( ) : Int=1')),code=1)
+    step('in two files',lambda:put(B,kt('B','fun Two(): Int=2')),code=1)
+    step('one corrected',lambda:put(A,kt('A','fun one(): Int = 1')),code=1)
+    step('all corrected',lambda:put(B,kt('B','fun two(): Int = 2')))
+    step('in the tests',lambda:put(T,'package a\n\nclass ATest{ }\n'),code=1); step('corrected',lambda:put(T,'package a\n\nclass ATest\n'))
+    step('a new file with a fault',lambda:put('src/main/kotlin/a/C.kt','package a\n\nclass C{ }\n'),code=1)
+    step('gone, with an edit',lambda:(put('src/main/kotlin/a/C.kt',None),put(A,kt('A','fun one(): Int = 12'))))
+    base='<?xml version="1.0" encoding="utf-8"?>\n<baseline version="1.0">\n    <file name="src/main/kotlin/a/B.kt">\n        <error line="3" column="1" source="standard:filename" />\n        <error line="4" column="9" source="standard:function-naming" />\n    </file>\n</baseline>\n'
+    step('other settings',lambda:(put('base.xml',base),put('build.gradle.kts',K['build.gradle.kts'].replace('ktlint { ','ktlint { verbose.set(true); relative.set(true); ignoreFailures.set(true); baseline.set(file("base.xml")); '))),alone=False)
+    step('a fault let through',lambda:put(A,kt('A','fun one( ): Int = 12')))
+    step('one the baseline has',lambda:put(B,kt('B','fun Two(): Int = 2')))
+    step('both corrected',lambda:(put(A,kt('A','fun one(): Int = 12')),put(B,kt('B','fun two(): Int = 2'))))
+if __name__=='__main__': main(); coverage(); ktlint(); sys.exit(0 if OK else 1)
