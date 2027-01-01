@@ -19,7 +19,7 @@ class Export {
     /** Kotlin's, which look at how a build is set up and have nothing to do when they run. */
     static final Set<String> IDLE = ['checkKotlinGradlePluginConfigurationErrors', 'kmpPartiallyResolvedDependenciesChecker'] as Set
     /** bloodle may do these, or leave them to Gradle after all. */
-    static final Set<String> APART = ['coverage', 'lint', 'lintReport', 'detekt'] as Set
+    static final Set<String> APART = ['coverage', 'lint', 'lintReport', 'detekt', 'aot'] as Set
     Map<File, String> outputs = [:]   // class folders and jars of this build, to their module's path
     /** Projects whose `test` classes something besides their own tests needs. They then are a module like any other set. */
     Set<String> shared = [] as Set
@@ -835,6 +835,48 @@ class Export {
         [call: call, plugins: t.jacocoClasspath.files.collect { it.path }, outputs: exec, dirs: dirs.unique()]
     }
 
+    /** `processAot` or `processTestAot`, as Spring Boot's plugin makes them: a class of the build's own is another task. */
+    static String aotKind(Task t) {
+        def name = t.class.name - '_Decorated'
+        ['ProcessAot', 'ProcessTestAot'].find { name == 'org.springframework.boot.gradle.tasks.aot.' + it }
+    }
+
+    /** Spring's AOT processing is one Java program: which JVM it gets, what it is told, and the folders it fills. */
+    Map aot(Task t) {
+        always(t)
+        def test = aotKind(t) == 'ProcessTestAot', main = 'org.springframework.boot' + (test ? '.test.context.SpringBootTestAotProcessor' : '.SpringApplicationAotProcessor')
+        need(t.mainClass.orNull == main && !(t.hasProperty('mainModule') && t.mainModule.present), 'another program')
+        need(!t.debug && !t.ignoreExitValue && t.bootstrapClasspath.empty && t.standardOutput == null && t.errorOutput == null && (t.standardInput == null || t.standardInput.available() == 0), 'how it is run')
+        def set = jvm(t)
+        def all = t.allJvmArgs.collect { it.toString() }
+        // Those of providers are not always among them.
+        set.args = all + set.args.findAll { !(it in all) && !(it ==~ /-Xm[sx].*/) }
+        if (set.ea && !('-ea' in set.args)) set.args << '-ea'
+        need(!set.args.any { it.startsWith('-javaagent') || it.startsWith('-agent') || it.startsWith('-Xrun') || it.startsWith('@') }, 'an agent or an argument file')
+        def outputs = [t.sourcesOutput, t.resourcesOutput, t.classesOutput].collect { it.get().asFile.path }
+        need(t.outputs.files.files.collect { it.path } as Set == outputs as Set, 'outputs of its own')
+        def said = outputs + [t.groupId.get(), t.artifactId.get()] + (t.args ?: []) + t.argumentProviders.collectMany { it.asArguments() as List }
+        def call = ['java=' + set.jdk, 'cwd=' + t.workingDir.path, 'main=' + main]
+        call += set.args.collect { 'jvm=' + it } + set.env.collect { 'env=' + it } + said.collect { 'arg=' + it.toString() } + outputs.collect { 'out=' + it }
+        // In Gradle's order, with what isn't there: Java passes over it.
+        call += t.classpath.files.collect { 'cp=' + it.path }
+        if (test) {
+            need(t.classpathRoots != null, 'test classes')
+            call += t.classpathRoots.files.collect { 'root=' + it.path }
+        }
+        need(!call.any { it.contains('\n') || it.contains('\r') }, 'line breaks in options')
+        [call: call]
+    }
+
+    /** The application's class comes from the result of `resolveMainClassName`, so only right before the task runs. */
+    void application(Task t, Map e) {
+        def file = t.project.tasks.findByName('resolveMainClassName')?.outputs?.files?.singleFile
+        def name = t.applicationMainClass.get()
+        // One of its own stays with Gradle: bloodle only knows to look where the usual one is written.
+        need(file != null && file.isFile() && file.text.trim() == name, 'a main class of its own')
+        e.data.call += ['app=' + name, 'resolved=' + file.path]
+    }
+
     /** ktlint's plugin keeps its settings internal to Kotlin, which adds the module to their names. */
     static Object kept(Task t, String name) { t."get$name\$ktlint_gradle"() }
 
@@ -1008,6 +1050,7 @@ class Export {
             else if (t instanceof org.gradle.testing.jacoco.tasks.JacocoCoverageVerification) { e.data = coverage(t); e.kind = 'coverage' }
             else if (type.startsWith('io.gitlab.arturbosch.detekt.Detekt_')) { e.data = detekt(p, t); e.kind = 'detekt' }
             else if (type.startsWith('org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask')) { e.data = lint(p, t); e.kind = 'lint' }
+            else if (t instanceof JavaExec && aotKind(t)) { e.data = aot(t); e.kind = 'aot' }
             else if (type.startsWith('org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask')) { e.data = [outputs: [kept(t, 'DiscoveredErrors').get().asFile.path]]; e.kind = 'lintReport' }
             else throw new Custom(type.replace('_Decorated', ''))
             if (compiles) e.project = home(p, compiles.name)
@@ -1041,6 +1084,8 @@ class Export {
             e.outputs = []
             e.later = x.class.name.endsWith('ProducerNotCompletedException') || x.cause?.class?.name?.endsWith('ProducerNotCompletedException')
         }
+        // Without its class bloodle can't start it, so this is completed like the above.
+        if (e.kind == 'aot' && aotKind(t) == 'ProcessAot') e.later = true
         e
     }
 
@@ -1241,7 +1286,7 @@ class Export {
         }
         // Those Gradle has to run anyway, and would find up to date.
         def again = [graph, tasks].transpose().findAll { t, e -> e.kind == 'other' && (e.outputs || e.later) && settles(t) }.collect { it[1].id } as Set
-        [graph, tasks].transpose().each { t, e -> if (e.kind == 'other' && e.later) later[t] = e }
+        [graph, tasks].transpose().each { t, e -> if (e.kind in ['other', 'aot'] && e.later) later[t] = e }
         tasks.each { if (it.keeps) it.keeps = it.keeps.findAll { k -> k in again } }
         // Actions after a test run are a task of their own, which whatever follows the tests waits for.
         tasks.findAll { it.last }.each { e ->
@@ -1304,7 +1349,7 @@ static void results(File target, Map out) {
     if (!target.exists()) return
     def old = new groovy.json.JsonSlurper().parse(target), now = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(File.separator == '/' ? out : Export.plain(out)))
     // What a task reads may be completed once the tasks before it have run.
-    def bare = { m -> m.tasks.each { if (it.later) { it.remove('inputs'); it.remove('outputs') } }; [m.reason, m.modules, m.tasks, m.env] }
+    def bare = { m -> m.tasks.each { if (it.later) { it.remove('inputs'); it.remove('outputs'); if (it.kind == 'aot') it.data.call = it.data.call.findAll { c -> !(c ==~ /(app|resolved)=.*/) } } }; [m.reason, m.modules, m.tasks, m.env] }
     def known = old.files.findAll { it.result }*.path as Set
     if (told.exists()) told.readLines().each { l -> def (hash, path) = l.split(' ', 2); if (out.files.any { Export.slashes(it.path) == path && it.hash == hash }) known << path }
     if (known && !out.reason && bare(old) == bare(now)) out.files.each { if (Export.slashes(it.path) in known) it.result = true }
@@ -1413,6 +1458,8 @@ if (gradle.parent == null && System.getProperty('bloodle.first')) {
             if (e == null) return
             synchronized (export) {
                 try { export.reads(t, e); save(target, out) } catch (Throwable x) { e.outputs = [] }
+                // Left without it, bloodle hands the task to Gradle.
+                if (e.kind == 'aot' && Export.aotKind(t) == 'ProcessAot') try { export.application(t, e); save(target, out) } catch (Throwable x) { e.why = x.message ?: x.toString() }
             }
         }
     }

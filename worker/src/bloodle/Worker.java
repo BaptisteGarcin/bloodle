@@ -201,6 +201,7 @@ public final class Worker {
             case "kaptdone" -> { Kapt.done(req); yield snapshot(req, log); }
             case "coverage" -> Coverage.run(req, log);
             case "detekt" -> Detekt.run(req, log);
+            case "aot" -> Aot.run(req, log);
             case "ktlint" -> Ktlint.run(req, log);
             case "adopt" -> { warm(req); yield snapshot(req, log); }
             case "gradle" -> { try { yield GradleTasks.run(req, log); } finally { ENDED.add(req.get("run", "")); } }

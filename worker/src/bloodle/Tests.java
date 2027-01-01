@@ -35,7 +35,7 @@ final class Tests {
 
     private static final Map<String, Spare> SPARES = new LinkedHashMap<>();
     private static final Map<String, Plan> WANTED = new LinkedHashMap<>();
-    private static Path home;
+    static Path home;
 
     /** Test JVMs whose results are in and which are still closing down, with the build they belong to. */
     private static final Map<Process, String> CLOSING = new java.util.concurrent.ConcurrentHashMap<>();
@@ -1069,7 +1069,7 @@ final class Tests {
     }
 
     /** Where the class archive for a test JVM is, or null if it is better without one. */
-    private static Path archivable(Request req, List<String> command, Map<String, String> env, List<String> jars) throws IOException {
+    static Path archivable(Request req, List<String> command, Map<String, String> env, List<String> jars) throws IOException {
         if (jars.isEmpty() || Host.level(req.get("java")) < 17 || env.containsKey("JAVA_TOOL_OPTIONS") || env.containsKey("JDK_JAVA_OPTIONS")) return null;
         for (String a : command) {
             // JaCoCo's, once `narrowed` has told it to leave the libraries alone.
@@ -1145,7 +1145,7 @@ final class Tests {
     }
 
     /** Whether a folder has a file a jar also has, or a class in a package of a jar: then their order matters. */
-    private static boolean hidden(Path names, List<String> folders) throws IOException {
+    static boolean hidden(Path names, List<String> folders) throws IOException {
         return !Files.exists(names) || hidden(new HashSet<>(Files.readAllLines(names)), folders);
     }
 

@@ -112,8 +112,7 @@ With nothing changed, `classes` takes 0.8 to 3.1 s in Gradle and 0.02 s or less 
 - Times of the first build are not given: the second tool to build finds the downloads of the first.
 - The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's,
   as bloodle then compiles Kotlin modules, and Java modules with annotation processors, in full.
-- spring-petclinic's SBOM, checked resources and ahead-of-time contexts are made by its own Gradle tasks, and only when what they
-  declare changed.
+- spring-petclinic's SBOM and checked resources are made by its own Gradle tasks, and only when what they declare changed.
 - Nearly all of resilience4j-core's time is the tests themselves, most of it one class. With `--affected`, the same edit took 1.3 s
   on the Mac.
 - With kc, which compiles the tests too, all 54 pass. 15 classes are named or shaped otherwise than Kotlin does.
@@ -222,6 +221,9 @@ What runs from the description:
 - Other source sets (`integrationTest`, made by hand or by a JVM test suite, and `testFixtures`) and their tests run in bloodle
   like `main` and `test`, with kapt and KSP 2 if they use them. One with unusual compiler options stays with Gradle.
 - Groovy: Gradle compiles it, and bloodle runs the tests, Spock's included. A Kotlin or Java module may build on it.
+- Spring's ahead-of-time processing (`processAot`, `processTestAot`) runs in bloodle: the same program on the same classpath,
+  with a class archive of the libraries once a first run has recorded them. A task with an action, a main class, outputs
+  or a setting of its own, or with a Java agent, runs in Gradle, as does one that fails.
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo. Unless the build sets `includes`,
   `excludes` or a `classDumpDir`, or reports on classes it did not make, bloodle has the agent instrument the build's packages
   only, so that the test JVM can use a class archive: reports are the same, and the `.exec` file holds fewer libraries' classes.
