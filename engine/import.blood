@@ -73,6 +73,8 @@ struct ModelTask {
     steady: bool = false,
     retries: bool = false,
     read: Vec<str> = [],
+    /// What it depends on and what finalizes it, apart from mere order: for a shorter list of tasks.
+    needs: Vec<str> = [], finals: Vec<str> = [],
 }
 
 /// All that a build left to Gradle read and wrote.
@@ -94,19 +96,104 @@ struct Model {
     tasks: Vec<ModelTask> = [],
     files: Vec<ModelFile> = [],
     env: Vec<ModelEnv> = [],
+    /// Every task of the project, run or not.
+    all: Vec<str> = [],
+    /// Whether nothing in the build looks at which tasks were asked for.
+    derivable: bool = false,
 }
 
 /// Dynamic versions and snapshot plugins: Gradle looks again after a day too.
 const MODEL_LIFE: i64 = 86_400_000_000_000
 
 /// One file for each way of calling one project, by one version of the exporter.
+/// Its name says first all of the call but the tasks, then the tasks.
 fn model_path(home: str, lib: str, root: str, start: str, c: Cli) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     // Another JAVA_HOME is another Gradle JVM, which may compile and test with other JDKs. Version managers move a link.
     let java = path_variable("JAVA_HOME") ?? ""
-    let key = "${hash_files(["$lib/export.gradle", "$lib/apart.gradle"])?}\n$java\n${hash_files(["$java/release"])?}\n$start\n${c.offline}\n${std.text.join(c.tasks, " ")}\n${std.text.join(c.skip, " ")}"
+    let key = "${hash_files(["$lib/export.gradle", "$lib/apart.gradle"])?}\n$java\n${hash_files(["$java/release"])?}\n$start\n${c.offline}\n${std.text.join(c.skip, " ")}"
     for p in c.props { key.push("\n${p.0}=${p.1}") }
     for p in c.defines { key.push("\n-D${p.0}=${p.1}") }
-    "$home/models/${digest(root)}/${digest(key)}.json"
+    "$home/models/${digest(root)}/${digest(key)}-${digest(std.text.join(c.tasks, " "))}.json"
+}
+
+/// The part of a description that a shorter list of tasks runs, if the description has all of it.
+fn narrowed(m: Model, asked: Vec<str>) -> Option<Model> {
+    if m.reason != "" || m.unfinished || !m.derivable || asked.len() == 0 { return .None }
+    let todo: Vec<str> = []
+    for n in asked {
+        let parts = n.split(":")
+        // What `clean` deletes depends on where it stands among the others.
+        if parts[parts.len() - 1].starts_with("clean") { return .None }
+        let any = false
+        // A name without a path means that task of every project that has one. Short names are left to Gradle.
+        for x in m.all {
+            if if n.contains(":") { x == n || x == ":$n" } else { x.ends_with(":$n") } { todo.push(x.clone()); any = true }
+        }
+        if !any { return .None }
+    }
+    let wanted: Set<str> = Set.new()
+    let at: Map<str, u64> = Map.new()
+    for i in 0..m.tasks.len() { let _ = at.insert(m.tasks[i].id.clone(), i) }
+    while todo.len() > 0 {
+        let id = todo.pop() ?? ""
+        if !at.contains_str(id) { return .None }
+        let i = at.get(id) ?? 0
+        if !wanted.insert(id.clone()) { continue }
+        for x in m.tasks[i].needs { todo.push(x.clone()) }
+        for x in m.tasks[i].finals { todo.push(x.clone()) }
+    }
+    let less = m.clone()
+    less.tasks = []
+    for t in m.tasks {
+        if !wanted.contains(t.id) { continue }
+        let mine = t.clone()
+        mine.after = kept_of(t.after, wanted)
+        mine.closes = kept_of(t.closes, wanted)
+        mine.keeps = kept_of(t.keeps, wanted)
+        less.tasks.push(move mine)
+    }
+    // A module's tests are a set of their own only as long as others read them: asked without those, Gradle says otherwise.
+    let read: Set<str> = Set.new()
+    let own: Set<str> = Set.new()
+    let plain = true
+    for t in less.tasks {
+        if t.kind == "other" { plain = false }
+        let _ = own.insert(t.project.clone())
+        for x in t.data.modules { if x != t.project { let _ = read.insert(x.clone()) } }
+        for x in t.data.friends { if x != t.project { let _ = read.insert(x.clone()) } }
+    }
+    less.modules = []
+    for x in m.modules {
+        if x.set != "test" || read.contains(x.path) { less.modules.push(x.clone()); continue }
+        // Gradle would then also have listed the folders its own tasks search.
+        if own.contains(x.path) || !plain { return .None }
+    }
+    .Some(less)
+}
+
+fn kept_of(ids: Vec<str>, wanted: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in ids { if wanted.contains(x) { out.push(x.clone()) } }
+    out
+}
+
+/// Reads the tasks off the description of a longer list, asked for in the same way otherwise and still true.
+/// With it comes the file it is in, which stands for this build too.
+fn derived(path: str, asked: Vec<str>) -> Option<(str, Model)> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) ?? "/"
+    if !std.sys.Fs.exists(dir)? { return .None }
+    let name = path[dir.len() + 1..path.len()].clone()
+    let parts = name.split("-")
+    let call = "${parts[0]}-"
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.starts_with(call) || !e.name.ends_with(".json") || e.name == name { continue }
+        let other = "$dir/${e.name}"
+        let .Some(m) = read_model(other)? else { continue }
+        // This list of tasks may have failed apart since then.
+        if std.sys.Fs.exists("$path.whole")? && std.sys.Fs.stat("$path.whole")?.modified.ns > std.sys.Fs.stat(other)?.modified.ns { continue }
+        if narrowed(m, asked) is .Some(less) { return .Some((other, less.clone())) }
+    }
+    .None
 }
 
 /// Whether anything at or below `paths` was touched since then, leaving out what builds write.
@@ -343,4 +430,35 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         list_sources(mut p)?
     }
     (plans, tasks)
+}
+
+fn task_of(id: str, needs_ids: Vec<str>, finals: Vec<str>) -> ModelTask {
+    ModelTask { id: id.clone(), project: ":", kind: "other", data: ModelData {}, needs: needs_ids.clone(), finals: finals.clone(), after: ["a:clean", ":a:classes"] }
+}
+
+fn listed(m: Option<Model>) -> str {
+    let .Some(x) = m else { return "none" }
+    let out: Vec<str> = []
+    for t in x.tasks { out.push("${t.id}<${std.text.join(t.after, ",")}") }
+    std.text.join(out, " ")
+}
+
+test "a description that hangs on the other tasks is not narrowed" {
+    let shared = Model { derivable: true, all: [":classes"], tasks: [task_of(":classes", [], [])], modules: [ModelModule { path: ":#test", dir: "", name: "", build: "", set: "test" }] }
+    // The folders Gradle's own tasks search are listed another way without that set.
+    assert listed(narrowed(shared, ["classes"])) == "none"
+}
+
+test "a shorter list of tasks is read off a longer one" {
+    let m = Model { derivable: true, all: [":a:classes", ":a:test", ":b:test", ":a:report"], tasks: [task_of(":a:classes", [], []), task_of(":a:test", [":a:classes"], [":a:report"]), task_of(":a:report", [], [])] }
+    assert listed(narrowed(m, ["classes"])) == ":a:classes<:a:classes"
+    assert listed(narrowed(m, [":a:test"])) == ":a:classes<:a:classes :a:test<:a:classes :a:report<:a:classes"
+    // Another module has a `test` that the description knows nothing of.
+    assert listed(narrowed(m, ["test"])) == "none"
+    assert listed(narrowed(m, ["cla"])) == "none"
+    assert listed(narrowed(m, ["clean", "classes"])) == "none"
+    assert listed(narrowed(m, [])) == "none"
+    let asks = m.clone()
+    asks.derivable = false
+    assert listed(narrowed(asks, ["classes"])) == "none"
 }

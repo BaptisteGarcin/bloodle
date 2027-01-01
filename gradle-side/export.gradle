@@ -1159,6 +1159,38 @@ class Export {
         out
     }
 
+    /**
+     * Whether what this description says of a task also holds when Gradle is asked for fewer of them: nothing in the
+     * build looks at which were asked for. bloodle then reads a shorter list off it.
+     */
+    static boolean derivable(Gradle gradle, List<Map> files) {
+        try {
+            // Modules left unconfigured keep their tasks to themselves.
+            if (gradle.startParameter.configureOnDemand) return false
+            if (gradle.rootProject.allprojects.any { it.plugins.hasPlugin('org.jetbrains.kotlin.multiplatform') }) return false
+            def asked = ~/\b(taskNames|getTaskNames|taskRequests|getTaskRequests|hasTask|whenReady|taskGraph|getTaskGraph|startParameter|getStartParameter)\b/
+            // Leaving some tasks out of every build says nothing of which were asked for.
+            def leaving = ~/startParameter\.excludedTaskNames(?=\s*(\+=|<<|\.add))/
+            if (files.any { it.hash && it.path ==~ /.*\.(gradle|kts|groovy|kt|java)/ && leaving.matcher(new File(it.path).text).replaceAll('') =~ asked }) return false
+            def plugins = gradle.rootProject.allprojects.collectMany { it.plugins as List } + (gradle.plugins as List) + (gradle.settings.plugins as List)
+            def words = ['taskNames', 'getTaskNames', 'taskRequests', 'getTaskRequests', 'hasTask', 'whenReady']
+            plugins*.getClass().unique().findAll { c -> !['org.gradle.', 'org.jetbrains.kotlin.', 'com.google.devtools.ksp.'].any { c.name.startsWith(it) } }
+                .collect { new File(it.protectionDomain.codeSource.location.toURI()) }.unique()
+                .findAll { !it.path.startsWith(gradle.gradleHomeDir.path + File.separator) }.every { !mentions(it, words) }
+        } catch (Throwable x) { false }
+    }
+
+    /** Whether any class there names one of these. */
+    static boolean mentions(File code, List<String> words) {
+        def found = { InputStream s -> def text = new String(s.bytes, 'ISO-8859-1'); words.any { text.contains(it) } }
+        if (code.directory) {
+            def any = false
+            code.eachFileRecurse { if (!any && it.name.endsWith('.class')) any = it.withInputStream(found) }
+            return any
+        }
+        new java.util.zip.ZipFile(code).withCloseable { jar -> jar.entries().any { it.name.endsWith('.class') && jar.getInputStream(it).withCloseable(found) } }
+    }
+
     void owners(Gradle gradle) {
         def all = gradle.rootProject.allprojects
         all.each { p ->
@@ -1267,6 +1299,9 @@ class Export {
         def tasks = [graph, told].transpose().collect { t, e ->
             def after = (gradle.taskGraph.getDependencies(t) + ordered(t, t.mustRunAfter, inside) + ordered(t, t.shouldRunAfter, inside) + (closes[t] ?: [])).findAll { it in inside && it != t }
             e.after = after.collect { it.path }.unique()
+            // For another list of tasks: what each one needs, apart from the order among those that run anyway.
+            e.needs = gradle.taskGraph.getDependencies(t).findAll { it in inside && it != t }.collect { it.path }
+            e.finals = t.finalizedBy.getDependencies(t).findAll { it in inside && it != t }.collect { it.path }
             // These run even if what they follow failed.
             e.closes = ((closes[t] ?: []) - gradle.taskGraph.getDependencies(t)).collect { it.path }.unique()
             // What it may read that other tasks have yet to write.
@@ -1297,7 +1332,8 @@ class Export {
                 if (e.id in o.after) o.after << id
                 if (e.id in o.closes) o.closes << id
             }
-            tasks.add(tasks.indexOf(e) + 1, [id: id, project: e.project, kind: 'other', why: 'doLast', data: [dirs: [results]], inputs: [results], outputs: ([results] + e.data.outputs + t.outputs.files.files.findAll { !(it in [t.binaryResultsDirectory.get().asFile, t.reports.html.outputLocation.get().asFile]) }.collect { it.path }).unique(), after: [e.id], closes: listeners(t, 'testListener') != null ? [e.id] : []])
+            e.finals << id
+            tasks.add(tasks.indexOf(e) + 1, [id: id, project: e.project, kind: 'other', why: 'doLast', data: [dirs: [results]], inputs: [results], outputs: ([results] + e.data.outputs + t.outputs.files.files.findAll { !(it in [t.binaryResultsDirectory.get().asFile, t.reports.html.outputLocation.get().asFile]) }.collect { it.path }).unique(), after: [e.id], needs: [e.id], finals: [], closes: listeners(t, 'testListener') != null ? [e.id] : []])
         }
         def modules = all.collectMany { p ->
             def boot = p.plugins.findPlugin('org.springframework.boot'), kotlin = p.plugins.findPlugin('org.jetbrains.kotlin.jvm') ?: p.plugins.findPlugin('org.jetbrains.kotlin.multiplatform')
@@ -1336,7 +1372,9 @@ class Export {
         def codes = [blocks(text), blocks(text, 'doLast')]
         def named = null in codes || !codes.any() ? text : codes.flatten().join('\n')
         if (tasks.any { it.first || it.last }) files.each { if (named.contains(new File(it.path).name)) it.first = true }
-        [reason: '', home: gradle.gradleHomeDir?.path ?: '', java: System.getProperty('java.home'), modules: modules, tasks: tasks, files: files, env: surroundings(text)]
+        def names = all.collectMany { p -> p.tasks.names.collect { (p.path == ':' ? '' : p.path) + ':' + it } }
+        [reason: '', home: gradle.gradleHomeDir?.path ?: '', java: System.getProperty('java.home'), modules: modules, tasks: tasks, files: files, env: surroundings(text),
+         all: names, derivable: derivable(gradle, files)]
     }
 }
 
