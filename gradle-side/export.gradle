@@ -844,7 +844,7 @@ class Export {
         need(kept(t, 'KtLintVersion').get() ==~ /1\.\d+\.\d+/, 'ktlint version')
         def load = p.tasks.findByName('loadKtlintReporters')
         need(load != null && !kept(load, 'CustomReporters').get(), 'reporters of its own')
-        def seen = t.source.files, deep = [], flat = []
+        def seen = t.source.files, deep = [], flat = [], any = [] as Set, narrow = []
         def build = p.layout.buildDirectory.get().asFile.path + File.separator
         parts(t.source, { f -> need(!f.exists(), 'sources one by one') }, { root, patterns ->
             def takes = { String at ->
@@ -857,10 +857,33 @@ class Export {
             // Generated code that a filter keeps out.
             if (!top && !inner && root.path.startsWith(build) && patterns.includes.every { it.startsWith('**/*') }) return
             if (top && !inner && patterns.includes && patterns.includes.every { !it.contains('/') }) flat << root.path else deep << root.path
+            // Whether every Kotlin file there will ever be is the task's: then a fault in a new one counts.
+            if (patterns.includes && patterns.includes.every { it in ['**/*.kt', '**/*.kts', '*.kts'] } && !patterns.excludes && !patterns.@includeSpecs && !patterns.@excludeSpecs)
+                patterns.includes.each { any << it.substring(it.lastIndexOf('*') + 1) }
+            else narrow << root.path
         })
         def plugin = t.class.classLoader.loadClass('org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask').protectionDomain.codeSource.location
-        [call: kept(t, 'AdditionalEditorconfig').get().collect { k, v -> "$k=$v".toString() }, outputs: [kept(t, 'DiscoveredErrors').get().asFile.path], dirs: deep, java_dirs: flat,
+        // With one folder that takes only some files, only those known now are sure to be the task's.
+        def takes = seen.collect { 'bloodle:seen=' + it.path } + (narrow ? [] : any.collect { 'bloodle:any=' + it })
+        [call: kept(t, 'AdditionalEditorconfig').get().collect { k, v -> "$k=$v".toString() } + takes, outputs: [kept(t, 'DiscoveredErrors').get().asFile.path], dirs: deep, java_dirs: flat,
          plugins: ([new File(plugin.toURI())] + kept(t, 'KtLintClasspath').files + kept(t, 'RuleSetsClasspath').files).collect { it.path }.unique(), jars: (t.inputs.files.files - seen).collect { it.path }]
+    }
+
+    /** The task after a check: what it needs to write the reports and tell the faults. Without it, Gradle runs it. */
+    Map lintReport(Project p, Task t) {
+        def found = [outputs: [kept(t, 'DiscoveredErrors').get().asFile.path]]
+        try {
+            // The plugin's own condition, that there is something to report, is bloodle's to see. Another one is not.
+            need(t.onlyIf.specs.findAll { it.description != 'Task is enabled' }.with { it.size() <= 1 && it.every { s -> s.description == 'Task satisfies onlyIf spec' } }, 'a condition')
+            def baseline = kept(t, 'Baseline').orNull?.asFile
+            def set = [version: kept(t, 'KtLintVersion').get(), loaded: kept(t, 'LoadedReporters').get().asFile.path, providers: kept(t, 'LoadedReporterProviders').get().asFile.path,
+                       dir: t.reportsOutputDirectory.get().asFile.path, name: kept(t, 'ReportsName').get(), console: kept(t, 'OutputToConsole').get(), colored: kept(t, 'ColoredOutput').get(),
+                       color: kept(t, 'OutputColorName').get(), ignore: kept(t, 'IgnoreFailures').get(), verbose: kept(t, 'Verbose').get(), project: p.projectDir.path,
+                       relative: kept(t, 'Relative').get() ? p.rootDir.path : '', baseline: baseline?.path ?: '']
+            def plugin = t.class.classLoader.loadClass('org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask').protectionDomain.codeSource.location
+            def jars = ([new File(plugin.toURI())] + kept(t, 'KtLintClasspath').files + kept(t, 'ReportersClasspath').files).collect { it.path }.unique()
+            found + [call: set.collect { k, v -> "$k=$v".toString() }, plugins: jars]
+        } catch (Exception x) { found }
     }
 
     /** Folders and baselines detekt would read if they appeared: its plugin leaves them out as long as they don't exist. */
@@ -1008,7 +1031,7 @@ class Export {
             else if (t instanceof org.gradle.testing.jacoco.tasks.JacocoCoverageVerification) { e.data = coverage(t); e.kind = 'coverage' }
             else if (type.startsWith('io.gitlab.arturbosch.detekt.Detekt_')) { e.data = detekt(p, t); e.kind = 'detekt' }
             else if (type.startsWith('org.jlleitschuh.gradle.ktlint.tasks.KtLintCheckTask')) { e.data = lint(p, t); e.kind = 'lint' }
-            else if (type.startsWith('org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask')) { e.data = [outputs: [kept(t, 'DiscoveredErrors').get().asFile.path]]; e.kind = 'lintReport' }
+            else if (type.startsWith('org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask')) { e.data = lintReport(p, t); e.kind = 'lintReport' }
             else throw new Custom(type.replace('_Decorated', ''))
             if (compiles) e.project = home(p, compiles.name)
             if (!(e.kind in APART)) return e

@@ -203,6 +203,7 @@ public final class Worker {
             case "coverage" -> Coverage.run(req, log);
             case "detekt" -> Detekt.run(req, log);
             case "ktlint" -> Ktlint.run(req, log);
+            case "ktlintreport" -> Ktlint.report(req, log);
             case "adopt" -> { warm(req); yield snapshot(req, log); }
             case "gradle" -> { try { yield GradleTasks.run(req, log); } finally { ENDED.add(req.get("run", "")); } }
             case "await" -> await(req);

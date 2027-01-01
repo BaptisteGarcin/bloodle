@@ -227,9 +227,10 @@ What runs from the description:
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo. Unless the build sets `includes`,
   `excludes` or a `classDumpDir`, or reports on classes it did not make, bloodle has the agent instrument the build's packages
   only, so that the test JVM can use a class archive: reports are the same, and the `.exec` file holds fewer libraries' classes.
-- ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files. If it
-  finds nothing, the task is done. If it finds anything, the real task runs in Gradle and has the last word. Sonar stays
-  with Gradle.
+- ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files.
+  With version 14 of the plugin, bloodle also reports the faults itself: same messages, same reports, same failure. With
+  another version, SARIF reports or paths that are not ASCII, the real tasks run in Gradle when there are faults. Sonar
+  stays with Gradle.
 - detekt 1.23 (`io.gitlab.arturbosch.detekt`), with or without types, and `jacocoTestCoverageVerification`: the project's own detekt
   and JaCoCo run in bloodle with the task's settings. bloodle reports findings and missed limits itself; detekt's reports
   say the same as Gradle's, with the files in alphabetical order.
@@ -319,8 +320,8 @@ compiler has to warm up; the worker then stays for 3 hours.
 
 - Start scripts are shorter than Gradle's. The HTML test report is one plain page of bloodle's own; the XML files
   hold what tests print, by class.
-- Slower than Gradle: a build in which ktlint finds a fault, as Gradle then runs the task again. About as slow as Gradle:
-  the first edit after a build that ran in Gradle, if the tests have a `doFirst` that acts.
+- Slower than Gradle: a build in which ktlint finds a fault that bloodle leaves to Gradle, as Gradle then runs the task
+  again. About as slow as Gradle: the first edit after a build that ran in Gradle, if the tests have a `doFirst` that acts.
 - After a failed test, modules already running finish. Gradle would skip some of them.
 - Classpaths hold the same jars as Gradle's, but not always in the same order: version conflicts and dependencies between
   modules can change it.
