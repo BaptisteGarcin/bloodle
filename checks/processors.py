@@ -1,4 +1,5 @@
 # KSP, kapt, an in-house compiled plugin and error-prone, each on a small project, against Gradle. Usage: python3 checks/processors.py WORKDIR [case...]
+# `beside`: KSP in several modules at once.
 # `sets`: the same in a source set of one's own, whose tests use `internal` code.
 # Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
 import glob,os,shutil,subprocess,sys,time
@@ -34,6 +35,43 @@ C['house']=(dict(F,**{'house/settings.gradle.kts':'rootProject.name = "house"\n'
  'house/src/main/java/acme/Info.java':'package acme;\nimport org.gradle.api.*;\nimport org.gradle.api.file.DirectoryProperty;\nimport org.gradle.api.tasks.*;\npublic abstract class Info extends DefaultTask { @OutputDirectory public abstract DirectoryProperty getOut();\n @TaskAction void go() throws Exception { java.nio.file.Files.writeString(getOut().get().getAsFile().toPath().resolve("house.txt"), getProject().getName()); } }\n',
  'src/main/kotlin/A.kt':'data class A(val x: Int)\nfun json(a: A): String = "{" + a.x\n',
  'src/test/kotlin/T.kt':'import org.junit.jupiter.api.*\nclass T { @Test fun t() { Assertions.assertEquals("yes", System.getProperty("house")); Assertions.assertEquals("p", T::class.java.getResource("/house.txt")!!.readText()); Assertions.assertTrue(json(A(1)).startsWith("{")) } }\n'}),'val x: Int','val x: Int, val y: Int = 2')
+# Modules whose KSP runs side by side: while one empties and fills its folder, bloodle looks at the sources again for
+# another that is done. Nothing there to compare with Gradle: what counts is that no run trips over it.
+MAKER='''package house
+import com.google.devtools.ksp.processing.*
+import com.google.devtools.ksp.symbol.*
+class P : SymbolProcessorProvider { override fun create(environment: SymbolProcessorEnvironment) = Q(environment.codeGenerator, environment.options["n"]!!.toInt()) }
+class Q(private val out: CodeGenerator, private val n: Int) : SymbolProcessor {
+    override fun process(resolver: Resolver): List<KSAnnotated> {
+        resolver.getSymbolsWithAnnotation("app.Described").filterIsInstance<KSClassDeclaration>().forEach { c ->
+            for (i in 0 until n) out.createNewFile(Dependencies(false, c.containingFile!!), "${c.packageName.asString()}.p$i", "G$i").writer().use { it.write("package ${c.packageName.asString()}.p$i\\n") }
+        }
+        return emptyList()
+    }
+}
+'''
+def side_by_side():
+    sizes=dict({f's{i}':(i-1)*120+1 for i in range(1,9)},big=6000); b=f'{X.S}/pr-beside'; shutil.rmtree(b,ignore_errors=True)
+    F={'settings.gradle.kts':'rootProject.name = "p"\ninclude("processor", '+', '.join(f'"{m}"' for m in sizes)+')\n',
+        'build.gradle.kts':'plugins {\n  kotlin("jvm") version "2.1.21" apply false\n  id("com.google.devtools.ksp") version "2.1.21-2.0.1" apply false\n}\nsubprojects { repositories { mavenCentral() } }\n',
+        'gradle.properties':'org.gradle.jvmargs=-Xmx1500m -XX:MaxMetaspaceSize=1g\n',
+        'processor/build.gradle.kts':'plugins { kotlin("jvm") }\nkotlin { jvmToolchain(21) }\ndependencies { implementation("com.google.devtools.ksp:symbol-processing-api:2.1.21-2.0.1") }\n',
+        'processor/src/main/resources/META-INF/services/com.google.devtools.ksp.processing.SymbolProcessorProvider':'house.P\n','processor/src/main/kotlin/house/P.kt':MAKER}
+    for m,n in sizes.items():
+        F[m+'/build.gradle.kts']=f'plugins {{ kotlin("jvm"); id("com.google.devtools.ksp") }}\nkotlin {{ jvmToolchain(21) }}\ndependencies {{ ksp(project(":processor")) }}\nksp {{ arg("n", "{n}") }}\n'
+        F[f'{m}/src/main/kotlin/A.kt']=f'package app\n\n@Described class Item{m}(val id: Int)\n'
+    F['s1/src/main/kotlin/D.kt']='package app\n\nannotation class Described\n'
+    for m in sizes:
+        if m!='s1': F[m+'/src/main/kotlin/D.kt']=F['s1/src/main/kotlin/D.kt']
+    X.put(b,F); shutil.copytree(X.S+'/sp-java3-w',b,dirs_exist_ok=True)
+    run=lambda: subprocess.run([X.B,'classes','--parallel'],cwd=b,env=dict(os.environ,BLOODLE_HOME=X.S+'/home'),capture_output=True,text=True)
+    first=run(); bad=[] if first.returncode==0 else [(first.stdout+first.stderr)[-1200:]]
+    for i in range(6):
+        if bad: break
+        for m in sizes: p=f'{b}/{m}/src/main/kotlin/A.kt'; open(p,'a').write(f'fun more{m}{i}() = {i}\n')
+        L=run()
+        if L.returncode or 'using Gradle' in L.stderr: bad.append(f'run {i} exit {L.returncode} {(L.stdout+L.stderr)[-1200:]}')
+    return [' '.join(map(str,['DIFF' if bad else 'OK  ','KSP in modules side by side',*bad]))]
 # Gradle's daemon runs out of its usual metaspace after a few KSP builds.
 def one(name):
     F,o,n,*of=C[name]; S=X.S; id=name.replace(' ','-'); g,b=f'{S}/pr-{id}-g',f'{S}/pr-{id}-b'; out=[]
@@ -57,5 +95,7 @@ def one(name):
     return out
 if __name__=='__main__':
     import errorprone,forks; pool=ThreadPoolExecutor(int(os.environ.get('CHECK_POOL','3'))); last=[] if only else [pool.submit(errorprone.check),pool.submit(forks.check)]
-    for r in pool.map(one,only or C): print('\n'.join(r),flush=True)
+    for r in pool.map(one,[c for c in only if c!='beside'] if only else C): print('\n'.join(r),flush=True)
     for l in last: l.result()
+    # Alone: it is a matter of what happens when.
+    if not only or 'beside' in only: print('\n'.join(side_by_side()),flush=True)

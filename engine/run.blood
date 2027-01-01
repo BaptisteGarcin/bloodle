@@ -1875,6 +1875,23 @@ fn failed(e: Engine, t: Task) -> bool {
     false
 }
 
+/// Looks at the sources again, as a task that just ran may have made some. Folders that a task still running writes are
+/// left alone: KSP, say, empties its own first, and reading it meanwhile fails or misses files.
+fn list_again(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let busy: Vec<str> = []
+    for w in e.waiting { for d in w.outputs { busy.push(d.clone()) } }
+    // A task of Gradle's may declare far more than it writes: never a whole build folder, or what holds one.
+    let builds = build_dirs(plans)
+    for i in e.gradle.ids {
+        for d in tasks[i].writes {
+            let wide = false
+            for b in builds { if b == d || b.starts_with("$d/") { wide = true } }
+            if !wide { busy.push(d.clone()) }
+        }
+    }
+    for p in mut plans { list_sources(mut p, busy)? }
+}
+
 /// Whether nothing that task `i` waits for is left, and the build still wants it: after a failure only what closes the failed task runs.
 fn is_due(e: Engine, tasks: Vec<Task>, i: u64, also: Vec<u64>, o: Options) -> bool {
     let closing = false
@@ -1962,7 +1979,7 @@ fn start_ready(mut e: Engine, mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Too
                 .Exec => {
                     let how = run_exec(plans, t, o)?
                     // It may have written sources or resources.
-                    if how == Outcome.Executed { for p in mut plans { list_sources(mut p)? } }
+                    if how == Outcome.Executed { list_again(mut e, mut plans, tasks)? }
                     .Done(how)
                 },
                 .Scripts => .Done(start_scripts(plans, t.module, o)?),
@@ -2097,7 +2114,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
                 }
                 settle(mut e, tasks, i, if good { .Executed } else { .Failed }, if good { [] } else { reason(reply.log) }, o)?
             }
-            if good { for p in mut plans { list_sources(mut p)? } }
+            if good { list_again(mut e, mut plans, tasks)? }
         } else {
             let at: u64 = 0
             while at < e.waiting.len() && e.waiting[at].task != reply.id { at += 1 }
@@ -2106,7 +2123,7 @@ pub fn execute(mut plans: Vec<Plan>, tasks: Vec<Task>, tools: Tools, root: str, 
             let _ = try e.waiting.swap_remove(at)
             if reply.result == "ok" {
                 finish(mut w.state, w.state_file, w.outputs)?
-                if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest || tasks[w.task].job == Job.KaptMain || tasks[w.task].job == Job.KaptTest || tasks[w.task].job == Job.Aot { for p in mut plans { list_sources(mut p)? } }
+                if tasks[w.task].job == Job.KspMain || tasks[w.task].job == Job.KspTest || tasks[w.task].job == Job.KaptMain || tasks[w.task].job == Job.KaptTest || tasks[w.task].job == Job.Aot { list_again(mut e, mut plans, tasks)? }
                 settle(mut e, tasks, w.task, .Executed, reply.log, o)?
             } else if apart(tasks[w.task].job) && reply.result != "faults" && o.gradle.len() > 0 {
                 // Gradle has the last word.

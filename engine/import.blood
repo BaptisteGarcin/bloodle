@@ -344,7 +344,7 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
     }
     for p in mut plans {
         if p.jdk == "" { p.jdk = p.test_jdk.clone() }
-        list_sources(mut p)?
+        list_sources(mut p, [])?
     }
     (plans, tasks)
 }
