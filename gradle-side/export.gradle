@@ -985,6 +985,22 @@ class Export {
          plugins: (t.detektClasspath.files + t.pluginClasspath.files).collect { it.path }.unique(), jars: (t.inputs.files.files - t.source.files).collect { it.path }]
     }
 
+    /** A `Delete` task that only removes files of its own module's build folder, each one named as such. */
+    static Map delete(Project p, Task t) {
+        always(t)
+        need(!t.followSymlinks, 'follows links')
+        def build = p.layout.buildDirectory.get().asFile.toPath().normalize(), own = build.resolve('bloodle')
+        [dirs: t.delete.collect { d ->
+            // Whatever is listed or computed anew each time, as `fileTree` or `provider { }`, only Gradle can tell.
+            def named = d instanceof CharSequence || d instanceof File || d instanceof java.nio.file.Path || d instanceof Directory || d instanceof RegularFile ||
+                d instanceof Provider && !d.class.name.endsWith('.DefaultProvider') && d.orNull instanceof FileSystemLocation
+            need(named, 'what it deletes')
+            def f = p.file(d).toPath().normalize()
+            need(f.startsWith(build) && f != build && !f.startsWith(own), "deletes $f")
+            f.toString()
+        }]
+    }
+
     static List<List<String>> attributes(Task t) {
         def m = t.manifest
         need(m.sections.isEmpty(), 'manifest sections')
@@ -1068,6 +1084,7 @@ class Export {
                 e.kind = 'group'
             }
             else if (t instanceof Delete && t.name == 'clean') { need(t.targetFiles.files == ([p.layout.buildDirectory.get().asFile] as Set), 'clean'); e.kind = 'clean' }
+            else if (t instanceof Delete && t.class.name in ['org.gradle.api.tasks.Delete', 'org.gradle.api.tasks.Delete_Decorated']) { e.data = delete(p, t); e.kind = 'delete' }
             else if (t instanceof JavaCompile && t.name == 'compileJava') { e.data = javac(p, t, 'main'); e.kind = 'compileJava' }
             else if (t instanceof JavaCompile && t.name == 'compileTestJava' && !(p.path in shared)) { e.data = javac(p, t, 'test'); e.kind = 'compileTestJava' }
             else if (type.startsWith('org.jetbrains.kotlin.gradle.tasks.KotlinCompile') && t.name == 'compileKotlin') { e.data = kotlinc(p, t, 'main'); e.kind = 'compileKotlin' }

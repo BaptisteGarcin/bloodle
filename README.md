@@ -211,6 +211,8 @@ What runs from the description:
   fewer when there is little to run. When some fail and pass in a JVM of their own, they depended on which others shared it: Gradle runs the task again.
   `--tests`, `--affected` with coverage, and a coverage agent bloodle does not know keep to one JVM. Tests may run on Java 8, where no JVM is kept ready.
   Develocity's test distribution and test selection stay with Gradle.
+- A `Delete` task that names files and folders inside its module's build folder runs in bloodle. One that follows links,
+  takes a `fileTree` or a `provider { }`, or has actions of its own stays with Gradle.
 - Tests that are a Java module (`module-info.java` among them) run as one. AspectJ's post-compile weaving, as the Freefair plugin sets it up, is
   done after each compile; with aspects from another module (`aspect`, `inpath`) the build stays in Gradle.
 - JUnit 4 without the JUnit Platform (`useJUnit()`, the default) runs in bloodle, with the project's own JUnit and its categories.

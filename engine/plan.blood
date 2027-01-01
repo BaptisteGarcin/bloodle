@@ -19,6 +19,8 @@ pub enum Job {
     PublishLocal,
     /// A script's own `Exec` task.
     Exec,
+    /// A plain `Delete` task of a description from Gradle: what it `writes` is what goes.
+    Delete,
     DistZip,
     DistTar,
     Install,

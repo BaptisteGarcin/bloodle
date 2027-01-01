@@ -37,10 +37,14 @@ val always = tasks.register("always") {
     doLast { copy.get().asFile.writeText(names.readText()) }
 }
 tasks.processResources { from(note.flatMap { it.into }.map { it.asFile }); from(always) }
+// A plain deletion in the build folder, which bloodle does itself, and one of whatever is there, which stays Gradle's.
+val sweep = tasks.register<Delete>("sweep") { delete(layout.buildDirectory.file("swept/index"), layout.buildDirectory.dir("stale")) }
+val scan = tasks.register<Delete>("scan") { delete(fileTree(layout.buildDirectory) { include("scanned/*.tmp") }) }
+tasks.assemble { dependsOn(sweep, scan) }
 """
 F['web/src/main/resources/application.properties']='shop.release=${release}\n'
 def main():
-    import glob,re,shutil,subprocess,time,zipfile
+    import glob,json,re,shutil,subprocess,time,zipfile
     S=X.S; g,b=S+'/im-g',S+'/im-b'; W=S+'/sp-java3-w'
     for d in g,b: X.put(d,F); shutil.copytree(W,d,dirs_exist_ok=True)
     E=dict(os.environ,BLOODLE_HOME=S+'/home')
@@ -60,6 +64,16 @@ def main():
         if X.tests(g)!=X.tests(b): bad.append((X.tests(g),X.tests(b)))
         print('DIFF' if bad else 'OK  ',f'{name:32}',f'{t1-t:.2f}s/{t2-t1:.2f}s','' if alone else 'through Gradle',*bad,flush=True)
     step('first build',alone=None); step('no change'); step('no change again')
+    def swept(name):
+        made=['swept/index','stale/deep/file','scanned/a.tmp']; kept=['swept/other','scanned/keep']
+        for d in g,b:
+            for f in made+kept: p=f'{d}/web/build/{f}'; os.makedirs(os.path.dirname(p),exist_ok=True); open(p,'w').close()
+        step(name)
+        left=[[f for f in made+kept+['stale'] if os.path.exists(f'{d}/web/build/{f}')] for d in (g,b)]
+        if left!=[kept,kept]: print('DIFF left after the deletions',left,flush=True)
+    swept('files to delete'); swept('and again')
+    kinds={t['id']:t['kind'] for f in glob.glob(S+'/home/models/*/*.json') for t in json.load(open(f))['tasks']}
+    if (kinds.get(':web:sweep'),kinds.get(':web:scan'))!=('delete','other'): print('DIFF how the deletions are done',kinds.get(':web:sweep'),kinds.get(':web:scan'),flush=True)
     step('one line in the web module',('web/src/main/kotlin/Web.kt','"/item"','"/items"'))
     step('one line in the library',('core/src/main/kotlin/Item.kt','joinToString(","' if False else 'Joiner.on(",")','Joiner.on(","  ).skipNulls()'))
     # A build that needed Gradle long ago starts its daemon again as it begins, beside the tasks Gradle then runs.
