@@ -3,7 +3,6 @@ package bloodle;
 import java.io.*;
 import java.lang.reflect.*;
 import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -70,7 +69,7 @@ final class GradleTasks {
             try (var jars = Files.list(Path.of(h, "lib"))) {
                 List<URL> urls = new ArrayList<>();
                 for (Path p : (Iterable<Path>) jars.filter(f -> f.toString().endsWith(".jar")).sorted()::iterator) urls.add(p.toUri().toURL());
-                return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+                return new Loader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

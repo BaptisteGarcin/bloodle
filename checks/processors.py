@@ -1,5 +1,5 @@
 # KSP, kapt, an in-house compiled plugin and error-prone, each on a small project, against Gradle. Usage: python3 checks/processors.py WORKDIR [case...]
-# `beside`: KSP in several modules at once.
+# `beside`: KSP in several modules at once. `restart`: a worker started on the classes the one before left behind.
 # `sets`: the same in a source set of one's own, whose tests use `internal` code.
 # Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
 import glob,os,shutil,subprocess,sys,time
@@ -91,6 +91,35 @@ def side_by_side():
         L=run()
         if L.returncode or 'using Gradle' in L.stderr: bad.append(f'run {i} exit {L.returncode} {(L.stdout+L.stderr)[-1200:]}')
     return [' '.join(map(str,['DIFF' if bad else 'OK  ','KSP in modules side by side',*bad]))]
+# The worker keeps the classes it loaded for the next one. That one here compiles with two Kotlin versions, as when a
+# machine has two projects: it failed with "disagree on InnerClasses attribute". Archives written before then go.
+def restarted():
+    S=X.S; home=S+'/home-restart'; env=dict(os.environ,BLOODLE_HOME=home); bad=[]; dirs={n:f'{S}/pr-restart-{n}' for n in ('kapt','ksp')}
+    stop=lambda: subprocess.run([X.B,'--stop'],env=env,capture_output=True)
+    stop(); shutil.rmtree(home,ignore_errors=True)
+    for n,d in dirs.items(): X.put(d,C[n][0]); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
+    def build(n,label,alone=True):
+        shutil.rmtree(dirs[n]+'/build',ignore_errors=True)
+        L=subprocess.run([X.B,'build'],cwd=dirs[n],env=env,capture_output=True,text=True)
+        if L.returncode or alone and ('using Gradle' in L.stderr or 'compileKotlin' not in L.stdout+L.stderr): bad.append(f'{label} exit {L.returncode} {[l for l in L.stdout.split(chr(10))+L.stderr.split(chr(10)) if l.startswith("e: ")][:1]} {(L.stdout+L.stderr)[-1200:]}')
+    # It is written as the worker ends.
+    def end():
+        stop(); size=None
+        for i in range(60):
+            time.sleep(3); now=[os.path.getsize(p) for p in glob.glob(home+'/worker/*.jsa')]
+            if now and now==size: return True
+            size=now
+    # Gradle describes the projects. Then a worker with nothing compiles one of them.
+    for n in dirs: build(n,'described',alone=False)
+    end()
+    for p in glob.glob(home+'/worker/*.jsa'): os.remove(p)
+    build('kapt','first')
+    if not end(): bad.append('no class archive')
+    old=home+'/worker/0123456789abcdef.sock.jsa'; open(old,'w').close()
+    build('ksp','after a restart'); build('kapt','then')
+    if os.path.exists(old): bad.append('an old archive stayed')
+    stop()
+    return [' '.join(map(str,['DIFF' if bad else 'OK  ','a worker restarted on its classes',*bad]))]
 # Gradle's daemon runs out of its usual metaspace after a few KSP builds.
 def one(name):
     F,o,n,*of=C[name]; S=X.S; id=name.replace(' ','-'); g,b=f'{S}/pr-{id}-g',f'{S}/pr-{id}-b'; out=[]
@@ -118,7 +147,8 @@ def one(name):
     return out
 if __name__=='__main__':
     import errorprone,forks; pool=ThreadPoolExecutor(int(os.environ.get('CHECK_POOL','3'))); last=[] if only else [pool.submit(errorprone.check),pool.submit(forks.check)]
-    for r in pool.map(one,[c for c in only if c!='beside'] if only else C): print('\n'.join(r),flush=True)
+    for r in pool.map(one,[c for c in only if c not in ('beside','restart')] if only else C): print('\n'.join(r),flush=True)
     for l in last: l.result()
+    if not only or 'restart' in only: print('\n'.join(restarted()),flush=True)
     # Alone: it is a matter of what happens when.
     if not only or 'beside' in only: print('\n'.join(side_by_side()),flush=True)

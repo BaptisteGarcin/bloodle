@@ -40,6 +40,7 @@ public final class Worker {
     }
 
     public static void main(String[] args) throws Exception {
+        Runtime.getRuntime().addShutdownHook(new Thread(Loader::linkAll));
         Path socket = Path.of(args[0]);
         driverJar = Path.of(args[1]);
         Tests.home(socket.getParent().getParent());
@@ -309,7 +310,7 @@ public final class Worker {
                 List<URL> urls = new ArrayList<>();
                 urls.add(driverJar.toUri().toURL());
                 for (String p : impl) urls.add(Path.of(p).toUri().toURL());
-                ClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+                ClassLoader loader = new Loader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
                 return (BiFunction<Map<String, List<String>>, Consumer<String>, String>)
                     loader.loadClass("bloodle.kotlin.Driver").getConstructor().newInstance();
             } catch (Exception e) {

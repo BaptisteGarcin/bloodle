@@ -3,7 +3,6 @@ package bloodle;
 import java.io.*;
 import java.lang.reflect.*;
 import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.file.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -22,7 +21,7 @@ final class Ksp {
         Loaded had = LOADERS.get(paths);
         if (had != null && had.stamp.contentEquals(stamp)) return had.loader;
         URL[] urls = jars.stream().map(j -> { try { return Path.of(Host.held(j)).toUri().toURL(); } catch (IOException e) { throw new UncheckedIOException(e); } }).toArray(URL[]::new);
-        ClassLoader made = new URLClassLoader(urls, parent == null ? ClassLoader.getPlatformClassLoader() : parent);
+        ClassLoader made = new Loader(urls, parent == null ? ClassLoader.getPlatformClassLoader() : parent);
         LOADERS.put(paths, new Loaded(stamp.toString(), made));
         return made;
     }

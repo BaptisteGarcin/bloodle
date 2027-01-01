@@ -146,7 +146,7 @@ fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { s
     // The classes the worker loads, the Kotlin compiler's among them, are kept for the next one: it starts over a second
     // sooner. The JVM writes the archive as it ends, and makes another if it no longer fits.
     drop_old_archives(std.path.parent(socket) ?? "/tmp") catch { _ => {} }
-    for a in ["-XX:+AutoCreateSharedArchive", "-XX:SharedArchiveFile=$socket.jsa", "-Xlog:cds=off", "-Xlog:cds+dynamic=off"] { cmd.args.push(a.clone()) }
+    for a in ["-XX:+AutoCreateSharedArchive", "-XX:SharedArchiveFile=$socket$ARCHIVE", "-Xlog:cds=off", "-Xlog:cds+dynamic=off"] { cmd.args.push(a.clone()) }
     cmd.args.push("-cp")
     // Not in the project: it may be deleted while the worker lives.
     cmd.cwd = t.home.clone()
@@ -170,11 +170,19 @@ fn launch(t: Tools, socket: str) needs { std.sys.Fs, std.sys.Process } fails { s
     }
 }
 
-/// Each is near 100 MB, and every update of bloodle or of a JDK leaves one behind: the two newest others stay.
+/// Not `.jsa` alone: those written before the worker linked its classes could fail a Kotlin compile.
+const ARCHIVE: str = ".linked.jsa"
+
+/// Each is near 100 MB, and every update of bloodle or of a JDK leaves one behind: the two newest others stay. Those of
+/// before `ARCHIVE` all go.
 fn drop_old_archives(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let found: Vec<(i64, str)> = []
     for e in std.sys.Fs.list(dir)? {
-        if e.name.ends_with(".jsa") { found.push((std.sys.Fs.stat("$dir/${e.name}")?.modified.ns, e.name.clone())) }
+        if e.name.ends_with(ARCHIVE) {
+            found.push((std.sys.Fs.stat("$dir/${e.name}")?.modified.ns, e.name.clone()))
+        } else if e.name.ends_with(".jsa") {
+            std.sys.Fs.remove("$dir/${e.name}")?
+        }
     }
     while found.len() > 3 {
         let oldest: u64 = 0

@@ -104,7 +104,7 @@ final class Groovy {
         if (known == null) {
             // One Groovy is enough to keep: each holds a lot of memory.
             COMPILERS.clear();
-            known = new URLClassLoader("bloodle-groovy", urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+            known = new Loader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
             COMPILERS.put(key.toString(), known);
         }
         return known;
