@@ -14,6 +14,25 @@ C={'ksp':(dict(files('id("com.google.devtools.ksp") version "2.1.21-2.0.1"','  i
 'kapt':(dict(files('kotlin("kapt") version "2.1.0"','  implementation("org.mapstruct:mapstruct:1.6.3")\n  kapt("org.mapstruct:mapstruct-processor:1.6.3")'),**{
  'src/main/kotlin/A.kt':'import org.mapstruct.*\nimport org.mapstruct.factory.Mappers\ndata class A(var x: Int = 0)\ndata class B(var x: Int = 0)\n@Mapper interface M { fun b(a: A): B }\nfun map(a: A): B = Mappers.getMapper(M::class.java).b(a)\n',
  'src/test/kotlin/T.kt':'import org.junit.jupiter.api.*\nclass T { @Test fun t() = Assertions.assertEquals(3, map(A(3)).x) }\n'}),'data class B(var x: Int = 0)','data class B(var x: Int = 0, var z: Int = 1)')}
+# A processor of the build that writes Java, which Kotlin uses.
+F=files('id("com.google.devtools.ksp") version "2.1.21-2.0.1"','  ksp(project(":processor"))',kotlin='2.1.21'); F['settings.gradle.kts']+='include("processor")\n'
+C['ksp java']=(dict(F,**{'processor/build.gradle.kts':'plugins { kotlin("jvm") }\nrepositories { mavenCentral() }\nkotlin { jvmToolchain(21) }\ndependencies { implementation("com.google.devtools.ksp:symbol-processing-api:2.1.21-2.0.1") }\n',
+ 'processor/src/main/resources/META-INF/services/com.google.devtools.ksp.processing.SymbolProcessorProvider':'house.P\n',
+ 'processor/src/main/kotlin/house/P.kt':'''package house
+import com.google.devtools.ksp.processing.*
+import com.google.devtools.ksp.symbol.*
+class P : SymbolProcessorProvider { override fun create(environment: SymbolProcessorEnvironment) = Q(environment.codeGenerator) }
+class Q(private val out: CodeGenerator) : SymbolProcessor {
+    override fun process(resolver: Resolver): List<KSAnnotated> {
+        resolver.getSymbolsWithAnnotation("Described").filterIsInstance<KSClassDeclaration>().forEach { c ->
+            val name = c.simpleName.asString() + "Text"; val fields = c.getAllProperties().map { it.simpleName.asString() }.joinToString()
+            out.createNewFile(Dependencies(false, c.containingFile!!), "", name, "java").writer().use { it.write("public final class $name { public static String text() { return \\"{$fields}\\"; } }\\n") }
+        }
+        return emptyList()
+    }
+}
+''','src/main/kotlin/A.kt':'annotation class Described\n@Described class A(val x: Int)\nfun json(a: A): String = AText.text()\n',
+ 'src/test/kotlin/T.kt':'import org.junit.jupiter.api.*\nclass T { @Test fun t() = Assertions.assertTrue(json(A(1)).startsWith("{x")) }\n'}),'val x: Int','val x: Int, val y: Int = 2')
 SET='''
 sourceSets { create("integrationTest") { compileClasspath += sourceSets.main.get().output; runtimeClasspath += sourceSets.main.get().output } }
 kotlin { target.compilations.getByName("integrationTest").associateWith(target.compilations.getByName("main")) }
@@ -91,6 +110,10 @@ def one(name):
     step('first build',alone=None); step('no change'); step('no change again'); step('annotated class changes',(o,n)); step('one line',('fun ','/* */ fun '))
     if name=='house':
         step('the plugin changes',('"house.txt"), getProject().getName());','"house.txt"), getProject().getName()); java.nio.file.Files.writeString(getOut().get().getAsFile().toPath().resolve("more.txt"), "x");','house/src/main/java/acme/Info.java'),alone=False)
+        step('then one line',('fun ','/* */ fun '))
+    # Described again, now that there is generated code.
+    if name=='ksp java':
+        step('the build changes',('tasks.test {','// again\ntasks.test {','build.gradle.kts'),alone=False)
         step('then one line',('fun ','/* */ fun '))
     return out
 if __name__=='__main__':

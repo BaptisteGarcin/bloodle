@@ -599,6 +599,11 @@ class Export {
         def level = o.release.present ? o.release.get() : JavaVersion.toVersion(t.targetCompatibility).majorVersion as int
         need(o.release.present || t.sourceCompatibility == t.targetCompatibility, 'source and target levels differ')
         def from = (ss.java.srcDirs as List) + made(p, set)
+        // KSP hands the Java its processors write to the task alone, not to the source set. Still empty before it ran.
+        if (p.plugins.hasPlugin('com.google.devtools.ksp')) {
+            def generated = built(p, "generated/ksp/$set/java")
+            parts(t.source, { }, { root, patterns -> if (root == generated) from << root }, { })
+        }
         def seen = t.source.files, want = [] as Set
         from.each { d -> if (d.exists()) d.eachFileRecurse { if (it.file && it.name.endsWith('.java')) want << it } }
         need(seen == want, 'source patterns')
