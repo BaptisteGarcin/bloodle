@@ -772,7 +772,10 @@ class Export {
         ['testDistribution', 'predictiveTestSelection'].each { n -> need(!develocity?."$n"?.enabled?.getOrElse(false), "Develocity's $n") }
         // Choices of its own, which the plugin has to make.
         if (again && own(again)) tags << "retry\t${again.maxRetries.get()} ${again.maxFailures.getOrElse(0)}".toString()
-        need(t.workingDir == p.projectDir && t.maxParallelForks >= 1, 'test options')
+        need(t.maxParallelForks >= 1, 'test options')
+        // Another folder of the project is one like any other. Not one the build makes: a `clean` may delete it.
+        def cwd = t.workingDir, inside = { File d -> cwd.toPath().normalize().startsWith(d.toPath().normalize()) }
+        need(cwd == p.projectDir || cwd.isDirectory() && inside(p.rootDir) && !p.rootProject.allprojects.any { inside(it.layout.buildDirectory.get().asFile) }, "working folder $cwd")
         def ss = tested(p, t)
         need(ss != null && ss.name != 'main', 'test classes')
         // Its tests run as a module then: what is one on the classpath goes to the module path.
@@ -797,7 +800,7 @@ class Export {
         // `includes=*` is JaCoCo's default, spelled out: bloodle then keeps its hands off.
         if (cover?.enabled) set.args = [agent(p, cover) + (builtClasses(p) ? '' : ',includes=*')] + set.args
         // With test fixtures the module's own classes come as its jar: that one, if Gradle has to make it.
-        set + [options: tags, roots: roots, jarred: tests(p, ss) && !t.classpath.files.any { outputs[it] == p.path }, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
+        set + [cwd: cwd == p.projectDir ? '' : cwd.path, options: tags, roots: roots, jarred: tests(p, ss) && !t.classpath.files.any { outputs[it] == p.path }, outputs: cover?.enabled && cover.destinationFile ? [cover.destinationFile.path] : [], file: t.name, main: t.reports.html.required.get() ? t.reports.html.outputLocation.get().asFile.path : ''] + path
     }
 
     Map ksp(Project p, Task t, String set) {

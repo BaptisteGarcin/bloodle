@@ -1,5 +1,5 @@
 # Test tasks as builds set them up, and Gradle's command line options, against Gradle: several JVMs, patterns, ignored failures, JUnit 4, Java 8,
-# listeners, `doFirst` with `doLast`, tests tried again. Usage: python3 checks/options.py WORKDIR [module...]. Needs a JDK 8 for `eight`, which is left out without one.
+# listeners, `doFirst` with `doLast`, tests tried again, another working folder. Usage: python3 checks/options.py WORKDIR [module...]. Needs a JDK 8 for `eight`, which is left out without one.
 import glob,json,os,re,shutil,subprocess,sys,time
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
@@ -37,7 +37,10 @@ M={'forks':(HEAD+FIVE+"test { useJUnitPlatform(); maxParallelForks = 3 }\n",{f's
   'src/test/java/BTest.java':'import org.testng.*;\nimport org.testng.annotations.*;\n@Test public class BTest extends Base { public void whole() { } }\n','src/test/java/Base.java':'import org.testng.*;\nimport org.testng.annotations.*;\npublic abstract class Base { @Test public void inherited() { } }\n',
   'src/test/java/CTest.java':'import org.testng.*;\nimport org.testng.annotations.*;\npublic class CTest { @BeforeClass public void broken() { throw new IllegalStateException("set-up"); } @Test public void c() { } }\n'}),
  'eight':(HEAD+FIVE+"java { toolchain { languageVersion = JavaLanguageVersion.of(8) } }\ntest { useJUnitPlatform() }\n",{'src/test/java/ATest.java':five('ATest','Assertions.assertEquals("1.8", System.getProperty("java.specification.version"));')}),
+ 'elsewhere':(HEAD+FIVE+"test { useJUnitPlatform(); workingDir = rootDir }\n",{'src/test/java/ATest.java':five('ATest','Assertions.assertTrue(new java.io.File("settings.gradle").exists());')}),
 }
+# Beside them: a module without tests, whose `test` bloodle would not know how to run, and one whose tests it leaves to Gradle.
+BESIDE={'bare':(HEAD,{'src/main/java/Bare.java':'public class Bare { }\n'}),'gated':(HEAD+FIVE+"test { useJUnitPlatform(); onlyIf { true } }\n",{'src/test/java/ATest.java':five('ATest')})}
 # What a build prints that both must print.
 SAYS=re.compile(r'^(one |all |after: |\w[\w ]* > .* (?:PASSED|SKIPPED|FAILED)|    said so|  Test )')
 # Tests of these fail once more at the end: what follows them runs once, as in Gradle.
@@ -76,9 +79,9 @@ def main():
     for w in 'gb':
         d=f'{S}/opt-{w}'; shutil.rmtree(d,ignore_errors=True); shutil.copytree(H+'/fixtures/multi/gradle/wrapper',d+'/gradle/wrapper'); shutil.copy(host.gradlew(H+'/fixtures/multi'),d)
         p=d+'/gradle/wrapper/gradle-wrapper.properties'; t=open(p).read().replace('8.8-bin','8.14.3-bin'); open(p,'w').write(t)
-        F={'settings.gradle':"rootProject.name = 'opt'\ninclude "+', '.join(f"'{m}'" for m in todo)+'\n'}
-        for m in todo:
-            F[m+'/build.gradle']=M[m][0]; F.update({f'{m}/{p}':t for p,t in M[m][1].items()})
+        F={'settings.gradle':"rootProject.name = 'opt'\ninclude "+', '.join(f"'{m}'" for m in todo+list(BESIDE))+'\n'}
+        for m,(script,files) in [(m,M[m]) for m in todo]+list(BESIDE.items()):
+            F[m+'/build.gradle']=script; F.update({f'{m}/{p}':t for p,t in files.items()})
         for p,t in F.items(): os.makedirs(os.path.dirname(f'{d}/{p}') or d,exist_ok=True); open(f'{d}/{p}','w').write(t)
     for n,m in enumerate(todo):
         step(m,'first build',native=False); edit(m,n); step(m,'after an edit'); step(m,'nothing to do',same=False)
@@ -86,6 +89,13 @@ def main():
     for label,args in (('--rerun',('@test','--rerun')),('--info',('@test','--info','-Dorg.gradle.caching=false')),('--dry-run',('@test','-m'))): step(m,label,args,same=label=='--rerun')
     if 'testng' in todo:
         step('testng','--tests, a method',('@test','--tests','ATest.p')); step('testng','--tests, a class',('@test','--tests','BTest'))
+    if 'elsewhere' in todo:
+        # Other lists of tasks: Gradle describes each the first time.
+        for w in 'gb':
+            for other in (':bare:test',':gated:test'): call(w,'elsewhere',('@test',other))
+        step('elsewhere','--tests, no tests beside',('@test',':bare:test','--tests','ATest'))
+        out=step('elsewhere','--tests, beside Gradle\'s',('@test',':gated:test','--tests','ATest'),native=False)
+        if '--tests with :gated:test, which Gradle runs (a condition)' not in out['b']: globals().update(OK=False); print('DIFF why the tests go to Gradle is not said',out['b'][-600:])
     for w in 'gb': call(w,m,('@classes','-Dmine=1'))
     out=step(m,'-D, told apart',('@classes','-Dmine=1'),same=False)
     a,b=(re.findall(r':\S+ SKIPPED',(call(w,m,('@test','-m'))[0].stdout)) for w in 'gb')

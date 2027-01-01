@@ -56,6 +56,8 @@ struct ModelData {
     /// Test classes in a language that stays in Gradle.
     roots: Vec<str> = [],
     jarred: bool = false,
+    /// Where tests run, if not in their module's folder.
+    cwd: str = "",
 }
 
 @derive(std.Json)
@@ -248,7 +250,7 @@ fn kind_job(kind: str) -> Job {
 fn apart(job: Job) -> bool { job == Job.Coverage || job == Job.Lint || job == Job.LintReport || job == Job.Detekt || job == Job.Aot || job == Job.GroovyMain || job == Job.GroovyTest }
 
 fn test_call(d: ModelData, used: Vec<u64>) -> TestCall {
-    TestCall { name: d.file.clone(), jdk: d.jdk.clone(), args: d.args.clone(), assertions: d.ea, env: d.env.clone(), options: d.options.clone(), modules: used.clone(), jars: d.jars.clone(), extra: d.outputs.clone(), html: d.main_class.clone(), roots: d.roots.clone(), jarred: d.jarred }
+    TestCall { name: d.file.clone(), jdk: d.jdk.clone(), args: d.args.clone(), assertions: d.ea, env: d.env.clone(), options: d.options.clone(), modules: used.clone(), jars: d.jars.clone(), extra: d.outputs.clone(), html: d.main_class.clone(), roots: d.roots.clone(), jarred: d.jarred, cwd: d.cwd.clone() }
 }
 
 fn boot_call(mut p: Plan, d: ModelData, used: Vec<u64>) {
@@ -319,6 +321,7 @@ fn from_model(m: Model) -> (Vec<Plan>, Vec<Task>) needs { std.sys.Fs } fails { U
         for a in t.keeps { for i in 0..m.tasks.len() { if m.tasks[i].id == a { made.keeps.push(i) } } }
         if apart(job) { made.reads = t.inputs.clone(); made.writes = t.outputs.clone(); made.own = OwnCall { sets: d.call.clone(), tool: d.plugins.clone(), files: d.outputs.clone(), folders: d.dirs.clone(), flat: d.java_dirs.clone(), config: d.jars.clone() } }
         if job == Job.Other { made.reads = t.inputs.clone(); made.writes = t.outputs.clone(); made.sources = d.dirs.clone() }
+        made.why = t.why.clone()
         made.first = t.first
         made.steady = t.steady
         made.retries = t.retries

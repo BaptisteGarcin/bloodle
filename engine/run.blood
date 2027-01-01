@@ -815,6 +815,7 @@ fn call_of(p: Plan, t: Task) -> TestCall {
 fn test_key(c: TestCall, entries: Vec<str>, o: Options) -> str {
     let key = "test ${c.jdk} ${c.assertions} ${std.text.join(c.env, " ")} ${std.text.join(c.args, " ")} ${std.text.join(o.filters, " ")} ${std.text.join(entries, ":")}"
     if c.options.len() > 0 { key.push(" ${std.text.join(c.options, " ")}") }
+    if c.cwd != "" { key.push(" in ${c.cwd}") }
     key
 }
 
@@ -832,7 +833,7 @@ fn prepare_test(plans: Vec<Plan>, t: Task, c: TestCall, entries: Vec<str>, o: Op
 /// What says how to start a test JVM.
 fn test_jvm(mut r: Request, p: Plan, c: TestCall, lib: str, entries: Vec<str>) needs { std.sys.Env } {
     r.add("java", c.jdk)
-    r.add("cwd", p.module.dir)
+    r.add("cwd", if c.cwd == "" { p.module.dir.clone() } else { c.cwd.clone() })
     if c.assertions { r.add("jvmarg", "-ea") }
     let heap = false
     for a in c.args { if a.starts_with("-Xmx") { heap = true } }

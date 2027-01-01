@@ -68,6 +68,8 @@ pub struct Task {
     writes: Vec<str> = [],
     /// For a test task left to Gradle: nothing to do while these folders hold no file.
     sources: Vec<str> = [],
+    /// What keeps bloodle from doing a task that it leaves to Gradle.
+    why: str = "",
     ksp: KspCall = KspCall {},
     own: OwnCall = OwnCall {},
     /// For `Test` tasks a model describes. Otherwise the module's own settings count.
@@ -101,6 +103,8 @@ pub struct TestCall {
     roots: Vec<str> = [],
     /// Whether the module's own classes are among the jars.
     jarred: bool = false,
+    /// Where it runs, if not in the module's folder.
+    cwd: str = "",
 }
 
 /// A coverage report or a ktlint check. `files`: coverage data, or what the last check found. `folders` hold what is read, `flat` ones only at their top.
