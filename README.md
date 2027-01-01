@@ -222,7 +222,7 @@ What runs from the description:
 - Groovy: in a build Gradle described, bloodle compiles `compileGroovy` and `compileTestGroovy` itself, with the project's
   own Groovy and the Java sources next to it, each time from scratch, and runs the tests, Spock's included. A Kotlin or Java
   module may build on it. Gradle compiles instead with a configuration script, a transform other than Groovy's and Spock's,
-  annotation processors, Groovy before 3, a JDK other than bloodle's own, another source set, or an unusual setting; and when
+  annotation processors, Groovy before 3, a JDK before 17 or other than the one bloodle's worker runs on, another source set, or an unusual setting; and when
   the compile fails, so that the messages are Gradle's.
 - Spring's ahead-of-time processing (`processAot`, `processTestAot`) runs in bloodle: the same program on the same classpath,
   with a class archive of the libraries once a first run has recorded them. A task with an action, a main class, outputs

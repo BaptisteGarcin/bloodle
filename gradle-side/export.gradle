@@ -637,6 +637,8 @@ class Export {
         def launcher = t.javaLauncher.orNull
         need(launcher != null || !o.forkOptions.javaHome && !o.forkOptions.executable, 'a compiler of its own')
         def jdk = launcher ? launcher.metadata.installationPath.asFile.path : System.getProperty('java.home')
+        // The worker does it, on that JDK: it needs 17.
+        need((launcher ? launcher.metadata.languageVersion.asInt() : JavaVersion.current().majorVersion as int) >= 17, 'an old JDK')
         def args = ['-source', JavaVersion.toVersion(t.sourceCompatibility).majorVersion, '-target', JavaVersion.toVersion(t.targetCompatibility).majorVersion, '-g', '-encoding', 'UTF-8']
         args += o.allCompilerArgs.collect { it.toString() }
         if (o.deprecation && !args.contains('-deprecation')) args << '-deprecation'

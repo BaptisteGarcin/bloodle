@@ -885,6 +885,8 @@ pub fn worker_jdk(plans: Vec<Plan>, home: str) -> str needs { std.sys.Fs, std.sy
     if top > 21 { return best }
     // Annotation processors reach into javac itself: an older Lombok fails in a newer one. They get the project's own.
     for p in plans { if top >= 17 && top >= asked && (p.processors.len() > 0 || p.test_processors.len() > 0) { return best } }
+    // Groovy compiles against the JDK it runs on, so a project that has some gets its own too.
+    for p in plans { for d in p.groovy_dirs { if top >= 17 && top >= asked && std.sys.Fs.exists(d)? { return best } } }
     let usual = find_jdk(21, home) catch { Unsupported { .. } => "", _ => ? }
     if usual != "" { return usual }
     if top >= 17 && top >= asked { return best }
