@@ -171,7 +171,12 @@ def ktlint():
         for x in d.values():
             if t is None: os.remove(f'{x}/{p}')
             else: os.makedirs(os.path.dirname(f'{x}/{p}'),exist_ok=True); open(f'{x}/{p}','w').write(t)
-    def reports(x): return {os.path.relpath(f,x):host.without(open(f).read(),x) for f in glob.glob(x+'/build/reports/ktlint/**/*',recursive=True) if os.path.isfile(f)}
+    # ktlint's HTML report lists the files in the order of a hash of their whole paths, so two folders need not agree, as
+    # two copies that Gradle builds would not. The files' parts are compared whatever their order.
+    def in_order(t):
+        parts=re.findall(r'<h3>.*?</ul>\s*',t,re.S)
+        return t.replace(''.join(parts),''.join(sorted(parts))) if parts else t
+    def reports(x): return {os.path.relpath(f,x):in_order(host.without(open(f).read(),x)) for f in glob.glob(x+'/build/reports/ktlint/**/*',recursive=True) if os.path.isfile(f)}
     def said(r,x): return sorted(set(m.strip() for m in re.findall(r'^(?:e: |\s*> )?(\S*src\S+:\d+:\d+ .*|KtLint found .*|\s*- \S+)$',host.without(r.stdout+r.stderr,x),re.M)))
     def marked(): return max([os.stat(f).st_mtime_ns for f in glob.glob(d['b']+'/.gradle/**/*',recursive=True)]+[0])
     # Not the scripts: what a machine adds to them is not ktlint clean.
