@@ -491,12 +491,17 @@ class Export {
         [args: args.collect { it.toString() }, ea: t.enableAssertions, env: env.collect { k, v -> "$k=$v".toString() }, jdk: launched(t)]
     }
 
-    /** Whether every class a coverage report or limit reads is one the build made: bloodle then has JaCoCo instrument only those. */
-    static boolean builtClasses(Project p) {
+    /**
+     * Whether every class a coverage report or limit reads is one the build made: bloodle then has JaCoCo instrument only those.
+     * A report that gathers other modules resolves their dependencies to name its classes, which takes seconds and downloads
+     * that a build without it does not pay: unless this one runs it anyway, the answer is no.
+     */
+    boolean builtClasses(Project p) {
         try {
             def builds = p.rootProject.allprojects.collect { it.layout.buildDirectory.get().asFile.path + File.separator }
             p.rootProject.allprojects.every { q -> q.tasks.withType(org.gradle.testing.jacoco.tasks.JacocoReportBase).every { t ->
-                t.allClassDirs.files.every { f -> builds.any { f.path.startsWith(it) } && !f.path.contains("${File.separator}expandedArchives${File.separator}") } } }
+                (t in graph || !q.plugins.hasPlugin('jacoco-report-aggregation')) &&
+                    t.allClassDirs.files.every { f -> builds.any { f.path.startsWith(it) } && !f.path.contains("${File.separator}expandedArchives${File.separator}") } } }
         } catch (Exception e) {
             false
         }

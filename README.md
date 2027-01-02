@@ -240,6 +240,8 @@ What runs from the description:
 - JaCoCo's agent and `jacocoTestReport` run in bloodle, with the project's own JaCoCo. Unless the build sets `includes`,
   `excludes` or a `classDumpDir`, or reports on classes it did not make, bloodle has the agent instrument the build's packages
   only, so that the test JVM can use a class archive: reports are the same, and the `.exec` file holds fewer libraries' classes.
+  Naming the classes of a `jacoco-report-aggregation` report takes resolving the modules it gathers, so bloodle leaves the
+  agent alone when such a report is not among the tasks asked for.
 - ktlint (the `org.jlleitschuh.gradle.ktlint` plugin, ktlint 1.x): bloodle has the project's ktlint read the edited files.
   With version 14 of the plugin, bloodle also reports the faults itself: same messages, same reports, same failure. With
   another version, SARIF reports or paths that are not ASCII, the real tasks run in Gradle when there are faults. Sonar

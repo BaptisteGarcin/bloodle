@@ -136,6 +136,25 @@ def coverage():
     step('an edit in the unnamed package',lambda:put('src/main/java/Bare.java','3 : 4','6 - 3 : 4'))
     step("a report on a library's classes",lambda:put('build.gradle','classes/java/main\'))',"classes/java/main')); classDirectories.from(zipTree(configurations.testRuntimeClasspath.filter { it.name.startsWith('opentest4j') }.singleFile))"))
     step('and an edit with it',lambda:put('lib/src/main/java/l/Lib.java','5 - 4 : 2','1 : 2'))
+# Naming the classes of a report that gathers modules resolves all they depend on. A build without the report does not do
+# that, and neither may the description of one: this report leaves a file behind when it is asked for its classes.
+G={'settings.gradle':"rootProject.name = 'g'\n",
+'src/main/java/Bare.java':C['src/main/java/Bare.java'],
+'src/test/java/BareTest.java':'import org.junit.jupiter.api.*; class BareTest { @Test void t() { Assertions.assertEquals(3, Bare.n(1)); } }\n',
+'build.gradle':"""plugins { id 'java'; id 'jacoco'; id 'jacoco-report-aggregation' }
+repositories { mavenCentral() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }
+test { useJUnitPlatform() }
+def asked = file('asked')
+tasks.register('gathered', JacocoReport) { classDirectories.from({ asked.text = 'yes'; [] }) }
+"""}
+def gathering():
+    global OK
+    d=f'{S}/lint-gather'; X.put(d,G); shutil.copytree(S+'/sp-java3-w',d,dirs_exist_ok=True)
+    r=subprocess.run([X.B,'test'],cwd=d,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True,timeout=300)
+    bad=[f'exit {r.returncode}: {(r.stdout+r.stderr)[-900:]}'] if r.returncode else []
+    if os.path.exists(d+'/asked'): bad.append('the report was asked for its classes')
+    OK=OK and not bad; print('DIFF' if bad else 'OK  ','coverage: a report that gathers modules is left alone',*bad,flush=True)
 # ktlint: a check with faults has its reports, its messages and its failure, then again once they are corrected.
 def kt(name,body): return f'package a\n\nclass {name} {{\n    {body}\n}}\n'
 K={'settings.gradle.kts':'rootProject.name = "k"\n','.editorconfig':'root = true\n\n[*.kt]\nktlint_code_style = intellij_idea\n',
@@ -183,4 +202,4 @@ def ktlint():
     step('a fault let through',lambda:put(A,kt('A','fun one( ): Int = 12')))
     step('one the baseline has',lambda:put(B,kt('B','fun Two(): Int = 2')))
     step('both corrected',lambda:(put(A,kt('A','fun one(): Int = 12')),put(B,kt('B','fun two(): Int = 2'))))
-if __name__=='__main__': main(); coverage(); ktlint(); sys.exit(0 if OK else 1)
+if __name__=='__main__': main(); coverage(); gathering(); ktlint(); sys.exit(0 if OK else 1)
