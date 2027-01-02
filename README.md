@@ -112,7 +112,7 @@ With nothing changed, `classes` takes 0.8 to 3.1 s in Gradle and 0.02 s or less 
   run (caffeine).
 - Times of the first build are not given: the second tool to build finds the downloads of the first.
 - The first build of each goes to Gradle, which describes it. The first edit after it can be slower than Gradle's,
-  as bloodle then compiles Kotlin modules, and Java modules with annotation processors, in full.
+  as bloodle then compiles Kotlin modules, and Java modules with annotation processors other than Lombok, in full.
 - spring-petclinic's SBOM and checked resources are made by its own Gradle tasks, and only when what they declare changed.
 - Nearly all of resilience4j-core's time is the tests themselves, most of it one class. With `--affected`, the same edit took 1.3 s
   on the Mac.
@@ -248,7 +248,7 @@ What runs from the description:
   bloodle carries on with the rest. What it prints appears when it ends.
 - What Gradle compiled in that first build is taken over, unless a source changed while Gradle was running. The first edit
   of a Java module afterwards compiles what changed, worked out from the classes Gradle wrote; a Kotlin module, or one with
-  annotation processors or weaving, is still compiled in full that once. Meanwhile bloodle warms up its compilers and gets a JVM
+  weaving or with annotation processors other than Lombok, is still compiled in full that once. Meanwhile bloodle warms up its compilers and gets a JVM
   ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
 
 In a Kotlin Multiplatform module, bloodle compiles and tests the JVM side (`jvmTest`, `jvmJar`; Kotlin 2.0 to 2.3 tried). KSP 2 on that side is run too. Other targets, and
@@ -419,13 +419,13 @@ Each script compares with a real Gradle, unless noted, and takes a scratch direc
 | `checks/spring.py DIR` | Spring Boot 3 and 4 outputs; run it before the scripts marked * |
 | `checks/spring_edits.py DIR` * | edits in a Spring project, then `bootRun` |
 | `checks/imported.py DIR` * | `buildSrc`, loops, custom tasks |
-| `checks/processors.py DIR` * | KSP, kapt, an in-house plugin |
+| `checks/processors.py DIR` * | KSP, kapt, Lombok, an in-house plugin |
 | `checks/errorprone.py DIR` * | error-prone and NullAway; `processors.py` runs it too |
 | `checks/forks.py DIR` * | tests picked by class file, on several JVMs and on Java 8; `processors.py` runs it too |
 | `checks/kapt.py DIR` * | kapt with Kotlin 2.1 and 2.4: MapStruct, Dagger, Spring Boot |
 | `checks/android.py DIR` * | an Android app beside a plain module; needs `ANDROID_HOME` |
 | `checks/adoption.py DIR` * | sources edited while Gradle is running |
-| `checks/incremental.py DIR` * | Java classes after incremental compiles, against Gradle's; `adoption.py` runs it too |
+| `checks/incremental.py DIR` * | Java classes after incremental compiles, hand-made and random edits, against Gradle's; `adoption.py` runs it too |
 | `checks/whole.py DIR` * | builds Gradle runs whole, when nothing changed: KSP 1, Kotlin 1.9; `adoption.py` runs it too |
 | `checks/multi.py DIR` * | the JVM side of Kotlin Multiplatform modules; `CHECK_KOTLIN` picks the version; `adoption.py` runs it too |
 | `checks/clean.py DIR` * | `clean` in every order |

@@ -20,6 +20,11 @@ final class ClassInfo {
     String shape;
     String abi;
     String constants;
+    /**
+     * Its private fields, if it extends or implements something: one that takes the name of an inherited field
+     * changes what other classes may use, though it is no part of the ABI.
+     */
+    String hides = "";
     /** The name of the file it was compiled from, when the class says so. */
     String source;
     /** Has `public static void main(String[])`. */
@@ -93,6 +98,8 @@ final class ClassInfo {
             seen = new ArrayList<>(List.of((access & ~0x20) + " " + name + " " + parents));
         }
         api.add("class " + (access & ~0x20) + " " + name + " " + parent + " " + interfaces);
+        boolean inherits = !interfaces.isEmpty() || !"java/lang/Object".equals(parent) && !"java/lang/Enum".equals(parent) && !"java/lang/Record".equals(parent);
+        List<String> hidden = new ArrayList<>();
         for (int kind = 0; kind < 2; kind++) {
             for (int i = in.readUnsignedShort(); i > 0; i--) {
                 int flags = in.readUnsignedShort();
@@ -102,6 +109,7 @@ final class ClassInfo {
                 List<String> attrs = attributes(in);
                 if (full && !noted.isEmpty()) seen.add(member + noted);
                 if (kind == 1 && (flags & 9) == 9 && member.endsWith(" main ([Ljava/lang/String;)V")) main = true;
+                if (kind == 0 && inherits && (flags & 0x0002) != 0) hidden.add(called);
                 // Private members are invisible to other classes; so is a static initializer.
                 if ((flags & 0x0002) != 0 || member.contains(" <clinit> ")) continue;
                 api.add(member + " " + attrs);
@@ -121,6 +129,8 @@ final class ClassInfo {
         api.addAll(own);
         Collections.sort(api);
         Collections.sort(consts);
+        Collections.sort(hidden);
+        hides = String.join(" ", hidden);
         abi = Hash.of(String.join("\n", api));
         constants = Hash.of(String.join("\n", consts));
         for (Object o : pool) {

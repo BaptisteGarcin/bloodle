@@ -1,4 +1,4 @@
-# KSP, kapt, an in-house compiled plugin and error-prone, each on a small project, against Gradle. Usage: python3 checks/processors.py WORKDIR [case...]
+# KSP, kapt, Lombok, an in-house compiled plugin and error-prone, each on a small project, against Gradle. Usage: python3 checks/processors.py WORKDIR [case...]
 # `beside`: KSP in several modules at once. `restart`: a worker started on the classes the one before left behind.
 # `sets`: the same in a source set of one's own, whose tests use `internal` code.
 # Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
@@ -54,6 +54,10 @@ C['house']=(dict(F,**{'house/settings.gradle.kts':'rootProject.name = "house"\n'
  'house/src/main/java/acme/Info.java':'package acme;\nimport org.gradle.api.*;\nimport org.gradle.api.file.DirectoryProperty;\nimport org.gradle.api.tasks.*;\npublic abstract class Info extends DefaultTask { @OutputDirectory public abstract DirectoryProperty getOut();\n @TaskAction void go() throws Exception { java.nio.file.Files.writeString(getOut().get().getAsFile().toPath().resolve("house.txt"), getProject().getName()); } }\n',
  'src/main/kotlin/A.kt':'data class A(val x: Int)\nfun json(a: A): String = "{" + a.x\n',
  'src/test/kotlin/T.kt':'import org.junit.jupiter.api.*\nclass T { @Test fun t() { Assertions.assertEquals("yes", System.getProperty("house")); Assertions.assertEquals("p", T::class.java.getResource("/house.txt")!!.readText()); Assertions.assertTrue(json(A(1)).startsWith("{")) } }\n'}),'val x: Int','val x: Int, val y: Int = 2')
+C['lombok']=({'settings.gradle':'rootProject.name = "p"\n','build.gradle':'plugins { id "java" }\nrepositories { mavenCentral() }\njava { toolchain { languageVersion = JavaLanguageVersion.of(21) } }\ndependencies {\n  compileOnly "org.projectlombok:lombok:1.18.36"\n  annotationProcessor "org.projectlombok:lombok:1.18.36"\n  testImplementation "org.junit.jupiter:junit-jupiter:5.11.3"\n}\ntest { useJUnitPlatform() }\n',
+ 'src/main/java/A.java':'@lombok.Data\npublic class A {\n    private int x;\n}\n',
+ 'src/main/java/B.java':'public class B {\n    public static int of(A a) { return a.getX(); }\n}\n',
+ 'src/test/java/T.java':'class T { @org.junit.jupiter.api.Test void t() { org.junit.jupiter.api.Assertions.assertEquals(0, B.of(new A())); } }\n'},'int x;','int x;\n    private int y;')
 # Modules whose KSP runs side by side: while one empties and fills its folder, bloodle looks at the sources again for
 # another that is done. Nothing there to compare with Gradle: what counts is that no run trips over it.
 MAKER='''package house
@@ -136,7 +140,9 @@ def one(name):
             ran=[sorted((c.get('classname'),c.get('name').replace('()',''),len(c)) for f in glob.glob(d+'/build/test-results/integrationTest/*.xml') for c in T.parse(f).getroot().iter('testcase')) for d in (g,b)]
             if ran[0]!=ran[1] or len(ran[1])!=2: bad.append(ran)
         out.append(' '.join(map(str,['DIFF' if bad else 'OK  ',f'{name} {label:26}',f'{t1-t:.2f}s/{t2-t1:.2f}s',*bad])))
-    step('first build',alone=None); step('no change'); step('no change again'); step('annotated class changes',(o,n)); step('one line',('fun ','/* */ fun '))
+    java=['src/main/java/A.java'] if name=='lombok' else []
+    line=('public class','/* */ public class',*java) if java else ('fun ','/* */ fun ')
+    step('first build',alone=None); step('no change'); step('no change again'); step('annotated class changes',(o,n,*java)); step('one line',line)
     if name=='house':
         step('the plugin changes',('"house.txt"), getProject().getName());','"house.txt"), getProject().getName()); java.nio.file.Files.writeString(getOut().get().getAsFile().toPath().resolve("more.txt"), "x");','house/src/main/java/acme/Info.java'),alone=False)
         step('then one line',('fun ','/* */ fun '))
