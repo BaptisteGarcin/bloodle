@@ -189,6 +189,9 @@ What to expect:
 
 - The first build takes Gradle's time. So does the next one after a change to a build script, a plugin's source or an
   environment variable the description depends on, and at least once a day.
+- The description also serves a shorter list of tasks it holds (`classes` after `build`), from the root folder, without
+  `clean`. Not if a script or a plugin looks at which tasks were asked for, nor if Gradle would have described one of
+  them otherwise.
 - The description is kept in bloodle's home folder. A machine that starts without it, such as a fresh CI runner, builds
   with Gradle first.
 - Gradle has to stay installed: it describes the build, and still runs the tasks bloodle does not know.

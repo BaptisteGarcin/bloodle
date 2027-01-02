@@ -85,5 +85,10 @@ def main():
     step('expanded resource',('web/src/main/resources/application.properties','shop','shop.x=1\nshop'))
     step('generated code breaks a test',('web/data/names.txt','y\n','z\n')); step('repaired',('web/data/names.txt','z\n','y\n'))
     step('convention plugin changes',('buildSrc/src/main/kotlin/house.conventions.gradle.kts','"-Xjsr305=strict"','"-Xjsr305=warn"'),alone=False); step('then alone again')
+    # After `build`, shorter lists are read off its description: Gradle is not asked.
+    step('a shorter list',('web/src/main/kotlin/Web.kt','"/items"','"/lots"'),('classes',)); step('one module of it',('core/src/main/kotlin/Item.kt','Joiner.on(","  )','Joiner.on(",")'),(':core:test',))
+    step('back',('web/src/main/kotlin/Web.kt','"/lots"','"/items"'),('assemble',))
+    # Unless something in the build looks at which tasks were asked for.
+    step('a build that looks at them',('settings.gradle.kts','rootProject.name','gradle.taskGraph.whenReady { }\nrootProject.name'),alone=False); step('is not narrowed',args=('classes',),alone=False)
     step('one task only',('web/src/main/kotlin/Web.kt','"/items"','"/item"'),('test',),alone=None); step('one task only, again',('web/src/main/kotlin/Web.kt','"/item"','"/things"'),('test',))
 if __name__=='__main__': main()

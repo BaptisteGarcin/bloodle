@@ -315,7 +315,17 @@ enum Imported { Ready { plans: Vec<Plan>, tasks: Vec<Task>, jdk: str, gradle: Gr
 
 fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     let path = model_path(home, lib, root, start, c)?
-    let .Some(m) = read_model(path)? else { return .Unknown { path, whole: "" } }
+    let from = path.clone()
+    let m = match read_model(path)? {
+        .Some(m) => m.clone(),
+        .None => {
+            // From a subproject's folder, names mean less.
+            let less: Option<(str, Model)> = if start == root { derived(path, c.tasks)? } else { .None }
+            let .Some(x) = less else { return .Unknown { path, whole: "" } }
+            from = x.0.clone()
+            x.1.clone()
+        },
+    }
     if m.reason != "" {
         if m.unfinished { return .Unknown { path, whole: m.reason.clone() } }
         return if m.whole.known { .Whole { path, what: m.reason.clone(), all: m.whole.clone() } } else { .Refused { what: m.reason.clone() } }
@@ -324,7 +334,7 @@ fn imported(home: str, lib: str, root: str, start: str, c: Cli) -> Imported need
         let made = from_model(m)?
         check_levels(made.0, made.1)?
         let jdk = worker_jdk(made.0, home)?
-        Imported.Ready { plans: made.0.clone(), tasks: made.1.clone(), jdk, gradle: GradleHome { program: gradle_program(root)?, home: m.home.clone(), java: m.java.clone(), dir: start.clone(), model: path.clone() } }
+        Imported.Ready { plans: made.0.clone(), tasks: made.1.clone(), jdk, gradle: GradleHome { program: gradle_program(root)?, home: m.home.clone(), java: m.java.clone(), dir: start.clone(), model: from } }
     } catch { Unsupported { what } => Imported.Unknown { path, whole: what }, _ => ? }
 }
 
