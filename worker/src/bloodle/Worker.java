@@ -70,7 +70,7 @@ public final class Worker {
             while (true) {
                 try { Thread.sleep(Math.min(idleMillis, 1000)); } catch (InterruptedException e) { return; }
                 long used = lastUse.get();
-                if (busy.get() == 0 && used != tidied && System.currentTimeMillis() - used > QUIET) {
+                if (busy.get() == 0 && !Prime.running() && used != tidied && System.currentTimeMillis() - used > QUIET) {
                     tidied = used;
                     tidy();
                 }
@@ -79,7 +79,7 @@ public final class Worker {
                 if (busy.get() == 0) Kept.expire();
                 // Those held longer end when their time is up.
                 if (busy.get() == 0 && resting) Tests.expire();
-                if (busy.get() == 0 && System.currentTimeMillis() - lastUse.get() > idleMillis && !Tests.holding()) {
+                if (busy.get() == 0 && System.currentTimeMillis() - lastUse.get() > idleMillis && !Tests.holding() && !Prime.running()) {
                     try { leave(socket); } catch (IOException ignored) { }
                     System.exit(0);
                 }
@@ -207,7 +207,7 @@ public final class Worker {
             case "aot" -> Aot.run(req, log);
             case "ktlint" -> Ktlint.run(req, log);
             case "ktlintreport" -> Ktlint.report(req, log);
-            case "adopt" -> { warm(req); yield snapshot(req, log); }
+            case "adopt" -> { if (!Prime.later(req)) warm(req); yield snapshot(req, log); }
             case "gradle" -> { try { yield GradleTasks.run(req, log); } finally { ENDED.add(req.get("run", "")); } }
             case "await" -> await(req);
             case "wake" -> { aside(() -> GradleTasks.wake(req)); yield "ok"; }
@@ -230,6 +230,10 @@ public final class Worker {
     private static final AtomicLong LAST_USE = new AtomicLong();
     private static final AtomicInteger BUSY = new AtomicInteger();
 
+    static boolean building() { return BUSY.get() > 0; }
+
+    static void used() { LAST_USE.set(System.currentTimeMillis()); }
+
     /** Runs something nobody waits for. It counts as work: memory is only given back once it is over. */
     static void aside(Runnable work) {
         BUSY.incrementAndGet();
@@ -244,7 +248,7 @@ public final class Worker {
     /** Kotlin compilers that have compiled something, and so are fast. */
     private static final Set<String> WARM = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-    /** After a build Gradle did, compiles one module for nothing, so that the first edit meets a warm compiler. */
+    /** After a build Gradle did, compiles one module for nothing where no caches can be kept, so that the first edit meets a warm compiler. */
     private static void warm(Request req) {
         if (!WARM.add(String.join("\n", req.all("compiler")))) return;
         aside(() -> {
@@ -265,6 +269,7 @@ public final class Worker {
     }
 
     private static String kotlinc(Request req, Consumer<String> log) throws IOException {
+        Prime.claim(req);
         String why = Kc.compile(req, log);
         if (why == null) return Weave.run(req, log) ? kcSnapshot(req) : "failed";
         if (!kotlin(req, log, "kotlinc").equals("ok") || !Weave.run(req, log)) return "failed";
@@ -303,7 +308,7 @@ public final class Worker {
         return kotlin(req, log, cmd, Map.of());
     }
 
-    private static String kotlin(Request req, Consumer<String> log, String cmd, Map<String, List<String>> instead) {
+    static String kotlin(Request req, Consumer<String> log, String cmd, Map<String, List<String>> instead) {
         List<String> impl = req.all("compiler");
         var driver = KOTLIN.computeIfAbsent(String.join("\n", impl), k -> {
             try {
