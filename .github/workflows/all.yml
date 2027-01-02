@@ -121,7 +121,9 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
+          # 17 for the kapt case on an older JDK: Linux runners have one of their own.
           java-version: |
+            17
             25
             22
             21
