@@ -2,7 +2,7 @@
 # `beside`: KSP in several modules at once. `restart`: a worker started on the classes the one before left behind.
 # `sets`: the same in a source set of one's own, whose tests use `internal` code.
 # Run checks/spring.py WORKDIR java3 first: it prepares the Gradle wrapper used here.
-import glob,os,shutil,subprocess,sys,time
+import glob,os,shutil,stat,subprocess,sys,time
 import xml.etree.ElementTree as T
 from concurrent.futures import ThreadPoolExecutor
 only=sys.argv[2:]; sys.argv=[sys.argv[0],sys.argv[1]]; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spring as X,host
@@ -117,7 +117,9 @@ def restarted():
     for n in dirs: build(n,'described',alone=False)
     end()
     for p in glob.glob(home+'/worker/*.jsa'):
-        # Windows may hold it a moment longer than the JVM is listed.
+        # The JVM writes it read-only, which keeps Windows from deleting it. Windows may also hold it a moment longer than
+        # the JVM is listed.
+        os.chmod(p,stat.S_IWRITE)
         for i in range(30):
             try: os.remove(p); break
             except PermissionError:
@@ -125,7 +127,7 @@ def restarted():
                 time.sleep(1)
     build('kapt','first')
     if not end(): bad.append('no class archive')
-    old=home+'/worker/0123456789abcdef.sock.jsa'; open(old,'w').close()
+    old=home+'/worker/0123456789abcdef.sock.jsa'; open(old,'w').close(); os.chmod(old,0o444)
     build('ksp','after a restart'); build('kapt','then')
     if os.path.exists(old): bad.append('an old archive stayed')
     stop()
@@ -138,7 +140,7 @@ def one(name):
         if edit:
             for d in g,b: p=d+'/'+(edit[2] if len(edit)>2 else (of or ['src/main/kotlin/A.kt'])[0]); t=open(p).read(); assert edit[0] in t; open(p,'w').write(t.replace(*edit[:2]))
         time.sleep(2); t=time.time(); G=subprocess.run([host.gradlew(g),'--console=plain','-Dorg.gradle.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=1g','build'],cwd=g,capture_output=True,text=True); t1=time.time(); L=subprocess.run([X.B,'build'],cwd=b,env=dict(os.environ,BLOODLE_HOME=S+'/home'),capture_output=True,text=True); t2=time.time(); bad=[]
-        if G.returncode or L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-300:]} {(L.stdout+L.stderr)[-1200:]}')
+        if G.returncode or L.returncode: bad.append(f'exit {G.returncode}/{L.returncode} {(G.stdout+G.stderr)[-1500:]} {(L.stdout+L.stderr)[-1200:]}')
         if alone is not None and ('using Gradle' in L.stderr)==alone: bad.append('ran '+('in Gradle' if alone else 'alone')+L.stderr[:300])
         p,q=X.tree(g),X.tree(b); bad+=[k for k in sorted(set(p)|set(q)) if p.get(k)!=q.get(k)]+X.jars(g,b)
         if X.tests(g)!=X.tests(b): bad.append((X.tests(g),X.tests(b)))
