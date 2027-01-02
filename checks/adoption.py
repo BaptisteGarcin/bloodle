@@ -46,7 +46,7 @@ def classes(): return {f:os.stat(f).st_mtime_ns for f in glob.glob(b+'/*/build/c
 for d in g,b: open(f'{d}/core/src/main/kotlin/Extra.kt','w').write('package com.shop\nclass Extra\n')
 both(CONV,'\n// primed\n'); compare('another Gradle build',True); before=classes(); end=time.time()+90
 while time.time()<end and not all(os.path.exists(f'{b}/{c}/shrunk-classpath-snapshot.bin') for c in SETS): time.sleep(.2)
-missing=[c for c in SETS if not os.path.exists(f'{b}/{c}')]; left=glob.glob(b+'/*/build/bloodle/prime-*'); touched=classes()!=before
+missing=[c for c in SETS if not os.path.exists(f'{b}/{c}')]; left=glob.glob(b+'/*/build/bloodle/prime-*')+glob.glob(b+'/*/build/bloodle/*.new'); touched=classes()!=before
 print('DIFF' if missing or left or touched else 'OK  ','caches made aside after it',*missing,*left,*(['classes written again'] if touched else []),flush=True)
 def write(f,text):
     for d in g,b: open(f'{d}/{f}','w').write(text)

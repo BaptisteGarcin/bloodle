@@ -44,6 +44,7 @@ public final class Worker {
         Path socket = Path.of(args[0]);
         driverJar = Path.of(args[1]);
         Tests.home(socket.getParent().getParent());
+        Prime.home(socket.getParent().getParent());
         long idleMillis = Long.parseLong(args[2]) * 1000;
         Host.home(socket.getParent().getParent());
         Host.ownFolder(socket.getParent());

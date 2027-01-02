@@ -8,7 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Gradle's Kotlin compiler leaves no caches bloodle can read, so the first edit of a module would compile all of it.
- * After a build Gradle did, each module is compiled again while nobody builds, in a folder of its own. The caches are
+ * After a build Gradle did, each module is compiled again while nobody builds, in a folder of its own in bloodle's home:
+ * in the project, its copies of sources would be found by whatever looks through the build folder. The caches are
  * put in place only if the classes are byte for byte those Gradle wrote, no source changed and no build compiled the
  * module meanwhile. Otherwise the first edit compiles the module in full.
  */
@@ -16,10 +17,23 @@ final class Prime {
     /** The latest module asked for, by its cache. A compile by a build takes it out. */
     private static final Map<String, Job> WAITING = new LinkedHashMap<>();
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
+    private static Path work;
 
     private record Job(Request req, Path root, Path cache, Path out, List<Path> sources, List<Path> javaRoots, Map<Path, String> marks) {}
 
     static boolean running() { return RUNNING.get(); }
+
+    /** Where to compile. A folder is named after the worker that writes in it. */
+    static void home(Path home) {
+        work = home.resolve("prime");
+        // Left by a worker that is gone.
+        try (var left = Files.list(work)) {
+            for (Path p : (Iterable<Path>) left::iterator) {
+                String pid = p.getFileName().toString().split("-")[0];
+                if (ProcessHandle.of(Long.parseLong(pid)).isEmpty()) JavaCompiler.deleteTree(p);
+            }
+        } catch (IOException | RuntimeException e) { /* only takes room */ }
+    }
 
     /** A build compiles this module itself: nothing made here may take the place of its caches. */
     static synchronized void claim(Request req) {
@@ -79,7 +93,7 @@ final class Prime {
     }
 
     private static void compile(Job job) throws IOException {
-        Path shadow = job.cache.resolveSibling("prime-" + job.cache.getFileName());
+        Path shadow = work.resolve(ProcessHandle.current().pid() + "-" + Hash.of(job.cache.toString()));
         try {
             JavaCompiler.deleteTree(shadow);
             // The same layout under another root: the caches name files by their place under it.
@@ -104,11 +118,23 @@ final class Prime {
                 // Nobody compiled it since, nothing moved, and these are the classes Gradle made.
                 if (WAITING.get(job.req.get("cache")) != job || Files.exists(job.cache)) return;
                 if (!job.marks.equals(marks(job.sources, job.javaRoots)) || !same(out, job.out)) return;
-                Files.move(cache, job.cache, StandardCopyOption.ATOMIC_MOVE);
+                install(cache, job.cache);
             }
         } finally {
             try { JavaCompiler.deleteTree(shadow); } catch (IOException e) { /* the next one clears it */ }
         }
+    }
+
+    /** Home may be on another disk: copied beside its place, then renamed into it at once. */
+    private static void install(Path made, Path cache) throws IOException {
+        Path beside = cache.resolveSibling(cache.getFileName() + ".new");
+        JavaCompiler.deleteTree(beside);
+        Files.createDirectories(beside.getParent());
+        try (var walk = Files.walk(made)) {
+            for (Path p : (Iterable<Path>) walk::iterator)
+                Files.copy(p, beside.resolve(made.relativize(p)), StandardCopyOption.COPY_ATTRIBUTES);
+        }
+        Files.move(beside, cache, StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static Path shadow(Path real, Job job, Path root) { return root.resolve(job.root.relativize(real)); }

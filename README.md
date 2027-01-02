@@ -255,7 +255,7 @@ What runs from the description:
   annotation processors other than Lombok is still compiled in full that once. Meanwhile bloodle warms up its compilers and gets a JVM
   ready for the tests: with Spring Boot, KSP and ktlint, that edit takes 2.5 s instead of 5.3 s.
 - Gradle's Kotlin compiler leaves no caches bloodle can read, so, when no build is running, bloodle compiles each Kotlin
-  module again in a folder of its own, inside the module's build folder. The caches are kept only if the classes are byte
+  module again in a folder of its own, in its home folder. The caches are kept only if the classes are byte
   for byte Gradle's, no source changed and no build compiled the module meanwhile: the first edit then compiles what
   changed. On [moshi](https://github.com/square/moshi) that edit takes 0.8 s instead of 5.7 s. An edit made sooner
   compiles the module in full, and so does one in a Multiplatform or woven module, with a `module-info.java`, or with kc.
