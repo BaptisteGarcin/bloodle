@@ -125,7 +125,7 @@ fn rerun_ids(tasks: Vec<Task>, named: Vec<str>) -> Vec<str> fails { Unsupported 
     out
 }
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 
 /// Short on purpose: people and programs read it to find what Gradle does not have.
 const HELP: str = "bloodle [task...] [option...], with Gradle's tasks and build files
