@@ -106,17 +106,23 @@ def restarted():
         shutil.rmtree(dirs[n]+'/build',ignore_errors=True)
         L=subprocess.run([X.B,'build'],cwd=dirs[n],env=env,capture_output=True,text=True)
         if L.returncode or alone and ('using Gradle' in L.stderr or 'compileKotlin' not in L.stdout+L.stderr): bad.append(f'{label} exit {L.returncode} {[l for l in L.stdout.split(chr(10))+L.stderr.split(chr(10)) if l.startswith("e: ")][:1]} {(L.stdout+L.stderr)[-1200:]}')
-    # It is written as the worker ends.
+    # It is written as the worker ends, which `--stop` does not wait for. Until it is gone, Windows lets nobody delete one.
     def end():
-        stop(); size=None
-        for i in range(60):
-            time.sleep(3); now=[os.path.getsize(p) for p in glob.glob(home+'/worker/*.jsa')]
-            if now and now==size: return True
-            size=now
+        stop()
+        for i in range(180):
+            ran=subprocess.run([os.environ['JAVA_HOME']+'/bin/jps','-lm'],capture_output=True,text=True,check=True).stdout
+            if not any('bloodle.Worker' in l and 'home-restart' in l for l in ran.splitlines()): return bool(glob.glob(home+'/worker/*.jsa'))
+            time.sleep(1)
     # Gradle describes the projects. Then a worker with nothing compiles one of them.
     for n in dirs: build(n,'described',alone=False)
     end()
-    for p in glob.glob(home+'/worker/*.jsa'): os.remove(p)
+    for p in glob.glob(home+'/worker/*.jsa'):
+        # Windows may hold it a moment longer than the JVM is listed.
+        for i in range(30):
+            try: os.remove(p); break
+            except PermissionError:
+                if i==29: raise
+                time.sleep(1)
     build('kapt','first')
     if not end(): bad.append('no class archive')
     old=home+'/worker/0123456789abcdef.sock.jsa'; open(old,'w').close()
