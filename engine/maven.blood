@@ -30,6 +30,23 @@ pub struct Pom {
 pub struct ResolveError { what: str }
 
 pub fn parse_pom(bytes: [u8]) -> Pom fails { ResolveError } {
+    read_pom(bytes) catch { _ => read_pom(without_declarations(bytes).view_of())? }
+}
+
+/// Some published POMs have a blank line or a comment before `<?xml ...?>`. XML forbids it and the scanner refuses it,
+/// but nothing here reads the declaration: under another name it is an instruction like any other.
+fn without_declarations(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+    for i in 0..bytes.len() {
+        let named = i >= 2 && i + 3 < bytes.len() && bytes[i - 2] == '<' && bytes[i - 1] == '?'
+            && (bytes[i] == 'x' || bytes[i] == 'X') && (bytes[i + 1] == 'm' || bytes[i + 1] == 'M') && (bytes[i + 2] == 'l' || bytes[i + 2] == 'L')
+            && (bytes[i + 3] == ' ' || bytes[i + 3] == '\t' || bytes[i + 3] == '\r' || bytes[i + 3] == '\n' || bytes[i + 3] == '?')
+        out.push(if named { '_' } else { bytes[i] })
+    }
+    out
+}
+
+fn read_pom(bytes: [u8]) -> Pom fails { ResolveError } {
     let s = xml.Scanner.new()
     s.push(bytes)
     s.finish()

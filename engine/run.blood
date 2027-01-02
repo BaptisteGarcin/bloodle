@@ -1238,9 +1238,12 @@ fn start_main_name(mut out: str, plans: Vec<Plan>, id: u64, t: Task, o: Options)
 
 fn boot_jar_path(p: Plan) -> str { "${p.build_dir}/libs/${if p.module.boot_jar_name != "" { p.module.boot_jar_name.clone() } else { "${archive_name(p)}.jar" }}" }
 
+/// A library's jar is read whatever its entries are called: nothing is unpacked from it by name.
+fn open_zip(data: [u8]) -> zip.Archive fails { zip.Error } { zip.Archive.from_bytes_with(data, zip.Options { validate_paths: false })? }
+
 /// Starters hold nothing, and processors and dev tools say in their manifest that they stay out.
 fn boot_leaves_out(jar: [u8]) -> bool fails { zip.Error } {
-    let a = zip.Archive.from_bytes(jar)?
+    let a = open_zip(jar)?
     if a.find("META-INF/MANIFEST.MF").is_none() { return false }
     let text = std.text.from_utf8(a.bytes("META-INF/MANIFEST.MF", zip.Options.default())?) ?? ""
     for l in text.lines() {
@@ -1282,8 +1285,8 @@ fn make_boot_jar(plans: Vec<Plan>, me: u64, o: Options) -> Outcome needs { std.s
     let prep = prepare(p, "boot-jar", "boot 3 $path ${p.level} ${p.module.name} ${p.module.version}", "", inputs, o)?
     if prep.fresh { return .UpToDate }
     let options = zip.Options.default()
-    let tools = zip.Archive.from_bytes(std.sys.Fs.read(p.loader)?)?
-    let loader = zip.Archive.from_bytes(tools.bytes("META-INF/loader/spring-boot-loader.jar", options)?)?
+    let tools = open_zip(std.sys.Fs.read(p.loader)?)?
+    let loader = open_zip(tools.bytes("META-INF/loader/spring-boot-loader.jar", options)?)?
     let launcher = if loader.find("org/springframework/boot/loader/launch/JarLauncher.class").is_some() { "org.springframework.boot.loader.launch.JarLauncher" } else { "org.springframework.boot.loader.JarLauncher" }
     let start = (std.sys.Fs.read_text(main_name_file(p)) catch { std.Malformed { .. } => "", _ => ? }).trim().clone()
     let lines: Vec<(str, str)> = [("Main-Class", launcher), ("Start-Class", start), ("Spring-Boot-Version", p.module.boot.clone()), ("Spring-Boot-Classes", "BOOT-INF/classes/"), ("Spring-Boot-Lib", "BOOT-INF/lib/"), ("Spring-Boot-Classpath-Index", "BOOT-INF/classpath.idx"), ("Spring-Boot-Layers-Index", "BOOT-INF/layers.idx"), ("Build-Jdk-Spec", "${p.level}"), ("Implementation-Title", p.module.name.clone())]

@@ -12,3 +12,10 @@ test "a jar comes after everything that depends on it" {
     incoming.insert("codec", ["handler"])
     assert consumers_first(met, incoming) == ["handler", "unix", "codec", "transport", "resolver", "buffer", "common"]
 }
+
+test "a pom with something before its xml declaration is still read" {
+    for before in ["", "\n", "<!-- c -->\n"] {
+        let pom = parse_pom(std.bytes.of_str("$before<?xml version=\"1.0\"?><project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>"))?
+        assert pom.group == "g" && pom.name == "a" && pom.version == "1"
+    }
+}
